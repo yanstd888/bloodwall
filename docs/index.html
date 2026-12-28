@@ -155,7 +155,7 @@ footer a{color:var(--mut)}
 <div class="install"><code id="install-cmd">chmod +x bloodwall-v0.2.0-linux-x86_64 &amp;&amp; ./bloodwall-v0.2.0-linux-x86_64 init &amp;&amp; ./bloodwall-v0.2.0-linux-x86_64 doctor</code><button class="copy" type="button" data-copy="install-cmd">copy</button></div>
 </div>
 <div class="term" role="img" aria-label="Terminal proof: a Stripe secret in tool output is replaced with a redaction marker, a credential file read is denied, and a runaway loop is stopped">
-<div class="term-bar"><span class="dot" style="background:#ff1739"></span><span class="dot" style="background:#860322"></span><span class="dot" style="background:#3a2a2e"></span><span>bloodwall hook — real demo output</span></div>
+<div class="term-bar"><span class="dot" style="background:#ff1739"></span><span class="dot" style="background:#860322"></span><span class="dot" style="background:#3a2a2e"></span><span>bloodwall hook — demo output (synthetic fixture)</span></div>
 <pre><span class="c"># 1. a tool prints a secret; the model never sees it</span>
 STRIPE_KEY=<span class="k">[bloodwall: redacted stripe-secret-key]</span> done
 <span class="g">additionalContext: "bloodwall redacted 1 secret(s)
@@ -183,7 +183,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <section id="features"><div class="wrap">
 <p class="eyebrow">Commands</p>
 <h2>One binary. Six jobs.<br>Nothing phones home.</h2>
-<p class="lead">Every command below ships in v0.2.0 and is covered by the package test suite. There is no network code in this build to phone home with — a stronger statement than a setting you have to trust.</p>
+<p class="lead">Re-audit hardening after v0.2.0 is unreleased on main; the downloadable binaries predate it. Every command below ships in v0.2.0 and is covered by the package test suite. There is no network code in this build to phone home with — a stronger statement than a setting you have to trust.</p>
 <div class="grid">
 <article class="card reveal"><p class="cmd">bloodwall hook</p><h3>Secret redaction hook</h3><p>AI-provider keys, dev/infra tokens, private-key blocks, JWTs, connection-string passwords, bearer tokens, high-entropy env assignments — replaced in the exact shape Claude Code sent, so the replacement is honoured. Publishable keys and identifiers like <code>hf_model_name</code> stay untouched.</p></article>
 <article class="card reveal"><p class="cmd">PreToolUse guard</p><h3>Deny before execution</h3><p>Reading <code>.env*</code> (except <code>.env.example</code>), <code>~/.ssh/</code>, <code>~/.aws/credentials</code>, <code>*.pem</code> or token stores is denied through Read and obvious shell reads. Destructive commands ask first; a command bloodwall cannot tokenize asks instead of running unseen.</p></article>
