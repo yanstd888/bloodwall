@@ -54,7 +54,7 @@ moved between 2.3 ms and 58 ms across runs at 16 KiB PreToolUse,
 while p50 stayed near 2–4 ms). Both runs are reported; neither
 was cherry-picked.
 
-Run 2 (in `results.json`):
+Run 2 (v0.1.0 record; `results.json` now holds the newest main run):
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -90,8 +90,8 @@ What this means, without varnish:
 After three adversarial audit rounds the same corpus-v1 script
 was re-run unchanged against the audit build (716,288 bytes,
 `BLOOD_CPU=generic`, same shared VM). The v0.1.0 numbers above
-are kept as the release record; `benchmark/results.json` now
-holds the newest re-audit 3 run below.
+are kept as the release record; `benchmark/results.json` holds
+the newest main run (re-audit 4 section below), not this table.
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -134,7 +134,20 @@ The 50 ms p95 target at 256 KiB still holds in this run.
 Report over a synthetic 100k-message transcript: 338 ms
 (was about 18-22 s before the re-audit 3 dedupe fix).
 
-## Not measured in v0.1.0
+## Re-audit 4 re-run (unreleased main, 2026-12-28)
+
+Same corpus-v1; methodology fixed first (unique session per
+PreToolUse rep so the loop-deny path is not measured as
+classification; catch requires exit 0, changed shape, probe
+absent). Build: 985,960 bytes, `BLOOD_CPU=generic`, same shared
+VM, one run. Recall A 12/12, B 18/18, C 5/5; 0 false positives.
+PostToolUse 256 KiB p50 16.44 ms / p95 23.52 ms; PreToolUse
+256 KiB p50 17.21 / p95 20.45; scan 50 files p50 11.29 ms.
+New corpus-v2 evasion set (`benchmark/corpus_v2.py`,
+`benchmark/results-v2.json`): 18/18 caught, 0 false positives
+on 6 negatives. Corpus-v1 stays frozen as the release corpus.
+
+## Not measured
 
 - **Q3 cost delta** — needs consented, anonymised real sessions
   replayed counterfactually (spec §24.4). Corpus-v1 has none, so

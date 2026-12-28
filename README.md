@@ -36,7 +36,7 @@ seconds (POSIX shell; on Windows, pipe the example below into
 
 ```text
 $ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY=Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
-{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: generic-secret. ...","updatedToolOutput":{"stdout":"API_KEY=<redacted> done", ...}}}
+{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: stripe-secret-key. ...","updatedToolOutput":{"stdout":"API_KEY=<redacted> done", ...}}}
 ```
 
 That replacement is the whole trick, and it is also the constraint: the shape must match what the agent runtime sent, byte for byte in structure, or Claude Code ignores it and the model reads the original; which is why every supported shape is backed by a recorded real payload rather than documentation alone, and why unknown plain shapes are redacted shape-preserving, and only
@@ -150,7 +150,7 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
   output; `doctor` warns, bloodwall does not rewrite history.
 - Large output at 256 KiB measured p50 about 58–73 ms in
   v0.1.0, missing the 50 ms p95 target. The post-v0.1.0 audit
-  build re-ran the same corpus at p50 12.81 ms / p95 16.68 ms
+  build re-ran the same corpus at p50 16.44 ms / p95 23.52 ms
   (one run, shared VM — reported, not guaranteed). At 1 MiB,
   word-shaped output probes at about 58 ms median; no 1 MiB
   target is claimed. Numbers and method in

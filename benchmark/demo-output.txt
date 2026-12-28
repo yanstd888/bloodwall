@@ -2,21 +2,25 @@
 {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: stripe-secret-key. The original values are not available; do not guess them.","updatedToolOutput":{"stdout":"STRIPE_KEY=[bloodwall: redacted stripe-secret-key] done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}}
 
 == 2. Reading a credential file is denied before it runs ==
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"bloodwall blocked reading a credential file (.env). Ask the user to share only the specific value needed, or relax this path in .bloodwall.toml allow_paths."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"bloodwall blocked reading a credential file (.env). Ask the user to share only the specific value needed, Project config cannot relax this; only the user-level config can allow a path."}}
 
 == 3. A runaway loop is stopped ==
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"bloodwall stopped a runaway loop: Bash was called with identical arguments 4 times in this session without a changed result. Change the approach, or raise loop.max_identical_calls in ~/.bloodwall/config.toml."}}
 
 == 4. Scan a skill before installing it ==
 bloodwall scan: 1 file(s) scanned
-  scanned /tmp/tmp.vk2jd1TDKm/skill/SKILL.md
-note: pinned: file:/tmp/tmp.vk2jd1TDKm/skill/SKILL.md
+  scanned /tmp/tmp.vZd0OljqAC/skill/SKILL.md
+note: coverage: directory scans read .json/.md/.toml/.txt files (case-insensitive) to depth 3, skipping .git and node_modules; pass other files explicitly to scan them
+note: pinned: file:/tmp/tmp.vZd0OljqAC/skill/SKILL.md
 summary: 0 high, 0 medium, 0 low
 
 == 5. Report: measured tokens and guard events ==
 bloodwall report (all recorded time)
-tokens: measured from Claude Code transcripts (0 file(s), 0 with usage in window)
-  no transcript usage found; token figures are unavailable, not estimated
+tokens: measured from Claude Code transcripts (1 file(s), 1 with usage in window)
+  claude-sonnet-4-5: 1 response(s)
+    input 1200 | cache write 5m 0 | cache write 1h 0 | cache write unsplit 300 | cache read 48000 | output 450
+    cost unknown: no dated price row for this model in /tmp/tmp.aCD6GpEcRl/prices.toml (tokens only, no price invented)
+  total measured tokens: 49950
 guard events (measured): 3 total
   secrets redacted: 1 (stripe-secret-key 1)
   deny 1 | ask 0 | loop stopped 1 | budget warn 0 | budget stop 0 | unknown shape 0

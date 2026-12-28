@@ -1497,6 +1497,67 @@ fn event_bad_matcher(event_value: Value) -> bool {
 // (re-audit 3): async:true cannot deny or rewrite output,
 // timeout 0 (or negative/non-numeric) kills it instantly, and
 // once:true runs it a single time.
+fn timeout_under_one_second(text: str) -> bool {
+    // Numeric JSON text, already validated, non-negative.
+    let mantissa_end = text.len()
+    let exponent: i64 = 0
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b == 101 || b == 69 {
+            mantissa_end = i
+            let sign: i64 = 1
+            let j = i + 1
+            if j < text.len() && text.byte(j) == 45 {
+                sign = -1
+                j += 1
+            } else if j < text.len() && text.byte(j) == 43 {
+                j += 1
+            }
+            let value: i64 = 0
+            while (j < text.len()) {
+                let d = text.byte(j)
+                if d >= 48 && d <= 57 {
+                    value = value * 10 + (d - 48).to_i64()
+                    if value > 1000 {
+                        value = 1000
+                    }
+                }
+                j += 1
+            }
+            exponent = sign * value
+            break
+        }
+        i += 1
+    }
+    // Position of first nonzero mantissa digit relative to the
+    // decimal point: value >= 1 iff a nonzero digit sits at or
+    // left of the point after applying the exponent.
+    let int_digits: i64 = 0
+    let k: u64 = 0
+    while (k < mantissa_end && text.byte(k) != 46) {
+        int_digits += 1
+        k += 1
+    }
+    let pos: i64 = 0
+    let m: u64 = 0
+    while (m < mantissa_end) {
+        let b = text.byte(m)
+        if b == 46 {
+            m += 1
+            continue
+        }
+        if b >= 49 && b <= 57 {
+            // digits left of this one: pos counts digit slots
+            let power = int_digits - 1 - pos + exponent
+            return power < 0
+        }
+        pos += 1
+        m += 1
+    }
+    true
+}
+
 fn event_bad_options(event_value: Value) -> bool {
     if event_value.kind != "array" {
         return false
@@ -1514,6 +1575,14 @@ fn event_bad_options(event_value: Value) -> bool {
                         let cmd = obj_get(hi, "command")
                         if cmd is .Some(c) {
                             if c.kind == "string" && is_bloodwall_command(c.text) {
+                                // An "if" condition narrows when
+                                // the hook runs (re-audit 4).
+                                if obj_get(e, "if") is .Some(_) {
+                                    return true
+                                }
+                                if obj_get(hi, "if") is .Some(_) {
+                                    return true
+                                }
                                 let async_v = obj_get(hi, "async")
                                 if async_v is .Some(v) {
                                     if v.kind == "raw" && v.text == "true" {
@@ -1547,6 +1616,12 @@ fn event_bad_options(event_value: Value) -> bool {
                                         d += 1
                                     }
                                     if nonzero_digit == false {
+                                        return true
+                                    }
+                                    // Sub-second timeouts kill the
+                                    // hook before it can answer
+                                    // (re-audit 4): 0.001, 1e-9.
+                                    if timeout_under_one_second(v.text) {
                                         return true
                                     }
                                 }
@@ -1650,6 +1725,26 @@ pub fn detect_opencode_schema(config_text: str) -> str {
 // reads is version-dependent, so setup refuses instead of
 // writing into one and leaving a stale entry in the other
 // (re-audit 3).
+pub fn opencode_schema_present(config_text: str) -> str {
+    let parsed = parse_json(config_text)
+    if parsed is .Some(root) {
+        if root.kind == "object" {
+            let v1 = obj_index(root, "provider") is .Some(_)
+            let v2 = obj_index(root, "providers") is .Some(_)
+            if v1 && v2 {
+                return "both"
+            }
+            if v2 {
+                return "v2"
+            }
+            if v1 {
+                return "v1"
+            }
+        }
+    }
+    "none"
+}
+
 pub fn opencode_schema_conflict(config_text: str) -> bool {
     let parsed = parse_json(config_text)
     if parsed is .Some(root) {
@@ -1704,7 +1799,7 @@ fn opencode_providers_key(schema: str) -> str {
 // key reference. Anything else (plaintext apiKey, extra keys
 // such as headers, a different name) is the user's own entry
 // and must not be silently overwritten (re-audit 3).
-fn entry_is_ours(entry: Value, schema: str, p: Preset) -> bool {
+fn entry_is_ours(entry: Value, schema: str, p: Preset, base_url: str, env_var: str) -> bool {
     if entry.kind != "object" || entry.pairs.len() != 4 {
         return false
     }
@@ -1739,9 +1834,12 @@ fn entry_is_ours(entry: Value, schema: str, p: Preset) -> bool {
         if v.kind != "object" || v.pairs.len() != 2 {
             return false
         }
+        // Base URL and env reference must match this setup
+        // exactly (re-audit 4): a mimic entry pointing elsewhere
+        // or at another env var is the user's, not ours.
         let base = obj_get(v, "baseURL")
         if base is .Some(b) {
-            if b.kind != "string" {
+            if b.kind != "string" || b.text != base_url {
                 return false
             }
         } else {
@@ -1749,8 +1847,7 @@ fn entry_is_ours(entry: Value, schema: str, p: Preset) -> bool {
         }
         let key = obj_get(v, "apiKey")
         if key is .Some(k) {
-            if k.kind != "string" || k.text.starts_with("{env:") == false ||
-                k.text.ends_with("}") == false {
+            if k.kind != "string" || k.text != "{env:${env_var}}" {
                 return false
             }
         } else {
@@ -1803,7 +1900,7 @@ pub fn opencode_entry_state(config_text: str, schema: str, p: Preset, base_url: 
     if render(entry, 0) == render(desired, 0) {
         return "identical"
     }
-    if entry_is_ours(entry, schema, p) {
+    if entry_is_ours(entry, schema, p, base_url, env_var) {
         return "ours"
     }
     "collision"
@@ -1835,6 +1932,29 @@ pub fn opencode_merge(config_text: str, schema: str, p: Preset, base_url: str, m
         }
     }
     let entry = opencode_entry(schema, p, base_url, model, env_var)
+    // Preserve models the user added to our entry (re-audit 4):
+    // updating the model must not delete their custom models.
+    let existing_entry = obj_get(providers, p.id)
+    if existing_entry is .Some(old_entry) {
+        let old_models = obj_get(old_entry, "models")
+        if old_models is .Some(om) {
+            if om.kind == "object" {
+                let merged_models = om
+                let new_models = obj_get(entry, "models")
+                if new_models is .Some(nm) {
+                    let mi: u64 = 0
+                    while (mi < nm.pairs.len()) {
+                        let pair_opt = nm.pairs.get_view(mi)
+                        if pair_opt is .Some(pair) {
+                            merged_models = obj_set(merged_models, pair.key.clone(), pair.value.clone())
+                        }
+                        mi += 1
+                    }
+                }
+                entry = obj_set(entry, "models", merged_models)
+            }
+        }
+    }
     providers = obj_set(providers, p.id, entry)
     root = obj_set(root, key, providers)
     .Some("${render(root, 0)}\n")
@@ -2098,4 +2218,34 @@ test "reaudit3 base url ipv6 env matcher collision" {
     }
     assert opencode_schema_conflict("{\"provider\":{},\"providers\":{}}")
     assert opencode_schema_conflict("{\"provider\":{}}") == false
+}
+
+test "reaudit4 doctor if timeout setup ours" {
+    let matcher = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
+    let if_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"${matcher}\",\"if\":\"Bash(rm *)\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    assert hook_status(if_hook).bad_options
+    let tiny_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"${matcher}\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":0.001}]}]}}"
+    assert hook_status(tiny_timeout).bad_options
+    let exp_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"${matcher}\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":1e-9}]}]}}"
+    assert hook_status(exp_timeout).bad_options
+    let ok_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"${matcher}\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":30}]}]}}"
+    assert hook_status(ok_timeout).bad_options == false
+    // setup schema presence + ours strictness + models preserved
+    assert opencode_schema_present("{\"provider\":{}}") == "v1"
+    assert opencode_schema_present("{\"providers\":{}}") == "v2"
+    assert opencode_schema_present("{}") == "none"
+    let preset_opt = preset("9routerx")
+    if preset_opt is .Some(p) {
+        let first = opencode_merge("", "v1", p, p.base_url, "model-a", p.env_var)
+        if first is .Some(text) {
+            assert opencode_entry_state(text, "v1", p, p.base_url, "model-b", p.env_var) == "ours"
+            assert opencode_entry_state(text, "v1", p, "https://elsewhere.example/v1", "model-a", p.env_var) == "collision"
+            assert opencode_entry_state(text, "v1", p, p.base_url, "model-a", "OTHER_KEY") == "collision"
+            let second = opencode_merge(text, "v1", p, p.base_url, "model-b", p.env_var)
+            if second is .Some(merged) {
+                assert merged.contains("model-a")
+                assert merged.contains("model-b")
+            }
+        }
+    }
 }
