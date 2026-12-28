@@ -30,6 +30,8 @@ telemetry, and this build makes no network calls at all.
 
 ## See it work
 
+![bloodwall demo](assets/demo.gif)
+
 `./demo.sh` runs the whole flow on synthetic fixtures in a few
 seconds (POSIX shell; on Windows, pipe the example below into
 `bloodwall.exe hook` instead). The core moment:
@@ -48,7 +50,16 @@ through; oversized payloads are withheld, not passed.
 Download the binary for your platform (`linux-x86_64`,
 `linux-arm64`, `macos-arm64`, or `windows-x86_64.exe`) plus
 `SHA256SUMS.txt` from the release page. Verify the one file
-you downloaded, move it onto your `PATH` under the plain name
+you downloaded. Releases from v0.3.1 on also carry a GitHub
+build-provenance attestation for each binary; with the GitHub
+CLI installed, check where the file was built before running
+it:
+
+```sh
+gh attestation verify bloodwall-v0.3.1-linux-x86_64 --repo yanstd888/bloodwall
+```
+
+Then move it onto your `PATH` under the plain name
 `bloodwall` (so `init` records that stable name in your hook
 settings, not the versioned download filename), then install
 the hook.
