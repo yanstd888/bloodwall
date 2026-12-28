@@ -435,7 +435,7 @@ fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> n
         return .Some(decision_output(decision))
     }
     // 2) loop guard
-    let fp = bloodwall.policy.fingerprint("${tool}${input_raw}")
+    let fp = bloodwall.policy.call_fingerprint(tool, input_raw)
     ensure_dirs(home)
     let log_path = session_path(home, session)
     rotate_if_large(log_path, 1048576)
@@ -494,7 +494,7 @@ fn handle_post(payload: str, home: str, session: str, tool: str) -> Option<str> 
     }
     ensure_dirs(home)
     if input_raw.len() > 0 && response_raw.len() > 0 {
-        let fp = bloodwall.policy.fingerprint("${tool}${input_raw}")
+        let fp = bloodwall.policy.call_fingerprint(tool, input_raw)
         let result_hash = bloodwall.policy.fingerprint(response_raw)
         append_line(session_path(home, session), "result ${fp} ${result_hash}")
     }

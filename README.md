@@ -127,11 +127,19 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
   cost-delta and task-success benchmarks are not measured yet.
 - Symlink targets are resolved for Read/Edit/Write and for
   shell reader commands in the audit build; a path that does
-  not exist yet is judged lexically. Loop fingerprints compare
-  raw argument JSON, so reordered keys count as a different
-  call.
-- Grep/WebFetch output shapes fail open until a recorded real
-  fixture exists. `report --days` boundaries are UTC.
+  not exist yet is judged lexically. Loop fingerprints use
+  canonical argument JSON, so key order and formatting
+  whitespace do not reset the count.
+- Grep/WebFetch and other unknown tool shapes are redacted
+  shape-preserving when the response is a plain object, array,
+  or string; image payloads are left alone. `report --days`
+  boundaries are UTC.
+- Hook payloads over 64 MiB are withheld behind a placeholder
+  instead of passing through unscanned; re-run with smaller
+  output. Cookie headers are redacted from the first
+  credential-looking pair to the end of the header, and
+  pagination cursors (`page_token` and friends) are deliberately
+  left readable so paging keeps working.
 - Old transcripts on disk may still hold pre-bloodwall tool
   output; `doctor` warns, bloodwall does not rewrite history.
 - Large output at 256 KiB measured p50 about 58–73 ms in

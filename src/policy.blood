@@ -152,6 +152,353 @@ pub fn fingerprint(text: str) -> u64 {
     hash
 }
 
+// Canonical call fingerprint (re-audit 2, RA2-05): JSON key
+// order and formatting whitespace used to reset the loop count,
+// so an agent (or a prompt-injected one) could loop forever by
+// respelling the same call. Canonicalize: object keys sorted
+// recursively, formatting whitespace dropped, whitespace runs
+// inside string values collapsed, numbers normalized (1.0 == 1,
+// 1e2 == 100 for small integers). Unparseable input falls back
+// to the raw bytes. Depth and size bounded.
+fn canon_skip_ws(s: str, at: u64) -> u64 {
+    let i = at
+    while (i < s.len() && (s.byte(i) == 32 || s.byte(i) == 9 || s.byte(i) == 10 || s.byte(i) == 13)) {
+        i += 1
+    }
+    i
+}
+
+fn canon_string(s: str, at: u64) -> (str, u64, bool) {
+    // Returns normalized string content (unquoted) and next index.
+    let out = std.bytes.Bytes.new()
+    let i = at + 1
+    let pending_space = false
+    let wrote = false
+    while (i < s.len()) {
+        let b = s.byte(i)
+        if b == 34 {
+            let result = try out.to_str()
+            if result is .Ok(text) {
+                return (text, i + 1, true)
+            }
+            return ("", i, false)
+        }
+        let ch: u64 = 256
+        let adv: u64 = 1
+        if b == 92 && i + 1 < s.len() {
+            let e = s.byte(i + 1)
+            if e == 110 { ch = 10 }
+            if e == 116 { ch = 9 }
+            if e == 114 { ch = 13 }
+            if e == 34 { ch = 34 }
+            if e == 92 { ch = 92 }
+            if e == 47 { ch = 47 }
+            if e == 98 { ch = 8 }
+            if e == 102 { ch = 12 }
+            adv = 2
+            if e == 117 && i + 5 < s.len() {
+                // \uXXXX for ASCII range; others kept verbatim
+                let code: u64 = 0
+                let ok = true
+                let k: u64 = 0
+                while (k < 4) {
+                    let hb = s.byte(i + 2 + k)
+                    let v: u64 = 16
+                    if hb >= 48 && hb <= 57 { v = (hb - 48).to_u64() }
+                    if hb >= 97 && hb <= 102 { v = (hb - 87).to_u64() }
+                    if hb >= 65 && hb <= 70 { v = (hb - 55).to_u64() }
+                    if v == 16 { ok = false }
+                    code = code * 16 + v
+                    k += 1
+                }
+                if ok && code < 128 {
+                    ch = code
+                    adv = 6
+                }
+            }
+        } else {
+            ch = b.to_u64()
+        }
+        if ch == 256 {
+            // Unknown escape: keep both bytes verbatim.
+            if pending_space && wrote {
+                out.push_byte(32)
+            }
+            pending_space = false
+            out.push_byte(b)
+            if i + 1 < s.len() {
+                out.push_byte(s.byte(i + 1))
+            }
+            wrote = true
+            i += 2
+            continue
+        }
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            pending_space = true
+        } else {
+            if pending_space && wrote {
+                out.push_byte(32)
+            }
+            pending_space = false
+            out.push_byte(ch.to_u8())
+            wrote = true
+        }
+        i += adv
+    }
+    ("", i, false)
+}
+
+fn canon_number(raw: str) -> str {
+    // Normalize small integers spelled 1.0 / 1e2 / +1 / 01.
+    let neg = raw.starts_with("-")
+    let body = if neg { raw[1..raw.len()].clone() } else { raw.clone() }
+    let mantissa = body.clone()
+    let exp: i64 = 0
+    let epos: u64 = 0
+    let has_exp = false
+    while (epos < body.len()) {
+        if body.byte(epos) == 101 || body.byte(epos) == 69 {
+            has_exp = true
+            break
+        }
+        epos += 1
+    }
+    if has_exp {
+        mantissa = body[0..epos].clone()
+        let exp_raw = body[epos + 1..body.len()].clone()
+        let parsed: Option<i64> = try std.num.parse_i64(exp_raw)
+        if parsed is .Some(n) {
+            exp = n
+        } else {
+            return raw.clone()
+        }
+    }
+    let digits = std.bytes.Bytes.new()
+    let frac_len: i64 = 0
+    let seen_dot = false
+    let i: u64 = 0
+    while (i < mantissa.len()) {
+        let b = mantissa.byte(i)
+        if b == 46 {
+            if seen_dot {
+                return raw.clone()
+            }
+            seen_dot = true
+        } else if b >= 48 && b <= 57 {
+            digits.push_byte(b)
+            if seen_dot {
+                frac_len += 1
+            }
+        } else if b == 43 && i == 0 {
+            // leading + ignored
+        } else {
+            return raw.clone()
+        }
+        i += 1
+    }
+    let digits_result = try digits.to_str()
+    let digit_text = ""
+    if digits_result is .Ok(t) {
+        digit_text = t
+    }
+    // Strip leading zeros.
+    let start: u64 = 0
+    while (start + 1 < digit_text.len() && digit_text.byte(start) == 48) {
+        start += 1
+    }
+    digit_text = digit_text[start..digit_text.len()].clone()
+    let shift = exp - frac_len
+    if shift >= 0 && shift <= 18 && digit_text.len() <= 18 {
+        let zeros: i64 = 0
+        while (zeros < shift) {
+            digit_text = "${digit_text}0"
+            zeros += 1
+        }
+        if neg && digit_text != "0" {
+            return "-${digit_text}"
+        }
+        return digit_text
+    }
+    if shift < 0 && shift >= -18 {
+        // Trailing zeros in digits can absorb the fraction.
+        let need = (0 - shift).to_u64()
+        if digit_text.len() > need {
+            let cut = digit_text.len() - need
+            let tail_all_zero = true
+            let k = cut
+            while (k < digit_text.len()) {
+                if digit_text.byte(k) != 48 {
+                    tail_all_zero = false
+                }
+                k += 1
+            }
+            if tail_all_zero {
+                let whole = digit_text[0..cut].clone()
+                if neg && whole != "0" {
+                    return "-${whole}"
+                }
+                return whole
+            }
+        }
+    }
+    raw.clone()
+}
+
+fn canon_value(s: str, at: u64, depth: u64) -> (str, u64, bool) {
+    if depth > 32 {
+        return ("", at, false)
+    }
+    let i = canon_skip_ws(s, at)
+    if i >= s.len() {
+        return ("", i, false)
+    }
+    let b = s.byte(i)
+    if b == 34 {
+        let (text, next, ok) = canon_string(s, i)
+        if ok == false {
+            return ("", next, false)
+        }
+        return ("\"${text}\"", next, true)
+    }
+    if b == 123 {
+        let keys: Vec<str> = []
+        let values: Vec<str> = []
+        let j = canon_skip_ws(s, i + 1)
+        while (j < s.len() && s.byte(j) != 125) {
+            if s.byte(j) != 34 {
+                return ("", j, false)
+            }
+            let (key, after_key, kok) = canon_string(s, j)
+            if kok == false {
+                return ("", after_key, false)
+            }
+            j = canon_skip_ws(s, after_key)
+            if j >= s.len() || s.byte(j) != 58 {
+                return ("", j, false)
+            }
+            let (value, after_value, vok) = canon_value(s, j + 1, depth + 1)
+            if vok == false {
+                return ("", after_value, false)
+            }
+            keys.push(key)
+            values.push(value)
+            j = canon_skip_ws(s, after_value)
+            if j < s.len() && s.byte(j) == 44 {
+                j = canon_skip_ws(s, j + 1)
+            } else {
+                break
+            }
+        }
+        if j >= s.len() || s.byte(j) != 125 {
+            return ("", j, false)
+        }
+        let n = keys.len()
+        let a: u64 = 0
+        while (a < n) {
+            let bidx: u64 = 0
+            while (bidx + 1 < n - a) {
+                let left = keys.get_view(bidx)
+                let right = keys.get_view(bidx + 1)
+                if left is .Some(l) {
+                    if right is .Some(r) {
+                        if l > r {
+                            let tk = keys.get_cloned(bidx)
+                            let tv = values.get_cloned(bidx)
+                            let nk = keys.get_cloned(bidx + 1)
+                            let nv = values.get_cloned(bidx + 1)
+                            if tk is .Some(x) {
+                                if nk is .Some(y) {
+                                    keys[bidx] = y
+                                    keys[bidx + 1] = x
+                                }
+                            }
+                            if tv is .Some(x) {
+                                if nv is .Some(y) {
+                                    values[bidx] = y
+                                    values[bidx + 1] = x
+                                }
+                            }
+                        }
+                    }
+                }
+                bidx += 1
+            }
+            a += 1
+        }
+        let out = "{"
+        let k: u64 = 0
+        while (k < keys.len()) {
+            if k > 0 {
+                out = "${out},"
+            }
+            let ko = keys.get_view(k)
+            let vo = values.get_view(k)
+            if ko is .Some(key) {
+                out = "${out}\"${key}\""
+            }
+            out = "${out}:"
+            if vo is .Some(value) {
+                out = "${out}${value}"
+            }
+            k += 1
+        }
+        return ("${out}}", j + 1, true)
+    }
+    if b == 91 {
+        let out = "["
+        let j = canon_skip_ws(s, i + 1)
+        let first = true
+        while (j < s.len() && s.byte(j) != 93) {
+            let (value, after_value, vok) = canon_value(s, j, depth + 1)
+            if vok == false {
+                return ("", after_value, false)
+            }
+            if first == false {
+                out = "${out},"
+            }
+            first = false
+            out = "${out}${value}"
+            j = canon_skip_ws(s, after_value)
+            if j < s.len() && s.byte(j) == 44 {
+                j = canon_skip_ws(s, j + 1)
+            } else {
+                break
+            }
+        }
+        if j >= s.len() || s.byte(j) != 93 {
+            return ("", j, false)
+        }
+        return ("${out}]", j + 1, true)
+    }
+    let j = i
+    while (j < s.len()) {
+        let c = s.byte(j)
+        if c == 44 || c == 125 || c == 93 || c == 32 || c == 9 || c == 10 || c == 13 {
+            break
+        }
+        j += 1
+    }
+    if j == i {
+        return ("", i, false)
+    }
+    let raw = s[i..j].clone()
+    if raw == "true" || raw == "false" || raw == "null" {
+        return (raw, j, true)
+    }
+    (canon_number(raw), j, true)
+}
+
+pub fn call_fingerprint(tool: str, input_raw: str) -> u64 {
+    if input_raw.len() > 262144 {
+        return fingerprint("${tool}${input_raw}")
+    }
+    let (canon, next, ok) = canon_value(input_raw, 0, 0)
+    if ok && canon_skip_ws(input_raw, next) >= input_raw.len() {
+        return fingerprint("${tool}\n${canon}")
+    }
+    fingerprint("${tool}${input_raw}")
+}
+
 pub fn basename(path: str) -> str {
     let i = path.len()
     while (i > 0) {
@@ -1608,4 +1955,22 @@ test "reaudit1 shell semantics and env dump" {
     assert decide_read_path("/home/u/.vault-token", "/app", "/home/u", cfg).action == DENY
     assert decide_read_path("/etc/shadow", "/app", "/home/u", cfg).action == DENY
     assert decide_read_path("/app/cert.pem.bak", "/app", "/home/u", cfg).action == DENY
+}
+
+test "reaudit2 call fingerprint canonical" {
+    let a = call_fingerprint("Bash", "{\"command\":\"ls -la\",\"timeout\":100}")
+    let b = call_fingerprint("Bash", "{ \"timeout\" : 1e2 , \"command\" : \"ls   -la\" }")
+    assert a == b
+    let c = call_fingerprint("Bash", "{\"command\":\"ls -la\",\"timeout\":100.0}")
+    assert a == c
+    let d = call_fingerprint("Read", "{\"file_path\":\"/tmp/x\",\"offset\":1,\"limit\":2}")
+    let e = call_fingerprint("Read", "{\"limit\":2.0,\"offset\":1,\"file_path\":\"/tmp/x\"}")
+    assert d == e
+    let f = call_fingerprint("Bash", "{\"command\":\"ls -lb\",\"timeout\":100}")
+    assert a != f
+    let g = call_fingerprint("Bash", "{\"command\":\"ls -la\",\"timeout\":101}")
+    assert a != g
+    // unparseable falls back to raw, still stable
+    assert call_fingerprint("Bash", "not json") == call_fingerprint("Bash", "not json")
+    assert call_fingerprint("Bash", "not json") != call_fingerprint("Bash", "not  json")
 }

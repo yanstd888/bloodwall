@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased — re-audit 2 of 5 (2026-12-28)
+
+Second of five full re-audit repetitions ordered after v0.2.0.
+Critical/high first; every finding reproduced before fixing.
+Full report: `REAUDIT-2.md`.
+
+### Security fixes
+
+- Oversized hook payloads no longer fail open: the stdin cap is
+  64 MiB (scanned normally) and anything larger is withheld
+  behind a placeholder instead of passing through unscanned.
+  Padding a tool result past the old 16 MiB cap used to cancel
+  redaction entirely.
+- `scan` no longer crashes on long Unicode evidence lines, and
+  pin ids use canonical paths, so scanning the same file under
+  a different path spelling cannot mint a fresh pin after the
+  file changed.
+- Attached secrets redact: `foo-<secret>`, `backup_<secret>.txt`,
+  two secrets with no separator, Telegram bot URLs. JSON header
+  dumps, later cookie pairs, symbol passwords, Slack/Discord
+  webhook URLs, nested-JSON generic secrets, and double-encoded
+  blobs are covered. Comment-split, homoglyph, fullwidth, rot13,
+  and reversed secrets redact when a specific provider kind
+  trips. Pagination cursors (`page_token`) stay readable.
+- Scan flags cloud metadata endpoints, per-URL plain HTTP, MCP
+  shell launchers, invalid JSON (never pinned), broad
+  permissions, and hidden-Unicode phrase evasions. Deep or
+  symlinked directories are reported as skipped, not scanned.
+- Loop fingerprints use canonical JSON; reformatting identical
+  arguments no longer resets the runaway-loop count.
+- `demo.sh` uses an isolated synthetic transcript instead of
+  reading your real Claude Code transcripts.
+
+### CI
+
+- release.yml duplicate `env:` key fixed (it failed instantly
+  on every push). Actions are SHA-pinned. CI downloads the
+  pinned official Blood 0.0.25 archive per platform and
+  verifies its SHA-256 instead of running an installer script.
+
 ## Unreleased — re-audit 1 of 5 (2026-12-28)
 
 First of five full re-audit repetitions ordered after v0.2.0.

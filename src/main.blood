@@ -144,13 +144,42 @@ pub fn lossy_utf8(bytes: std.bytes.Bytes) -> str {
     ""
 }
 
+fn oversized_hook_output(prefix: str) -> str {
+    // Fail closed on oversized payloads (re-audit 2, A2-01):
+    // padding a tool result past the read cap used to cancel
+    // redaction entirely. PreToolUse is denied; PostToolUse
+    // output is withheld behind a placeholder in the shape the
+    // named tool uses, so the secret never reaches the model.
+    let note = "bloodwall withheld an oversized tool payload (over 64 MiB) instead of passing it through unscanned. Re-run with smaller output."
+    if prefix.contains("\"PreToolUse\"") {
+        return "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"${note}\"}}\n"
+    }
+    let placeholder = "[bloodwall: oversized tool output withheld]"
+    let updated = "\"${placeholder}\""
+    if prefix.contains("\"Bash\"") {
+        updated = "{\"stdout\":\"${placeholder}\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false}"
+    } else if prefix.contains("\"Read\"") {
+        updated = "{\"type\":\"text\",\"file\":{\"filePath\":\"\",\"content\":\"${placeholder}\"}}"
+    } else if prefix.contains("\"mcp__") {
+        updated = "[{\"type\":\"text\",\"text\":\"${placeholder}\"}]"
+    }
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":${updated},\"additionalContext\":\"${note}\"}}\n"
+}
+
 pub fn run_hook() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    // 16 MiB cap: beyond that the payload is truncated, fails the
-    // shape check, and the hook fails open instead of buffering
-    // unbounded input.
-    let data = try std.sys.Stdio.read_all_bytes(16777216)
+    // 64 MiB cap, read one byte past it to detect oversize.
+    // Oversized payloads fail closed (A2-01), never open.
+    let data = try std.sys.Stdio.read_all_bytes(67108865)
     if data is .Ok(bytes) {
         let payload = lossy_utf8(bytes)
+        if payload.len() > 67108864 {
+            let prefix = if payload.len() > 65536 { payload[0..65536].clone() } else { payload.clone() }
+            let written = try std.sys.Stdio.write_out(oversized_hook_output(prefix))
+            if written is .Ok(_) {
+                return 0
+            }
+            return 0
+        }
         if payload.len() > 0 {
             let out_opt = state.handle(payload)
             if out_opt is .Some(out) {
@@ -160,6 +189,13 @@ pub fn run_hook() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.
                 }
             }
         }
+        return 0
+    }
+    // read_all_bytes errors past the cap rather than truncating;
+    // that is the oversize signal, so fail closed (A2-01).
+    let written = try std.sys.Stdio.write_out(oversized_hook_output(""))
+    if written is .Ok(_) {
+        return 0
     }
     0
 }
@@ -227,9 +263,13 @@ fn relevant_file(path: str) -> bool {
     path.ends_with(".json") || path.ends_with(".md") || path.ends_with(".toml") || path.ends_with(".txt")
 }
 
-fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> (Vec<str>, u64) needs { std.sys.Fs } {
+    // Skipped count keeps coverage honest (re-audit 2, RA2-09):
+    // deep directories and symlink-to-directory entries used to
+    // vanish or masquerade as scanned files.
+    let skipped: u64 = 0
     if depth > 3 {
-        return out
+        return (out, 1)
     }
     let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
     if listing is .Some(entries) {
@@ -241,15 +281,21 @@ fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> needs { s
                 if e.kind == .Symlink {
                     // Never descend a symlinked directory (loop
                     // guard, BW2-11); a symlinked file is scanned
-                    // once via inode dedupe in run_scan.
-                    if relevant_file(child) {
+                    // once via inode dedupe in run_scan. A symlink
+                    // to a directory is not a scanned file.
+                    let target_listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
+                    if target_listing is .Some(_) {
+                        skipped += 1
+                    } else if relevant_file(child) {
                         out.push(child)
                     }
                 } else {
                     let sub: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
                     if sub is .Some(_) {
                         if e.name != ".git" && e.name != "node_modules" {
-                            out = collect_files(child, depth + 1, move out)
+                            let (grown, sub_skipped) = collect_files(child, depth + 1, move out)
+                            out = grown
+                            skipped += sub_skipped
                         }
                     } else if relevant_file(child) {
                         out.push(child)
@@ -259,7 +305,18 @@ fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> needs { s
             i += 1
         }
     }
-    out
+    (out, skipped)
+}
+
+fn canonical_pin_path(path: str) -> str needs { std.sys.Fs } {
+    // Pin identity is the canonical absolute path (re-audit 2,
+    // RA2-10): pinning via one spelling and rescanning via
+    // another used to mint a fresh pin and skip rug-pull checks.
+    let resolved_opt = try std.sys.Fs.resolve(path)
+    if resolved_opt is .Ok(resolved) {
+        return resolved
+    }
+    path.clone()
 }
 
 fn is_dir(path: str) -> bool needs { std.sys.Fs } {
@@ -413,6 +470,7 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     let files: Vec<str> = []
     let missing: Vec<str> = []
+    let scan_skipped: u64 = 0
     if paths.len() == 0 {
         let home = state.user_home()
         let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json", "${home}/.claude/settings.json"]
@@ -432,7 +490,9 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             let path_opt = paths.get_view(p)
             if path_opt is .Some(path) {
                 if is_dir(path.to_owned()) && state.is_symlink(path.to_owned()) == false {
-                    files = collect_files(path.to_owned(), 0, move files)
+                    let (grown, skipped_here) = collect_files(path.to_owned(), 0, move files)
+                    files = grown
+                    scan_skipped += skipped_here
                 } else if state.read_lossy(path.to_owned()) is .Some(_) {
                     files.push(path.to_owned())
                 } else {
@@ -523,6 +583,9 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let pins_changed = false
     let findings: Vec<scan.Finding> = []
     let notes: Vec<str> = []
+    if scan_skipped > 0 {
+        notes.push("warning: ${scan_skipped} directorie(s) not descended (depth limit or symlinked directory); scan them explicitly to cover them")
+    }
     let f: u64 = 0
     while (f < files.len()) {
         let file_opt = files.get_view(f)
@@ -531,6 +594,15 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             if lossy_opt is .Some(lossy) {
                 let text = lossy.text
                 let file_findings = scan.assess(path.to_owned(), text)
+                if path.ends_with(".json") && scan.canonical_json(text) is .None {
+                    // Invalid JSON was pinned as clean (RA2-11):
+                    // the agent would fail or fall back, and the
+                    // pin would bless a broken config.
+                    file_findings.push(scan.Finding {
+                        severity: scan.HIGH, kind: "invalid-json", source: path.to_owned(),
+                        detail: "file is not valid JSON; fix it before installing, it was not pinned as clean",
+                    })
+                }
                 if lossy.binary {
                     file_findings.push(scan.Finding {
                         severity: scan.MEDIUM, kind: "binary-file", source: path.to_owned(),
@@ -555,19 +627,23 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 // pin items: each MCP server, else the whole file
                 let items: Vec<str> = []
                 let item_ids: Vec<str> = []
+                let legacy_ids: Vec<str> = []
+                let canon_path = canonical_pin_path(path.to_owned())
                 let servers = scan.mcp_servers(text)
                 if servers.len() > 0 {
                     let sidx: u64 = 0
                     while (sidx < servers.len()) {
                         let server = servers.get_view(sidx)
                         if server is .Some(entry) {
-                            item_ids.push("mcp:${path}:${entry.name}")
+                            item_ids.push("mcp:${canon_path}:${entry.name}")
+                            legacy_ids.push("mcp:${path}:${entry.name}")
                             items.push(entry.canonical.clone())
                         }
                         sidx += 1
                     }
                 } else {
-                    item_ids.push("file:${path}")
+                    item_ids.push("file:${canon_path}")
+                    legacy_ids.push("file:${path}")
                     items.push(text)
                 }
                 let item_idx: u64 = 0
@@ -578,6 +654,17 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                         if canon_opt is .Some(canon) {
                             let hash = scan.pin_hash(canon.to_owned())
                             let existing = scan.pin_lookup(pins, id.to_owned())
+                            if existing is .None {
+                                // Migrate a pre-canonical pin id
+                                // (same file, older spelling) instead
+                                // of minting a fresh pin (RA2-10).
+                                let legacy_opt = legacy_ids.get_view(item_idx)
+                                if legacy_opt is .Some(legacy) {
+                                    if legacy != id {
+                                        existing = scan.pin_lookup(pins, legacy.to_owned())
+                                    }
+                                }
+                            }
                             if existing is .Some(old) {
                                 if old.hash != hash {
                                     if accept_pins {

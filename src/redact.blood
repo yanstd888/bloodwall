@@ -213,10 +213,13 @@ pub fn match_prefix_rule(s: str, at: u64, rule: bloodwall.rules.Rule) -> Option<
         return .None
     }
     if rule.exact_tail && tail_len > rule.min_tail + 8 {
-        // One extra character must not cancel redaction of an
-        // exact-length key (re-audit 1, BW4-11); a much longer run
-        // is a different identifier.
-        return .None
+        // Extra characters must not cancel redaction of an
+        // exact-length key (re-audit 1 BW4-11, re-audit 2
+        // A2-13): redact the exact-length key, leave the rest.
+        if is_placeholder(s, tail_start, tail_start + rule.min_tail) {
+            return .None
+        }
+        return .Some(Hit { kind: rule.kind.clone(), start: at, end: tail_start + rule.min_tail })
     }
     if is_placeholder(s, tail_start, tail_end) {
         return .None
@@ -277,59 +280,76 @@ fn find_ci_from_bounded(s: str, start: u64, limit: u64, needle: str) -> Option<u
 }
 
 pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
-    if starts_with_ci_at(s, at, "-----begin ") == false {
+    if starts_with_ci_at(s, at, "-----begin") == false {
         return .None
     }
-    // Header must close within 64 bytes; an unbounded search made
-    // repeated "-----BEGIN " text quadratic (BW1-07). PGP blocks
-    // close with "PRIVATE KEY BLOCK-----" (re-audit 1, BW4-08).
+    // Whitespace run after BEGIN (tab form included, RA2 A2-14).
+    let after = at + 10
+    if after >= s.len() || (s.byte(after) != 32 && s.byte(after) != 9) {
+        return .None
+    }
     let header_limit = if at + 64 < s.len() { at + 64 } else { s.len() }
     let header = find_ci_from_bounded(s, at, header_limit, "private key")
-    if header is .Some(h) {
-        if h - at > 48 {
-            return .None
+    if header is .None {
+        return .None
+    }
+    let h: u64 = 0
+    if header is .Some(found) {
+        h = found
+    }
+    if h - at > 48 {
+        return .None
+    }
+    let close = find_ci_from_bounded(s, h, header_limit, "-----")
+    if close is .None {
+        return .None
+    }
+    let body_start = at
+    if close is .Some(c) {
+        body_start = c + 5
+    }
+    // Body first (re-audit 2, A2-07/A2-08): a prose mention has
+    // no base64 body, so it must not trigger a 64 KiB footer
+    // search per header (quadratic-feeling DoS) nor swallow the
+    // prose up to a later END mention.
+    let j = body_start
+    while (j < s.len() && (s.byte(j) == 32 || s.byte(j) == 10 || s.byte(j) == 13 || s.byte(j) == 9)) {
+        j += 1
+    }
+    let body_end = j
+    let body_chars: u64 = 0
+    let body_digit_symbol = false
+    while (body_end < s.len() && body_end - j <= 1048576 &&
+        (is_alnum(s.byte(body_end)) || s.byte(body_end) == 43 || s.byte(body_end) == 47 ||
+         s.byte(body_end) == 61 || s.byte(body_end) == 10 || s.byte(body_end) == 13)) {
+        if s.byte(body_end) != 10 && s.byte(body_end) != 13 {
+            body_chars += 1
+            if body_chars <= 256 && (is_digit(s.byte(body_end)) || s.byte(body_end) == 43 ||
+                s.byte(body_end) == 47 || s.byte(body_end) == 61) {
+                body_digit_symbol = true
+            }
         }
-        let close = find_ci_from_bounded(s, h, header_limit, "-----")
-        if close is .None {
-            return .None
-        }
-        let body_start = at
-        if close is .Some(c) {
-            body_start = c + 5
-        }
-        // Footer search is bounded (re-audit 1, BW4-13): repeated
-        // headers without footers were quadratic and one header in
-        // prose swallowed everything to the next quote.
-        let footer_limit = if body_start + 65536 < s.len() { body_start + 65536 } else { s.len() }
-        let footer = find_ci_from_bounded(s, body_start, footer_limit, "-----end ")
-        if footer is .Some(f) {
-            let tail = find_ci_from_bounded(s, f, footer_limit, "private key")
-            if tail is .Some(t) {
-                let close2 = find_ci_from_bounded(s, t, footer_limit, "-----")
-                if close2 is .Some(c2) {
-                    if c2 - f <= 64 {
-                        return .Some(Hit { kind: "private-key-block", start: at, end: c2 + 5 })
-                    }
+        body_end += 1
+    }
+    if body_chars < 32 && (body_chars < 8 || body_digit_symbol == false) {
+        return .None
+    }
+    // Real body: footer may close the block; search only around
+    // the body, never unbounded prose.
+    let footer_limit = if body_end + 128 < s.len() { body_end + 128 } else { s.len() }
+    let footer = find_ci_from_bounded(s, body_start, footer_limit, "-----end")
+    if footer is .Some(f) {
+        let tail = find_ci_from_bounded(s, f, footer_limit, "private key")
+        if tail is .Some(t) {
+            let close2 = find_ci_from_bounded(s, t, footer_limit, "-----")
+            if close2 is .Some(c2) {
+                if c2 - f <= 64 {
+                    return .Some(Hit { kind: "private-key-block", start: at, end: c2 + 5 })
                 }
             }
         }
-        // No footer: redact only when a real base64 body follows,
-        // and only through that body. Prose mentioning the header
-        // stays readable.
-        let j = body_start
-        while (j < s.len() && (s.byte(j) == 32 || s.byte(j) == 10 || s.byte(j) == 13 || s.byte(j) == 9)) {
-            j += 1
-        }
-        let body_end = j
-        while (body_end < s.len() && body_end - j <= 65536 && (is_alnum(s.byte(body_end)) || s.byte(body_end) == 43 || s.byte(body_end) == 47 || s.byte(body_end) == 61 || s.byte(body_end) == 10 || s.byte(body_end) == 13)) {
-            body_end += 1
-        }
-        if body_end - j < 32 {
-            return .None
-        }
-        return .Some(Hit { kind: "private-key-block", start: at, end: body_end })
     }
-    .None
+    .Some(Hit { kind: "private-key-block", start: at, end: body_end })
 }
 
 fn match_scheme_password(s: str, at: u64, scheme: str, kind: str) -> Option<Hit> {
@@ -428,7 +448,8 @@ pub fn value_run_end(s: str, at: u64) -> u64 {
     let j = at
     while (j < s.len()) {
         let b = s.byte(j)
-        if is_alnum(b) || b == 95 || b == 45 || b == 46 || b == 126 || b == 43 || b == 47 || b == 61 {
+        if is_alnum(b) || b == 95 || b == 45 || b == 46 || b == 126 || b == 43 || b == 47 || b == 61 ||
+            b == 33 || b == 35 || b == 36 || b == 37 || b == 94 || b == 42 || b == 64 {
             j += 1
         } else {
             break
@@ -479,11 +500,11 @@ pub fn match_bearer(s: str, at: u64) -> Option<Hit> {
 // session values (re-audit 1, BW4-08). Bearer has its own matcher.
 pub fn match_auth_header(s: str, at: u64) -> Option<Hit> {
     if starts_with_ci_at(s, at, "authorization") {
-        let j = skip_spaces(s, at + 13)
+        let j = skip_spaces(s, skip_opt_quote(s, at + 13))
         if j >= s.len() || (s.byte(j) != 58 && s.byte(j) != 61) {
             return .None
         }
-        let scheme_start = skip_spaces(s, j + 1)
+        let scheme_start = skip_opt_quote(s, skip_spaces(s, j + 1))
         let scheme_end = run_end(s, scheme_start, bloodwall.rules.CS_ALNUM)
         let scheme_len = scheme_end - scheme_start
         if scheme_len == 0 || scheme_len > 16 {
@@ -501,20 +522,88 @@ pub fn match_auth_header(s: str, at: u64) -> Option<Hit> {
     }
     if starts_with_ci_at(s, at, "set-cookie") || starts_with_ci_at(s, at, "cookie") {
         let name_len = if starts_with_ci_at(s, at, "set-cookie") { 10 } else { 6 }
-        let j = skip_spaces(s, at + name_len)
+        let j = skip_spaces(s, skip_opt_quote(s, at + name_len))
         if j >= s.len() || s.byte(j) != 58 {
             return .None
         }
-        // first name=value pair in the header value
-        let eq = find_from_bounded(s, j, if j + 256 < s.len() { j + 256 } else { s.len() }, "=")
-        if eq is .Some(e) {
-            let vstart = e + 1
+        // Every pair is examined (re-audit 2, A2-04): a short
+        // first pair must not shield the session pair behind it.
+        // The hit spans from the first qualifying value to the
+        // end of the header value; earlier pairs stay readable.
+        let header_end = j + 1
+        while (header_end < s.len() && header_end - j <= 4096 &&
+            s.byte(header_end) != 10 && s.byte(header_end) != 13) {
+            header_end += 1
+        }
+        let pos = j + 1
+        while (pos < header_end) {
+            let eq = find_from_bounded(s, pos, header_end, "=")
+            if eq is .None {
+                return .None
+            }
+            let e: u64 = 0
+            if eq is .Some(found) {
+                e = found
+            }
+            let vstart = skip_opt_quote(s, e + 1)
             let vend = value_run_end(s, vstart)
             if vend - vstart >= 12 && is_placeholder(s, vstart, vend) == false {
-                return .Some(Hit { kind: "cookie-session", start: vstart, end: vend })
+                let end = header_end
+                while (end > vend && (s.byte(end - 1) == 34 || s.byte(end - 1) == 39 || s.byte(end - 1) == 32)) {
+                    end -= 1
+                }
+                return .Some(Hit { kind: "cookie-session", start: vstart, end: end })
             }
+            pos = e + 1
+            while (pos < header_end && s.byte(pos) != 59) {
+                pos += 1
+            }
+            pos += 1
         }
         return .None
+    }
+    .None
+}
+
+// Webhook URLs are credentials (re-audit 2, A2-06): Slack and
+// Discord incoming-webhook token segments.
+pub fn match_webhook_url(s: str, at: u64) -> Option<Hit> {
+    if starts_with_ci_at(s, at, "hooks.slack.com/services/") {
+        let seg = at + 25
+        let parts: u64 = 0
+        let pos = seg
+        while (parts < 2) {
+            let end = run_end(s, pos, bloodwall.rules.CS_ALNUM)
+            if end - pos < 8 || end >= s.len() || s.byte(end) != 47 {
+                return .None
+            }
+            pos = end + 1
+            parts += 1
+        }
+        let vend = run_end(s, pos, bloodwall.rules.CS_ALNUM)
+        if vend - pos < 16 {
+            return .None
+        }
+        return .Some(Hit { kind: "webhook-url", start: pos, end: vend })
+    }
+    let hosts: Vec<str> = ["discord.com/api/webhooks/", "discordapp.com/api/webhooks/"]
+    let hi: u64 = 0
+    while (hi < hosts.len()) {
+        let host_opt = hosts.get_view(hi)
+        if host_opt is .Some(host) {
+            if starts_with_ci_at(s, at, host.to_owned()) {
+                let id_start = at + host.len()
+                let id_end = run_end(s, id_start, bloodwall.rules.CS_ALNUM)
+                if id_end - id_start >= 8 && id_end < s.len() && s.byte(id_end) == 47 {
+                    let vend = run_end(s, id_end + 1, bloodwall.rules.CS_TOKEN)
+                    if vend - (id_end + 1) >= 20 {
+                        return .Some(Hit { kind: "webhook-url", start: id_end + 1, end: vend })
+                    }
+                }
+                return .None
+            }
+        }
+        hi += 1
     }
     .None
 }
@@ -722,14 +811,58 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -
         contains_ci(s, at, ident_end, "accountkey") ||
         contains_ci(s, at, ident_end, "sharedaccesskey") ||
         contains_ci(s, at, ident_end, "x-amz-signature") ||
+        contains_ci(s, at, ident_end, "webhook") ||
+        contains_ci(s, at, ident_end, "access_token") ||
+        contains_ci(s, at, ident_end, "refresh_token") ||
+        contains_ci(s, at, ident_end, "auth_token") ||
+        contains_ci(s, at, ident_end, "session_id") ||
         contains_ci(s, at, ident_end, "signature") && contains_ci(s, at, ident_end, "amz")
     let name_len = ident_end - at
     let exact_short = (name_len == 3 && starts_with_ci_at(s, at, "key")) ||
         (name_len == 4 && starts_with_ci_at(s, at, "auth")) ||
         (name_len == 3 && starts_with_ci_at(s, at, "pwd")) ||
         (name_len == 4 && starts_with_ci_at(s, at, "pass"))
+    // Pagination cursors are not credentials (re-audit 2 FP):
+    // redacting page_token breaks the agent's next page call.
+    let cursor_name = (name_len == 10 && starts_with_ci_at(s, at, "page_token")) ||
+        (name_len == 10 && starts_with_ci_at(s, at, "next_token")) ||
+        (name_len == 11 && starts_with_ci_at(s, at, "page_cursor")) ||
+        (name_len == 6 && starts_with_ci_at(s, at, "cursor"))
+    if cursor_name {
+        return .None
+    }
     if found == false && exact_short == false {
         return .None
+    }
+    // Name-suffixed value (re-audit 2, A2-09): api_key_<value>
+    // as a JSON key carries the secret in the identifier itself.
+    if found && ident_end - at >= 24 {
+        let last_us = at
+        let scan_i = at
+        while (scan_i < ident_end) {
+            if s.byte(scan_i) == 95 {
+                last_us = scan_i
+            }
+            scan_i += 1
+        }
+        let suffix_start = last_us + 1
+        if ident_end - suffix_start >= 16 {
+            let has_digit = false
+            let has_upper = false
+            let has_lower = false
+            let k = suffix_start
+            while (k < ident_end) {
+                if is_digit(s.byte(k)) { has_digit = true }
+                if is_upper(s.byte(k)) { has_upper = true }
+                if is_lower(s.byte(k)) { has_lower = true }
+                k += 1
+            }
+            if has_digit && has_upper && has_lower &&
+                is_placeholder(s, suffix_start, ident_end) == false &&
+                entropy(s, suffix_start, ident_end) >= 3.5 {
+                return .Some(Hit { kind: "generic-secret", start: suffix_start, end: ident_end })
+            }
+        }
     }
     if ident_end < s.len() && s.byte(ident_end) == 62 && at > 0 && s.byte(at - 1) == 60 {
         let vstart = ident_end + 1
@@ -811,7 +944,7 @@ pub fn hex_value_pub(b: u8) -> Option<u64> {
     .None
 }
 
-fn decoded_has_secret(bytes: std.bytes.Bytes) -> bool {
+fn decoded_has_secret_d(bytes: std.bytes.Bytes, depth: u64) -> bool {
     let text_opt = try bytes.to_str()
     if text_opt is .Err(_) {
         return false
@@ -858,14 +991,35 @@ fn decoded_has_secret(bytes: std.bytes.Bytes) -> bool {
         text.contains("SECRET") || text.contains("token") ||
         text.contains("TOKEN") || text.contains("password") ||
         text.contains("PASSWORD") || text.contains("postgres") ||
-        text.contains("AGE-SECRET")
-    if hinted == false {
+        text.contains("AGE-SECRET") || text.contains("Authorization") ||
+        text.contains("Cookie") || text.contains("credential") ||
+        text.contains("auth=") || text.contains("key=") ||
+        text.contains("eyJ") || text.contains("https://") ||
+        text.contains(":AA") || text.contains("webhook")
+    if scan_plain(text, 1).changed {
+        return true
+    }
+    if hinted == false && depth >= 2 {
         return false
     }
-    scan_plain(text, 1).changed
+    // Double encoding (re-audit 2, A2-11): the decoded text is
+    // itself an encoded blob. One bounded extra level.
+    if depth < 2 {
+        let trimmed = text.trim()
+        if trimmed.len() >= 28 && trimmed.len() <= 8192 {
+            if match_encoded_d(trimmed, 0, depth + 1) is .Some(_) {
+                return true
+            }
+        }
+    }
+    false
 }
 
-fn match_encoded(s: str, at: u64) -> Option<Hit> {
+fn decoded_has_secret(bytes: std.bytes.Bytes) -> bool {
+    decoded_has_secret_d(bytes, 0)
+}
+
+fn match_encoded_d(s: str, at: u64, depth: u64) -> Option<Hit> {
     if at > 0 {
         let prev = s.byte(at - 1)
         if b64_value(prev) is .Some(_) {
@@ -909,7 +1063,7 @@ fn match_encoded(s: str, at: u64) -> Option<Hit> {
             }
             j += 2
         }
-        if decoded_has_secret(out) {
+        if decoded_has_secret_d(out, depth) {
             return .Some(Hit { kind: "encoded-secret", start: at, end: end })
         }
         return .None
@@ -934,10 +1088,14 @@ fn match_encoded(s: str, at: u64) -> Option<Hit> {
         }
         k += 1
     }
-    if decoded_has_secret(out) {
+    if decoded_has_secret_d(out, depth) {
         return .Some(Hit { kind: "encoded-secret", start: at, end: end })
     }
     .None
+}
+
+fn match_encoded(s: str, at: u64) -> Option<Hit> {
+    match_encoded_d(s, at, 0)
 }
 
 // First-byte dispatch (audit round 3, BW3-05): most words in
@@ -958,6 +1116,12 @@ pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, depth: u64, run
     }
     if lower == 112 || lower == 109 || lower == 114 || lower == 97 || lower == 104 || lower == 102 {
         h = match_url_password(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+    }
+    if lower == 104 || lower == 100 {
+        h = match_webhook_url(s, at)
         if h is .Some(hit) {
             return .Some(hit)
         }
@@ -1032,7 +1196,9 @@ pub fn strip_zero_width(text: str) -> str {
     let has_carrier = text.contains("\\u200") || text.contains("\\ufeff") ||
         text.contains("\\u2060") || text.contains("\u{200b}") ||
         text.contains("\u{200c}") || text.contains("\u{200d}") ||
-        text.contains("\u{2060}") || text.contains("\u{feff}")
+        text.contains("\u{2060}") || text.contains("\u{feff}") ||
+        text.contains("\u{00ad}") || text.contains("\u{202a}") ||
+        text.contains("\u{202e}") || text.contains("\u{2066}")
     if has_carrier == false {
         return text.clone()
     }
@@ -1055,6 +1221,22 @@ pub fn strip_zero_width(text: str) -> str {
         } else if i + 2 < text.len() && text.byte(i) == 239 && text.byte(i + 1) == 187 && text.byte(i + 2) == 191 {
             stripped = true
             i += 3
+        } else if i + 1 < text.len() && text.byte(i) == 194 && text.byte(i + 1) == 173 {
+            // soft hyphen U+00AD (re-audit 2, RA2-07)
+            stripped = true
+            i += 2
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 128 && text.byte(i + 2) >= 170 && text.byte(i + 2) <= 174 {
+            // bidi controls U+202A..U+202E
+            stripped = true
+            i += 3
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 129 && text.byte(i + 2) >= 166 && text.byte(i + 2) <= 169 {
+            // bidi isolates U+2066..U+2069
+            stripped = true
+            i += 3
+        } else if i + 3 < text.len() && text.byte(i) == 243 && text.byte(i + 1) == 160 {
+            // tag characters U+E0000..
+            stripped = true
+            i += 4
         } else {
             out.push_byte(text.byte(i))
             i += 1
@@ -1148,11 +1330,21 @@ fn join_separator_split(text: str) -> str {
         } else if b == 194 && i + 1 < text.len() && text.byte(i + 1) == 160 {
             sep_len = 2
         }
-        if sep_len > 0 && i > 0 && is_token_byte(text.byte(i - 1)) &&
-            i + sep_len < text.len() && is_token_byte(text.byte(i + sep_len)) {
-            joined = true
-            i += sep_len
-            continue
+        if sep_len > 0 && i > 0 && is_token_byte(text.byte(i - 1)) {
+            let j = i
+            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                j += 1
+            }
+            if j > i && j < text.len() && is_token_byte(text.byte(j)) {
+                joined = true
+                i = j
+                continue
+            }
+            if i + sep_len < text.len() && is_token_byte(text.byte(i + sep_len)) {
+                joined = true
+                i += sep_len
+                continue
+            }
         }
         out.push_byte(b)
         i += 1
@@ -1240,6 +1432,367 @@ fn decode_percent_entities(text: str) -> str {
     text.clone()
 }
 
+// Comment-split evasion (re-audit 2, RA2-02): a comment marker
+// spliced into a token — sk_live_ABC#DEF, //, /*x*/, <!--x-->,
+// --, ;. Markers are removed only between token bytes and the
+// variant is accepted only when a specific provider kind trips,
+// so ordinary code comments are never rewritten.
+fn join_comment_split(text: str) -> str {
+    if text.contains("#") == false && text.contains("//") == false &&
+        text.contains("/*") == false && text.contains("<!--") == false &&
+        text.contains("--") == false && text.contains(";") == false &&
+        text.contains(".") == false && text.contains("|") == false &&
+        text.contains("+") == false {
+        return text.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let joined = false
+    let last: u64 = 256
+    while (i < text.len()) {
+        let sep_len: u64 = 0
+        if (text.byte(i) == 34 || text.byte(i) == 39) && last < 256 && is_token_byte(last.to_u8()) {
+            // String concatenation split: "sk_live_51H7" + "qK..."
+            let j = i + 1
+            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) { j += 1 }
+            if j < text.len() && text.byte(j) == 43 {
+                j += 1
+                while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) { j += 1 }
+                if j < text.len() && (text.byte(j) == 34 || text.byte(j) == 39) {
+                    sep_len = j + 1 - i
+                }
+            }
+        }
+        if sep_len == 0 && text.byte(i) == 35 || text.byte(i) == 59 || text.byte(i) == 46 ||
+            text.byte(i) == 44 || text.byte(i) == 124 || text.byte(i) == 92 ||
+            text.byte(i) == 61 || text.byte(i) == 43 {
+            sep_len = 1
+        } else if i + 1 < text.len() && text.byte(i) == 47 && text.byte(i + 1) == 47 {
+            sep_len = 2
+        } else if i + 1 < text.len() && text.byte(i) == 45 && text.byte(i + 1) == 45 {
+            sep_len = 2
+        } else if i + 3 < text.len() && text.byte(i) == 47 && text.byte(i + 1) == 42 {
+            // /* ... */ bounded, no newline inside
+            let j = i + 2
+            while (j + 1 < text.len() && j - i <= 66 && text.byte(j) != 10 &&
+                (text.byte(j) != 42 || text.byte(j + 1) != 47)) {
+                j += 1
+            }
+            if j + 1 < text.len() && text.byte(j) == 42 && text.byte(j + 1) == 47 {
+                sep_len = j + 2 - i
+            }
+        } else if i + 6 < text.len() && starts_with_at(text, i, "<!--") {
+            let j = i + 4
+            while (j + 2 < text.len() && j - i <= 68 && text.byte(j) != 10 &&
+                starts_with_at(text, j, "-->") == false) {
+                j += 1
+            }
+            if j + 2 < text.len() && starts_with_at(text, j, "-->") {
+                sep_len = j + 3 - i
+            }
+        }
+        if sep_len > 0 && last < 256 && is_token_byte(last.to_u8()) &&
+            i + sep_len < text.len() && is_token_byte(text.byte(i + sep_len)) {
+            joined = true
+            i += sep_len
+            continue
+        }
+        out.push_byte(text.byte(i))
+        last = text.byte(i).to_u64()
+        i += 1
+    }
+    if joined == false {
+        return text.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+// Confusable folding (re-audit 2, RA2-03): fullwidth ASCII and
+// Cyrillic/Greek homoglyphs that render as Latin letters. A
+// secret typed with a Cyrillic ѕ or in fullwidth is the same
+// leak to a reader; fold to ASCII and rescan. Accepted only
+// when a specific kind trips.
+pub fn fold_confusables(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let changed = false
+    while (i < text.len()) {
+        let b = text.byte(i)
+        // Fullwidth U+FF01..U+FF5E: EF BC 81..BE, EF BD 80..9E
+        if b == 239 && i + 2 < text.len() && (text.byte(i + 1) == 188 || text.byte(i + 1) == 189) {
+            let cp = 0xFF00 + (text.byte(i + 1).to_u64() - 188) * 64 + (text.byte(i + 2).to_u64() - 128)
+            if cp >= 0xFF01 && cp <= 0xFF5E {
+                out.push_byte((cp - 0xFEE0).to_u8())
+                changed = true
+                i += 3
+                continue
+            }
+        }
+        if (b == 208 || b == 209 || b == 206 || b == 207 || b == 210) && i + 1 < text.len() {
+            let pair = b.to_u64() * 256 + text.byte(i + 1).to_u64()
+            let folded: u64 = 0
+            // Cyrillic lookalikes
+            if pair == 0xD0B0 { folded = 97 }
+            if pair == 0xD0B5 { folded = 101 }
+            if pair == 0xD0BE { folded = 111 }
+            if pair == 0xD180 { folded = 112 }
+            if pair == 0xD181 { folded = 99 }
+            if pair == 0xD185 { folded = 120 }
+            if pair == 0xD183 { folded = 121 }
+            if pair == 0xD195 { folded = 115 }
+            if pair == 0xD196 { folded = 105 }
+            if pair == 0xD198 { folded = 106 }
+            if pair == 0xD090 { folded = 65 }
+            if pair == 0xD092 { folded = 66 }
+            if pair == 0xD095 { folded = 69 }
+            if pair == 0xD09A { folded = 75 }
+            if pair == 0xD09C { folded = 77 }
+            if pair == 0xD09D { folded = 72 }
+            if pair == 0xD09E { folded = 79 }
+            if pair == 0xD0A0 { folded = 80 }
+            if pair == 0xD0A1 { folded = 67 }
+            if pair == 0xD0A2 { folded = 84 }
+            if pair == 0xD0A5 { folded = 88 }
+            if pair == 0xD2BB { folded = 104 }
+            // Greek lookalikes
+            if pair == 0xCEB1 { folded = 97 }
+            if pair == 0xCEBF { folded = 111 }
+            if pair == 0xCF81 { folded = 112 }
+            if pair == 0xCF84 { folded = 116 }
+            if pair == 0xCF85 { folded = 117 }
+            if pair == 0xCF87 { folded = 120 }
+            if pair == 0xCE91 { folded = 65 }
+            if pair == 0xCE92 { folded = 66 }
+            if pair == 0xCE95 { folded = 69 }
+            if pair == 0xCE97 { folded = 72 }
+            if pair == 0xCE99 { folded = 73 }
+            if pair == 0xCE9A { folded = 75 }
+            if pair == 0xCE9C { folded = 77 }
+            if pair == 0xCE9D { folded = 78 }
+            if pair == 0xCE9F { folded = 79 }
+            if pair == 0xCEA1 { folded = 80 }
+            if pair == 0xCEA4 { folded = 84 }
+            if pair == 0xCEA7 { folded = 88 }
+            if pair == 0xCE96 { folded = 90 }
+            if folded > 0 {
+                out.push_byte(folded.to_u8())
+                changed = true
+                i += 2
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    if changed == false {
+        return text.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+// JSON unicode escapes (re-audit 2): a homoglyph or fullwidth
+// secret inside a JSON string often arrives as \u0455-style
+// escapes in the raw hook payload, not as UTF-8 bytes. Decode
+// \uXXXX (BMP, no surrogate pairing needed for confusables)
+// to UTF-8, then the fold variant sees it.
+fn decode_unicode_escapes(text: str) -> str {
+    if text.contains("\\u") == false {
+        return text.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let changed = false
+    while (i < text.len()) {
+        if text.byte(i) == 92 && i + 5 < text.len() && text.byte(i + 1) == 117 {
+            let code: u64 = 0
+            let ok = true
+            let k: u64 = 0
+            while (k < 4) {
+                let hb = text.byte(i + 2 + k)
+                let v: u64 = 16
+                if hb >= 48 && hb <= 57 { v = (hb - 48).to_u64() }
+                if hb >= 97 && hb <= 102 { v = (hb - 87).to_u64() }
+                if hb >= 65 && hb <= 70 { v = (hb - 55).to_u64() }
+                if v == 16 { ok = false }
+                code = code * 16 + v
+                k += 1
+            }
+            if ok && code >= 32 && code != 127 {
+                changed = true
+                if code < 128 {
+                    out.push_byte(code.to_u8())
+                } else if code < 2048 {
+                    out.push_byte((192 + code / 64).to_u8())
+                    out.push_byte((128 + code % 64).to_u8())
+                } else {
+                    out.push_byte((224 + code / 4096).to_u8())
+                    out.push_byte((128 + (code / 64) % 64).to_u8())
+                    out.push_byte((128 + code % 64).to_u8())
+                }
+                i += 6
+                continue
+            }
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    if changed == false {
+        return text.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+fn rot13_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if is_lower(b) {
+            out.push_byte(97 + (b - 97 + 13) % 26)
+        } else if is_upper(b) {
+            out.push_byte(65 + (b - 65 + 13) % 26)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+fn reversed_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = text.len()
+    while (i > 0) {
+        i -= 1
+        out.push_byte(text.byte(i))
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+// Collect specific-kind hits with spans, for transforms whose
+// output must be mapped back onto the original bytes (rot13 is
+// position-preserving, reversal mirrors spans).
+fn specific_hits(text: str) -> Vec<Hit> {
+    let table = bloodwall.rules.table()
+    let hits: Vec<Hit> = []
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if is_alnum(b) == false && b != 95 && b != 45 {
+            i += 1
+            continue
+        }
+        let ident_end = i
+        while (ident_end < text.len() && is_ident(text.byte(ident_end))) {
+            ident_end += 1
+        }
+        let hit_opt = hit_at(text, i, table, 1, ident_end - i)
+        if hit_opt is .Some(hit) {
+            if hit.kind != "bearer-token" && hit.kind != "generic-secret" &&
+                hit.kind != "authorization-header" && hit.kind != "cookie-session" &&
+                hit.kind != "api-key-header" {
+                hits.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
+            }
+            i = hit.end
+        } else {
+            i = ident_end
+        }
+    }
+    hits
+}
+
+fn redact_spans(original: str, hits: Vec<Hit>, mirrored: bool) -> Redaction {
+    if hits.len() == 0 {
+        return Redaction { text: original.clone(), kinds: [], changed: false }
+    }
+    let spans: Vec<Hit> = []
+    let k: u64 = 0
+    while (k < hits.len()) {
+        let h = hits.get_view(k)
+        if h is .Some(hit) {
+            if mirrored {
+                spans.push(Hit { kind: hit.kind.clone(), start: original.len() - hit.end, end: original.len() - hit.start })
+            } else {
+                spans.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
+            }
+        }
+        k += 1
+    }
+    // Sort by start (few hits; bubble sort).
+    let n = spans.len()
+    let a: u64 = 0
+    while (a < n) {
+        let bidx: u64 = 0
+        while (bidx + 1 < n - a) {
+            let left = spans.get_view(bidx)
+            let right = spans.get_view(bidx + 1)
+            if left is .Some(l) {
+                if right is .Some(r) {
+                    if l.start > r.start {
+                        let tmp = spans.get_cloned(bidx)
+                        let next = spans.get_cloned(bidx + 1)
+                        if tmp is .Some(t) {
+                            if next is .Some(nx) {
+                                spans[bidx] = nx
+                                spans[bidx + 1] = t
+                            }
+                        }
+                    }
+                }
+            }
+            bidx += 1
+        }
+        a += 1
+    }
+    let out = std.bytes.Bytes.new()
+    let kinds: Vec<str> = []
+    let copied: u64 = 0
+    let m: u64 = 0
+    while (m < spans.len()) {
+        let s = spans.get_view(m)
+        if s is .Some(span) {
+            if span.start >= copied && span.end <= original.len() {
+                out.push_str(original[copied..span.start])
+                out.push_str("[bloodwall: redacted ")
+                out.push_str(span.kind)
+                out.push_str("]")
+                kinds.push(span.kind.clone())
+                copied = span.end
+            }
+        }
+        m += 1
+    }
+    if kinds.len() == 0 {
+        return Redaction { text: original.clone(), kinds: [], changed: false }
+    }
+    out.push_str(original[copied..original.len()])
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return Redaction { text: clean, kinds: kinds, changed: true }
+    }
+    Redaction { text: original.clone(), kinds: [], changed: false }
+}
+
 // Joined-prose false positives wear generic kinds; a split
 // provider key wears its specific kind.
 fn has_specific_kind(kinds: Vec<str>) -> bool {
@@ -1256,6 +1809,38 @@ fn has_specific_kind(kinds: Vec<str>) -> bool {
         i += 1
     }
     false
+}
+
+// Nested JSON escaping (re-audit 2, A2-09): a generic secret
+// two JSON layers deep arrives as \\\"api_key\\\":\\\"...\\\".
+// Peel one escape layer and rescan; accepted only when a
+// secret actually trips, so innocent escaped text is untouched.
+fn unescape_json_layer(text: str) -> str {
+    if text.contains("\\\"") == false && text.contains("\\/") == false {
+        return text.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let changed = false
+    while (i < text.len()) {
+        if text.byte(i) == 92 && i + 1 < text.len() &&
+            (text.byte(i + 1) == 34 || text.byte(i + 1) == 47 || text.byte(i + 1) == 92) {
+            out.push_byte(text.byte(i + 1))
+            changed = true
+            i += 2
+            continue
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    if changed == false {
+        return text.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
 }
 
 pub fn scan(text: str) -> Redaction {
@@ -1288,6 +1873,69 @@ pub fn scan(text: str) -> Redaction {
             if variant2.changed && has_specific_kind(variant2.kinds) {
                 return variant2
             }
+        }
+    }
+    // Nested-JSON escape layers (re-audit 2, A2-09).
+    let unescaped = unescape_json_layer(normalized)
+    if unescaped != normalized {
+        let variant = scan_plain(unescaped, 0)
+        if variant.changed {
+            return variant
+        }
+        let unescaped2 = unescape_json_layer(unescaped)
+        if unescaped2 != unescaped {
+            let variant2 = scan_plain(unescaped2, 0)
+            if variant2.changed {
+                return variant2
+            }
+        }
+    }
+    // Comment-split and confusable variants (re-audit 2).
+    let uncommented = join_comment_split(normalized)
+    if uncommented != normalized {
+        let variant = scan_plain(uncommented, 0)
+        if variant.changed && has_specific_kind(variant.kinds) {
+            return variant
+        }
+    }
+    let folded = fold_confusables(decode_unicode_escapes(normalized))
+    if folded != normalized {
+        let variant = scan_plain(folded, 0)
+        if variant.changed && has_specific_kind(variant.kinds) {
+            return variant
+        }
+        let folded_joined = join_comment_split(folded)
+        if folded_joined != folded {
+            let variant2 = scan_plain(folded_joined, 0)
+            if variant2.changed && has_specific_kind(variant2.kinds) {
+                return variant2
+            }
+        }
+    }
+    // rot13 and reversed secrets (re-audit 2, RA2-04): gated by
+    // transformed-prefix hints so clean payloads pay only a few
+    // substring searches. Spans map back onto the original.
+    if normalized.contains("fx_yvir_") || normalized.contains("fx-nag-") ||
+        normalized.contains("tuc_") || normalized.contains("tvguho_cng_") ||
+        normalized.contains("NPVN") || normalized.contains("tfx_") ||
+        normalized.contains("knv-") || normalized.contains("tcng-") ||
+        normalized.contains("jufrp_") || normalized.contains("qbc_i1_") ||
+        normalized.contains("fcng_") || normalized.contains("kbb") {
+        let hits = specific_hits(rot13_text(normalized))
+        let mapped = redact_spans(normalized, hits, false)
+        if mapped.changed {
+            return mapped
+        }
+    }
+    if normalized.contains("_evil_ks") || normalized.contains("-tna-ks") ||
+        normalized.contains("_phg") || normalized.contains("_tap_buhtig") ||
+        normalized.contains("AIKA") || normalized.contains("_ksg") ||
+        normalized.contains("-iax") || normalized.contains("-tapl") ||
+        normalized.contains("_ceshw") || normalized.contains("_fh") {
+        let hits = specific_hits(reversed_text(normalized))
+        let mapped = redact_spans(normalized, hits, true)
+        if mapped.changed {
+            return mapped
         }
     }
     // Clean apart from normalization: leave the original bytes
@@ -1325,6 +1973,47 @@ fn scan_plain(text: str, depth: u64) -> Redaction {
             continue
         }
         let hit_opt = hit_at(text, i, table, depth, ident_end - i)
+        if hit_opt is .None && depth == 0 && ident_end - i >= 12 {
+            // Prefix attached inside an identifier run
+            // (re-audit 2, A2-02): x<secret>, foo-<secret>,
+            // backup_<secret>.txt, two secrets with no separator,
+            // and bot<digits>:<token> all hid behind the
+            // word-boundary rule. Long distinctive prefixes or
+            // exact-length AWS ids, entropic tail — xhf_...
+            // identifiers and risk_live_... words stay clean.
+            let off: u64 = 0
+            while (off <= 16 && i + off < ident_end && hit_opt is .None) {
+                if is_digit(text.byte(i + off)) {
+                    let tg = match_telegram(text, i + off)
+                    if tg is .Some(hit) {
+                        hit_opt = .Some(hit)
+                    }
+                }
+                if ident_end - i < 20 {
+                    off += 1
+                    continue
+                }
+                let cand = match_catalog(text, i + off, table)
+                if cand is .Some(h) {
+                    // Long prefix only: a _ or - separator at offset
+                    // 4..15 (sk_live_, glpat-, github_pat_). Short
+                    // prefixes (hf_, gsk_, npm_) stay boundary-only.
+                    let long_prefix = false
+                    let p = i + off + 4
+                    while (p < h.end && p < i + off + 16) {
+                        if text.byte(p) == 95 || text.byte(p) == 45 {
+                            long_prefix = true
+                        }
+                        p += 1
+                    }
+                    let exact_aws = h.kind == "aws-access-key-id" && h.end - (i + off) == 20
+                    if (long_prefix || exact_aws) && h.end - (i + off) >= 20 && entropy(text, i + off, h.end) >= 3.2 {
+                        hit_opt = .Some(h)
+                    }
+                }
+                off += 1
+            }
+        }
         if hit_opt is .Some(hit) {
             if hit.start > copied {
                 out.push_str(text[copied..hit.start])
@@ -1544,4 +2233,74 @@ test "reaudit1 private key prose and pgp" {
     assert_clean("docs mention -----BEGIN PRIVATE KEY----- in prose without a body following it here")
     let pgp = fx("-----BEGIN PGP PRIVATE KEY BLOCK-----\n", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ\n-----END PGP PRIVATE KEY BLOCK-----")
     assert scan(pgp).changed
+}
+
+test "reaudit2 comment homoglyph fullwidth rot13 reversed attached" {
+    let sec = fx("sk_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")
+    // comment-split forms
+    assert scan(fx("K=sk_live_51H7qK2mNp#R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    assert scan(fx("K=sk_live_51H7qK2mNp//R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    assert scan(fx("K=sk_live_51H7qK2mNp/*x*/R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    assert scan(fx("K=sk_live_51H7qK2mNp<!--x-->R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    // homoglyph: Cyrillic small letter dze renders as s
+    assert scan(fx("K=\u{0455}k_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
+    // fullwidth
+    assert scan(fx("K=\u{ff53}\u{ff4b}\u{ff3f}\u{ff4c}\u{ff49}\u{ff56}\u{ff45}\u{ff3f}", "51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
+    // rot13 of the same secret, span mapped back
+    let r13 = scan(fx("K=fx_yvir_51U7dX2zAcE4gIjKlM9nOpQrStUvWx", ""))
+    assert r13.changed
+    assert r13.text.contains("fx_yvir_") == false
+    // reversed
+    let rev = scan(fx("K=kJiHgFeDcBa9ZyXwVtR4pNmK2qH7", "15_evil_ks"))
+    assert rev.changed
+    assert rev.text.contains("_evil_ks") == false
+    // prefix attached to a short stub
+    assert scan("K=x${sec}").changed
+    assert scan("K=_${sec}").changed
+    // negatives: identifiers and prose stay clean
+    assert_clean(fx("xh", "f_abcdefghijklmnopqrstuvwxyz0123456789 in a longer identifier"))
+    assert_clean("risk_live_data_pipeline_status_report_v2 is a dashboard name")
+    assert_clean("see issue #123 and https://example.org/a//b for details; done")
+    assert_clean("the word fx_yvir_ alone is not a key")
+    assert_clean("Cyrillic \u{0430}\u{0435}\u{043e} letters in prose stay")
+}
+
+test "reaudit2 json-escaped homoglyph" {
+    assert scan(fx("K=\\u0455k_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
+    assert scan(fx("K=\\uff53\\uff4b\\uff3f\\uff4c\\uff49\\uff56\\uff45\\uff3f", "51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
+    assert_clean("path C:\\users\\demo and \\u0041 letter A in docs")
+}
+
+test "reaudit2 lane A header cookie symbol webhook attached" {
+    let sec = fx("sk_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")
+    // attached forms
+    assert scan("x${sec}").changed
+    assert scan("foo-${sec}").changed
+    assert scan("backup_${sec}.txt").changed
+    assert scan("${sec}${sec}").changed
+    assert scan(fx("id=xAKIA", "IOSFODNN7EXAMPLE")).changed
+    assert scan(fx("https://api.telegram.org/bot123456789:AAE", "abcdefghijklmnopqrstuvwxyz0123456789/getMe")).changed
+    assert scan(fx("id=AKIA", "IOSFODNN7EXAMPLE123456789")).changed
+    // header dump JSON + cookie pairs + symbol values
+    assert scan(fx("{\"Authorization\":\"Basic dXNlcjpwYXNz", "d29yZA==\"}")).changed
+    assert scan(fx("{\"Cookie\":\"session=Xk9mQ2wZ8pL4nR7t", "V3yB6cD1\"}")).changed
+    assert scan(fx("Cookie: theme=dark; session=Xk9mQ2wZ8pL4nR7t", "V3yB6cD1; theme=dark")).changed
+    assert scan(fx("API_KEY=Xk9!mQ2#wZ8$", "pL4nR7tV3yB6")).changed
+    assert scan(fx("password=P@ssw0rd!2024", "Xk9mQ2wZ")).changed
+    assert scan(fx("Authorization: Bearer Xk9!mQ2#wZ8$", "pL4nR7tV3yB6cD1")).changed
+    // webhook URLs
+    assert scan(fx("https://hooks.slack.com/services/T00000000/B00000000/", "XXXXXXXXXXXXXXXXXXXXXXXX")).changed
+    assert scan(fx("https://discord.com/api/webhooks/123456789012345678/", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQR")).changed
+    // nested escape + name-suffixed + sep variants
+    assert scan(fx("{\\\"payload\\\":\\\"{\\\\\\\"api_key\\\\\\\":\\\\\\\"Xk9mQ2wZ8pL4nR7t", "V3yB6cD1\\\\\\\"}\\\"}")).changed
+    assert scan(fx("api_key_Xk9mQ2wZ8pL4nR7t", "V3yB6cD1")).changed
+    assert scan(fx("K=sk_live_51H7qK2mNp.R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    assert scan(fx("K=\"sk_live_51H7\" + \"qK2mNpR4tVwXyZ9aBcDeFgHiJk\"", "")).changed
+    assert scan(fx("K=sk_live_51H7qK2mNp  R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    // private key prose: no swallow, tab header with body
+    assert_clean("docs -----BEGIN PRIVATE KEY----- mentioned here and -----END PRIVATE KEY----- later in prose")
+    assert scan(fx("-----BEGIN\tPRIVATE KEY-----\n", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ\n-----END PRIVATE KEY-----")).changed
+    // cursor FP guard
+    assert_clean(fx("page_token=Xk9mQ2wZ8pL4nR7t", "V3yB6cD1"))
+    assert_clean("risk_live_data_pipeline_status_report_v2 is a dashboard name")
 }

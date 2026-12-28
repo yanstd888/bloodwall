@@ -152,7 +152,7 @@ footer a{color:var(--mut)}
 <a class="btn" href="https://github.com/yanstd888/bloodwall/releases">Download v0.2.0</a>
 <a class="btn ghost" href="https://github.com/yanstd888/bloodwall">View source</a>
 </div>
-<div class="install"><code id="install-cmd">tar -xzf bloodwall-v0.2.0-linux-x86_64.tar.gz &amp;&amp; ./bloodwall init &amp;&amp; ./bloodwall doctor</code><button class="copy" type="button" data-copy="install-cmd">copy</button></div>
+<div class="install"><code id="install-cmd">chmod +x bloodwall-v0.2.0-linux-x86_64 &amp;&amp; ./bloodwall-v0.2.0-linux-x86_64 init &amp;&amp; ./bloodwall-v0.2.0-linux-x86_64 doctor</code><button class="copy" type="button" data-copy="install-cmd">copy</button></div>
 </div>
 <div class="term" role="img" aria-label="Terminal proof: a Stripe secret in tool output is replaced with a redaction marker, a credential file read is denied, and a runaway loop is stopped">
 <div class="term-bar"><span class="dot" style="background:#ff1739"></span><span class="dot" style="background:#860322"></span><span class="dot" style="background:#3a2a2e"></span><span>bloodwall hook — real demo output</span></div>
@@ -176,7 +176,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <div class="stat"><b>35<em>/35</em></b><span>synthetic secrets caught across tiers A/B/C, corpus-v1</span></div>
 <div class="stat"><b>0</b><span>false positives per 10,000 clean log lines</span></div>
 <div class="stat"><b>2–4<em> ms</em></b><span>typical p50 hook cost up to 16 KiB, spawn included</span></div>
-<div class="stat"><b>720<em> KB</em></b><span>single binary, Linux x86_64 + arm64, MIT licensed</span></div>
+<div class="stat"><b>4</b><span>platform binaries: Linux x86_64/arm64, macOS arm64, Windows x86_64, MIT licensed</span></div>
 </div>
 </div></div>
 
@@ -235,7 +235,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <li><b>Injection detection is heuristic</b> and hook quarantine is not built yet. Nothing here blocks every injection.</li>
 <li><b>SUPERTOKEN <code>st-</code> keys</b> are not redacted yet: the exact key shape is unverified, so no pattern is guessed.</li>
 <li><b>Budget counts tokens, not dollars.</b> No price table is invented and no savings percentage is claimed.</li>
-<li><b>Symlink targets</b> are resolved for Read/Edit/Write and shell readers in the audit build; nonexistent paths are judged lexically. Loop fingerprints compare raw argument JSON.</li>
+<li><b>Symlink targets</b> are resolved for Read/Edit/Write and shell readers in the audit build; nonexistent paths are judged lexically. Loop fingerprints use canonical argument JSON, so key order and formatting whitespace do not reset the count. Payloads over 64 MiB are withheld, not passed through.</li>
 <li><b>Old transcripts</b> may still hold pre-bloodwall output. <code>doctor</code> warns; bloodwall does not rewrite history.</li>
 <li><b>Four platform binaries</b> in v0.2.0: Linux x86_64, Linux arm64, macOS arm64, Windows x86_64, built and smoke-tested in CI on each platform.</li>
 </ul>
@@ -267,7 +267,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 </div></section>
 
 <div class="final"><div class="wrap">
-<p class="eyebrow">v0.2.0 · Linux x86_64 + arm64 · MIT</p>
+<p class="eyebrow">v0.2.0 · Linux · macOS · Windows · MIT</p>
 <h2>Put a wall<br>between the tool<br>and the model.</h2>
 <div class="cta" style="justify-content:center;margin-top:36px">
 <a class="btn" href="https://github.com/yanstd888/bloodwall/releases">Download v0.2.0</a>
