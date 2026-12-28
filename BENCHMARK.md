@@ -1,4 +1,8 @@
-# Benchmark — bloodwall v0.1.0
+# Benchmark — bloodwall
+
+Latest run: v0.3.0 release binary, 2026-12-28 (section
+below). Earlier sections are kept as the record of their
+releases; the v0.1.0 loss stays published.
 
 Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
 4 vCPU), Blood 0.0.25, binary built with `BLOOD_CPU=generic`,
@@ -58,7 +62,7 @@ moved between 2.3 ms and 58 ms across runs at 16 KiB PreToolUse,
 while p50 stayed near 2–4 ms). Both runs are reported; neither
 was cherry-picked.
 
-Run 2 (v0.1.0 record; `results.json` now holds the newest main run):
+Run 2 (v0.1.0 record; `results.json` now holds the v0.3.0 run):
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -95,7 +99,7 @@ After three adversarial audit rounds the same corpus-v1 script
 was re-run unchanged against the audit build (716,288 bytes,
 `BLOOD_CPU=generic`, same shared VM). The v0.1.0 numbers above
 are kept as the release record; `benchmark/results.json` holds
-the newest main run (re-audit 4 section below), not this table.
+the v0.3.0 run (section below), not this table.
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -157,6 +161,40 @@ New corpus-v2 evasion set (`benchmark/corpus_v2.py`,
 `benchmark/results-v2.json`): 18/18 caught, 0 false positives
 on 6 negatives. Corpus-v1 stays frozen as the release corpus.
 
+## v0.3.0 release run (2026-12-28)
+
+Same corpus-v1 and corpus-v2, re-run once each on the exact
+v0.3.0 release binary (version `0.3.0`, 1,131,560 bytes,
+`BLOOD_CPU=generic`, same shared VM). One run each; the
+numbers are published as they came out, not the best of
+several. `benchmark/results.json` and
+`benchmark/results-v2.json` hold this run, including corpus
+hashes and the binary version. Provenance limit, stated
+plainly: the source commit field is null because this tree
+is not a git checkout; the binary version is recorded.
+
+Recall A 12/12, B 18/18, C 5/5 (35/35); 0 false positives
+(14 negatives, 10k clean lines, 0 flagged chunks).
+Corpus-v2 evasion set: 18/18 caught, 0 false positives on
+6 negatives.
+
+| Bucket | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| PostToolUse 1 KiB | 1.74 ms | 2.80 ms | 3.06 ms |
+| PreToolUse 1 KiB | 2.03 ms | 3.74 ms | 4.98 ms |
+| PostToolUse 16 KiB | 2.66 ms | 3.78 ms | 4.68 ms |
+| PreToolUse 16 KiB | 3.08 ms | 6.04 ms | 8.43 ms |
+| PostToolUse 256 KiB | 16.30 ms | 21.05 ms | 27.20 ms |
+| PreToolUse 256 KiB | 20.92 ms | 48.37 ms | 123.79 ms |
+
+Cold-ish first call, fresh state (16 KiB, n=20): p50
+3.63 ms, p95 4.13 ms. Scan 50 files: p50 14.38 ms,
+p95 21.08 ms — slower than the re-audit 4 run (11.29 ms),
+published as measured. The 50 ms p95 target at 256 KiB
+holds for PostToolUse in this run; PreToolUse p95 came in
+at 48.37 ms with a noisy tail on the shared VM, reported,
+not smoothed.
+
 ## Not measured
 
 - **Q3 cost delta** — needs consented, anonymised real sessions
@@ -170,5 +208,6 @@ on 6 negatives. Corpus-v1 stays frozen as the release corpus.
   findings are heuristic and unbenchmarked.
 - **Competitors** — RTK, Headroom, and agent-warden were not run
   on this corpus. No comparative claim is made.
-- **macOS arm64** — no binary was built or tested on macOS for
-  v0.1.0. v0.2.0 ships Linux x86_64, Linux arm64, macOS arm64, and Windows x86_64 CI-built binaries.
+- **macOS arm64 latency** — not benchmarked; the numbers above
+  are Linux x86_64. v0.3.0 ships Linux x86_64, Linux arm64,
+  macOS arm64, and Windows x86_64 CI-built binaries.

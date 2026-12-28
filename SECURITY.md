@@ -14,14 +14,14 @@ open once a fix exists; credit is given unless you ask otherwise.
 
 | Version | Supported |
 | --- | --- |
-| `main` (unreleased, reports `0.2.0+main`) | Yes — fixes land here first |
-| v0.2.0 (latest release) | Yes |
-| v0.1.0 and earlier | No — upgrade to v0.2.0 or build from main |
+| `main` | Yes — fixes land here first |
+| v0.3.0 (latest release) | Yes |
+| v0.2.0 and earlier | No — upgrade to v0.3.0 or build from main |
 
-Re-audit 1-5 hardening is unreleased on main, so a report
-against the v0.2.0 binary may already be fixed there; saying
-which one you tested (`bloodwall version`) saves a round
-trip.
+v0.3.0 ships the re-audit 1-5 hardening that v0.2.0
+predates, so a report against an older binary may already
+be fixed; saying which one you tested (`bloodwall version`)
+saves a round trip.
 
 Known limits are documented in the README. Two worth naming
 here: failed-tool output cannot be rewritten through the hook,

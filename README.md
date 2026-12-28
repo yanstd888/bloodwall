@@ -16,12 +16,11 @@ session token spend get a brake, and MCP servers and skills are
 scanned and hash-pinned before you install them. No account, no
 telemetry, and this build makes no network calls at all.
 
-> Status: **v0.2.0 released, four platforms; re-audit 1-5
-> fixes are unreleased on main.** The downloadable binaries
-> predate that hardening. It is described in `CHANGELOG.md`
-> under Unreleased, and building from main is how you get it
-> today; those builds report version `0.2.0+main`, never a
-> bare release number. Linux x86_64 is verified
+> Status: **v0.3.0, four platforms.** This release ships
+> the five full re-audit repetitions run after v0.2.0
+> (reports `REAUDIT-1.md` to `REAUDIT-5.md`); the
+> downloadable binaries include that hardening, and
+> `bloodwall version` reports `0.3.0`. Linux x86_64 is verified
 > against real Claude Code 2.1.358 with a local mock Anthropic
 > server. Linux arm64, macOS arm64, and Windows x86_64 build,
 > test, and smoke-run green in CI, and the release binaries are
@@ -57,10 +56,10 @@ the hook.
 Linux:
 
 ```sh
-grep 'bloodwall-v0.2.0-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.2.0-linux-x86_64
+grep 'bloodwall-v0.3.0-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.0-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.2.0-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.0-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init    # merges hooks into Claude Code settings, with backup
 bloodwall doctor  # read-only check that everything is wired up
 ```
@@ -68,21 +67,21 @@ bloodwall doctor  # read-only check that everything is wired up
 macOS (same flow, `shasum` instead of `sha256sum`):
 
 ```sh
-grep 'bloodwall-v0.2.0-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.2.0-macos-arm64
+grep 'bloodwall-v0.3.0-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.3.0-macos-arm64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.2.0-macos-arm64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.0-macos-arm64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
 Windows (PowerShell; compare the printed hash with the
-`bloodwall-v0.2.0-windows-x86_64.exe` line in `SHA256SUMS.txt`,
+`bloodwall-v0.3.0-windows-x86_64.exe` line in `SHA256SUMS.txt`,
 then rename the file to `bloodwall.exe` in a folder on your
 `PATH`):
 
 ```powershell
-(Get-FileHash .\bloodwall-v0.2.0-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.2.0-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+(Get-FileHash .\bloodwall-v0.3.0-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.3.0-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
 bloodwall init; bloodwall doctor
 ```
 
@@ -139,8 +138,7 @@ broad permissions, remote MCP without visible auth. Clean items
 are hash-pinned; a changed description later is a high
 `pin-changed` finding, and `--accept-pins` is the only way to
 approve it. Retargeting a pinned symlink counts too.
-That check is unreleased on main, so the v0.2.0 binary
-does not have it yet. `bloodwall report` aggregates measured tokens per
+`bloodwall report` aggregates measured tokens per
 model and cache class from Claude Code transcripts plus
 guard-event counts. Cost appears only from a dated price table
 you supply; otherwise the report shows tokens and says so.
@@ -151,8 +149,7 @@ bloodwall is a hook, not a proxy. Claude Code calls it before and
 after each tool; it answers with a decision or a same-shape
 replacement. By default it fails open (exit 0, no output) on
 anything clean, malformed, or unknown, with two deliberate
-exceptions on main (unreleased; v0.2.0 predates both):
-payloads over 64 MiB are withheld instead of passing
+exceptions: payloads over 64 MiB are withheld instead of passing
 unscanned, and the opt-in `fail_closed = true` config makes
 malformed payloads block instead of pass. Blood is pre-alpha and its TLS and
 crypto are unaudited, so bloodwall never terminates TLS and never
@@ -177,27 +174,24 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
   table is invented, and no savings percentage is claimed;
   cost-delta and task-success benchmarks are not measured yet.
 - Symlink targets are resolved for Read/Edit/Write and for
-  shell reader commands (unreleased on main); a path that
+  shell reader commands; a path that
   does not exist yet is judged lexically. Loop fingerprints
   use canonical argument JSON, so key order and formatting
-  whitespace do not reset the count (also unreleased).
+  whitespace do not reset the count.
 - Grep/WebFetch and other unknown tool shapes are redacted
   shape-preserving when the response is a plain object, array,
-  or string (unreleased on main; v0.2.0 leaves unknown shapes
-  alone); image payloads are left alone either way.
+  or string; image payloads are left alone either way.
   `report --days` boundaries are UTC.
 - Hook payloads over 64 MiB are withheld behind a placeholder
-  instead of passing through unscanned (unreleased on main);
-  re-run with smaller output. Cookie headers are redacted from
+  instead of passing through unscanned; re-run with smaller output. Cookie headers are redacted from
   the first credential-looking pair to the end of the header,
   and pagination cursors (`page_token` and friends) are
   deliberately left readable so paging keeps working.
 - Old transcripts on disk may still hold pre-bloodwall tool
   output; `doctor` warns, bloodwall does not rewrite history.
 - Large output at 256 KiB measured p50 about 58–73 ms in
-  v0.1.0, missing the 50 ms p95 target. The unreleased main
-  build (re-audit 4 run; not the downloadable v0.2.0 binary)
-  re-ran the same corpus at p50 16.44 ms / p95 23.52 ms
+  v0.1.0, missing the 50 ms p95 target. The v0.3.0 binary
+  re-ran the same corpus at p50 16.30 ms / p95 21.05 ms
   (one run, shared VM — reported, not guaranteed). At 1 MiB,
   word-shaped output probes at about 58 ms median; no 1 MiB
   target is claimed. Numbers and method in
@@ -228,8 +222,7 @@ sit next to the other options; bloodwall works with any provider.
 **Crash behaviour.** By default the hook fails open and the
 agent runs normally; a guard that breaks your session gets
 uninstalled, so it is built to disappear on error. Two
-exceptions, both unreleased on main (the v0.2.0 binary fails
-open in these cases too): payloads over 64 MiB are withheld
+exceptions: payloads over 64 MiB are withheld
 rather than passed unscanned, and setting
 `fail_closed = true` in your config makes malformed payloads
 block instead of pass.

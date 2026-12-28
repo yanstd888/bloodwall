@@ -1,287 +1,202 @@
 # Changelog
 
-## Unreleased — re-audit 5 of 5 (2026-12-28)
+## v0.3.0 — 2026-12-28
 
-Fifth and final full re-audit repetition ordered after
-v0.2.0: regression variants of the re-audit 1-4 fixes plus
-the public surfaces (README, site, llms.txt, demo, benchmark
-provenance, release workflow) checked claim by claim against
-the binary. Critical/high first; every finding reproduced
-before fixing. Full report: `REAUDIT-5.md`. Everything below
-is unreleased on main; the downloadable v0.2.0 binaries
-predate re-audits 1-5 and main builds report `0.2.0+main`.
+Five full re-audit repetitions after v0.2.0, critical/high
+first, every finding reproduced before fixing, each
+repetition merged only after the previous one was checked
+and fixed (PRs #5, #6, #12, #13, #14; full reports
+`REAUDIT-1.md` to `REAUDIT-5.md`). Tests grew 62 to 94.
+This release ships that hardening; v0.2.0 binaries predate
+all of it. Four platform binaries (Linux x86_64, Linux
+arm64, macOS arm64, Windows x86_64), CI-built per platform,
+generic CPU floor.
 
-### Security fixes
+### Breaking
 
-- Shell policy: newline/CR are segment separators, so a
-  multiline command can no longer hide a destructive or
-  credential-reading line behind a benign first line.
-  Compound/subshell/keyword forms, unresolved program names
-  (`eval`, variable, command-substitution, ANSI-C, brace and
-  glob programs), and attached interpreter inline code
-  (`bash -c'…'`, `python3 -c'…'`, `node --eval=…`) are
-  resolved and judged; heredoc bodies are code for
-  interpreters and data for plain readers; download-to-shell
-  hops through `tee` and process substitution, secret-bearing
-  variable echoes, and more destructive forms (volume
-  deletion, refspec deletion, `apply -destroy`, broadcast
-  kill, comment-split SQL) ask or deny.
-- `init` from a release-named binary pins that binary by
-  absolute path; doctor treats a hook command that cannot be
-  found on `PATH` as a problem, not healthy. Setup JSON is
-  complete and valid for every preset, `--json` errors are
-  JSON, setup requires an explicit `--target`, irrelevant
-  and duplicate flags are refused, and `--flag=value` works.
-- No home directory means no writes: commands fail clearly
-  instead of writing to `/.claude` or a relative state dir.
-  Corrupt state fails before writing. Per-command `--help`
-  works. `init --remove` is idempotent. `--accept-pins`
-  never pins a high-severity file on first scan. A scan that
-  scanned nothing exits 1 instead of passing CI as clean.
+- A scan that scanned nothing now exits 1
+  (`nothing_scanned`) instead of passing CI as clean.
+- Setup requires an explicit `--target`; it no longer
+  defaults silently and writes config.
+- Doctor treats a hook command that cannot be found on
+  `PATH`, a relative hook command, a neutered hook
+  (matcher/`if`/async/sub-second timeout/non-executable
+  binary), and `disableAllHooks` as problems, not healthy.
+  A healthy verdict from v0.2.0 may not survive v0.3.0 —
+  that is the point.
 
-### Release and docs truth
+### Shell policy and credential guard
 
-- Release workflow now asserts the built binary's own
-  reported version equals the tag, not just `package.blood`.
-  Version lives in two places that must be bumped together
-  for a release: `package.blood` `version` and
-  `src/main.blood` `VERSION` (dropping the `+main` suffix).
-  Bumping only one now fails the release build instead of
-  shipping a binary that misreports its version.
-- Public status corrected everywhere to re-audit 1-5
-  unreleased on main (README and llms.txt still said 1-3).
-  The 16.44 / 23.52 ms latency figures are attributed at
-  every point of use to the unreleased re-audit 4 main
-  build, not the v0.2.0 binary. The README example now
-  shows the actual `generic-secret` kind and
-  `[bloodwall: redacted generic-secret]` marker.
-- Install instructions verify the checksum per platform
-  (Linux `sha256sum`, macOS `shasum -a 256`, Windows
-  `Get-FileHash`), rename the download to `bloodwall` on
-  `PATH` before `init` records it, and build/benchmark
-  commands carry `BLOOD_CPU=generic`. Setup examples pass
-  `--target` explicitly.
-- Claims narrowed to what the binary does: fail-open is
-  stated with its two exceptions (oversized payloads
-  withheld, opt-in fail-closed), the site no longer lists
-  a prompt-injection guard keyword (quarantine is not
-  built), and SUPERTOKEN `st-` keys are described exactly
-  (no dedicated pattern; generic assignments still caught).
-  Behaviour that exists only on main is marked unreleased
-  per item, and the site FAQ structured data now matches
-  the visible FAQ.
-- `demo.sh` asserts steps 3-5 (loop deny, clean scan with
-  pin, report totals) and explains how to get a binary
-  instead of dying with a bare 127. Benchmark scripts
-  record binary version and source commit with each run.
-  SECURITY.md states supported versions.
+- Multiline commands are judged line by line: newline/CR
+  are segment separators, so a benign first line cannot
+  hide a destructive or credential-reading second line.
+  Compound/subshell/keyword/function forms, unresolved
+  program names (`eval`, variable, command substitution,
+  ANSI-C, brace and glob programs), and attached
+  interpreter inline code (`bash -c'…'`, `python3 -c'…'`,
+  `node --eval=…`) resolve and judge. Heredoc bodies are
+  code for interpreters, data for plain readers.
+- Shell indirection is judged throughout: variable
+  assignment and concatenation (`F=.env; cat $F`,
+  `x=.e; y=nv; cat $x$y`), `${x:-.env}`, brace expansion,
+  credential-matching globs, flag-attached references,
+  wrappers (`bash -c`, `env`, `sudo`, `xargs`, `timeout`,
+  `bat`, `busybox`, `doas`, ...), `dd if=`, upload forms
+  (`curl -F file=@.env`), case variants (`.ENV`).
+- Environment and secret-store dumps ask first (`env`,
+  `printenv`, bare `export`, `compgen`, secret-bearing
+  variable echoes, Vault/AWS/gcloud/kubectl secret reads);
+  `/proc/*/environ` and shell history deny.
+- More destructive forms ask: `xargs rm -rf`, `find
+  -delete`, `git clean -fdx`, force refspecs including
+  deletion (`:main`, `+main`), `chmod 0777`, lowercase and
+  comment-split SQL, `shred`, `dd of=`, docker volume
+  deletion (`--volumes=true` included), kubectl delete,
+  terraform destroy and `apply -destroy`, broadcast kill,
+  download-to-shell through `tee`/process substitution/
+  `eval`.
+- More credential stores deny: `.envrc`,
+  `.git-credentials`, `*.p12`/`*.pfx`, service-account
+  keys, terraform state/vars, vault tokens, keychain
+  files, wallet files, `/etc/shadow`, XDG docker/gcloud/
+  solana config, backup spellings (`cert.pem.bak`).
+  Public keys (`id_*.pub`) are not false-denied. Symlink
+  targets resolve for Read/Edit/Write and shell readers.
+- Project `.bloodwall.toml` can only tighten policy; it
+  cannot relax credential denial or raise loop/budget
+  limits. Loop fingerprints use canonical argument JSON,
+  so reformatting identical arguments no longer resets
+  the count.
 
-## Unreleased — re-audit 4 of 5 (2026-12-28)
+### Redaction
 
-Fourth of five full re-audit repetitions ordered after v0.2.0:
-regressions of re-audit 1-3 fixes, remaining residuals, and the
-surfaces that had gone longest untouched (demo, harness,
-benchmark method, site numbers, .gitignore, SECURITY.md).
-Critical/high first; every finding reproduced before fixing.
-Full report: `REAUDIT-4.md`. Main builds now report version
-`0.2.0+main` so they cannot be confused with the v0.2.0
-release binaries.
+- Oversized payloads no longer fail open: stdin cap is
+  64 MiB (scanned normally); anything larger is withheld
+  behind a placeholder. Padding past the old 16 MiB cap
+  used to cancel redaction entirely. One invalid-UTF-8
+  byte no longer fails the whole payload open. Grep,
+  WebFetch, and unknown tool shapes redact
+  shape-preservingly (image payloads excluded).
+- Evasion coverage: JSON-quoted and nested-JSON generic
+  secrets, JSON-escaped quotes and whole-secret unicode
+  escapes, space/tab/newline/comment/separator splits,
+  zero-width (literal and escaped), homoglyph and
+  fullwidth forms, percent- and entity-encoding,
+  case-variant prefixes, placeholder-suffix and
+  exact-tail-plus-one tricks, attached secrets
+  (`foo-<secret>`, `backup_<secret>.txt`, Telegram bot
+  URLs, two secrets with no separator), line-split and
+  base64/hex/double-encoded blobs (decoded only when the
+  result is mostly printable and itself trips the
+  scanner, so checksums stay clean), rot13 and reversed
+  forms including combined with a generic hit.
+- More shapes: Authorization Basic/Token/ApiKey,
+  Proxy-Authorization, Digest, Cookie/Set-Cookie later
+  pairs and spacing forms, JSON header dumps, XML-tagged
+  secrets, PGP blocks, age keys, Slack app tokens,
+  Slack/Discord/Teams/Zapier/Make/IFTTT/Mattermost/
+  webhook.site URLs, symbol passwords. Private-key
+  matching is bounded and no longer quadratic on repeated
+  headers. Pagination cursors (`page_token`) and
+  documented placeholders stay readable on purpose.
+- Event details and decision reasons are redacted before
+  storage or display; hook stderr never carries a secret.
 
-### Security fixes
+### Scan, pins, report
 
-- Scan pin rug-pull bypass closed: retargeting a symlink (or
-  replacing it with a regular file) at the same scanned path
-  now reports `pin-changed`; pins key both the canonical
-  target and the as-scanned path.
-- Doctor no longer reports healthy when a hook carries an
-  `if` condition, a sub-second timeout, a non-executable or
-  FIFO PostToolUse binary, or a symlink to a non-executable
-  file. Non-UTF8 config/events/pins/prices are problems, not
-  "no file yet". Doctor names the session-log count.
-- Rot13/reversed secrets combined with a generic hit in one
-  payload redact both; neither hit discards the other.
-- Report never silently drops non-UTF8 transcript/events/
-  prices files: lossy read, valid lines counted, warning in
-  text and JSON (`file_warnings`). Rotated `events.jsonl.1`
-  is included. Garbage-suffixed or concatenated JSON lines
-  count as broken. Cache split exceeding the total (including
-  explicit zero) warns. Transcript inode aliases count once;
-  `.JSONL` is recognized.
-- Setup refuses a forced schema that would create the
-  dual-key config it later rejects; an entry pointing at a
-  different base URL or env var is a collision, not "ours";
-  updating our entry preserves user-added models.
-- State appends refuse planted symlinks/FIFOs instead of
-  following and chmodding the target. Oversized event lines
-  truncate instead of vanishing. Ancestor symlinks (not just
-  the immediate parent) refuse init/setup writes. Init warns
-  when settings disable hooks or the hook binary is missing
-  or non-executable. Oversized placeholder mirrors the
-  unknown tool's response shape.
-- Scan recognizes `.JSON` case-insensitively and prints its
-  directory coverage rule. Benchmark method fixed (unique
-  session per PreToolUse rep; stricter catch criterion) and
-  corpus-v2 evasion set added: 18/18 caught, 0 false
-  positives. Published latency numbers refreshed to the
-  re-audit 4 run (256 KiB PostToolUse p50 16.44 / p95
-  23.52 ms), including where they rose.
-- Demo asserts its outcomes; harness assertions cover every
-  fixture and additionalContext; .gitignore covers harness
-  fixtures, archives, and state dirs; SECURITY.md states
-  injection quarantine is not built.
+- Pin rug-pull bypasses closed: pins key both the
+  canonical target and the as-scanned path, so retargeting
+  a symlink or scanning under a different path spelling
+  reports `pin-changed` instead of minting a fresh pin.
+  `--accept-pins` never pins a high-severity file on first
+  scan and is the explicit recovery for corrupt pins
+  (moved aside, never silently reset).
+- Scan flags cloud metadata endpoints, per-URL plain
+  HTTP, MCP shell launchers, invalid JSON (never pinned),
+  broad permissions, and hidden-Unicode phrase evasions;
+  split secrets are found even beside a plain one;
+  `.JSON` is recognized; deep/symlinked directories are
+  reported skipped; long Unicode evidence lines no longer
+  crash it.
+- Report never silently drops non-UTF8 files: lossy read,
+  valid lines counted, warnings in text and JSON.
+  Garbage-suffixed JSON lines count broken, rotated
+  `events.jsonl.1` is included, inode aliases count once,
+  `.JSONL` is recognized. Dedupe is hash-based (100k
+  messages: about 20 s before, 0.34 s after). Incomplete
+  price rows report cost unknown instead of pricing at
+  zero; arithmetic saturates instead of crashing.
 
-## Unreleased — re-audit 3 of 5 (2026-12-28)
+### Install, setup, state
 
-Third of five full re-audit repetitions ordered after v0.2.0:
-regression variants of re-audit 1-2 fixes, report accounting,
-scan completeness, OpenCode setup, doctor, state, benchmark
-honesty, docs truth. Critical/high first; every finding
-reproduced before fixing. Full report: `REAUDIT-3.md`.
+- `init` absolutizes the hook command and pins
+  release-named binaries by absolute path; a relative
+  `./bloodwall` adopted from the caller's directory is
+  never installed. `--command` uses a whitelist charset.
+- `init`/`setup` refuse unreadable settings, non-regular
+  config targets (device, FIFO), symlinked files and
+  ancestor directories; a failed backup aborts the write;
+  backups cannot collide within one second; files are
+  written owner-only; a spoofed `PWD` no longer redirects
+  project init; no home directory means no writes instead
+  of writing to the filesystem root. Duplicate JSON keys
+  refuse at any depth; the JSON parser is strict.
+- Setup validates base URLs (http(s) with host, no
+  embedded credentials or shell characters, metadata
+  endpoints refused in every spelling, plain http only
+  for localhost), env-var and model charsets; provider
+  collisions refuse instead of replacing an existing
+  entry, user-added models survive updates, forced-schema
+  dual-key configs refuse. Setup JSON is complete for
+  every preset; `--json` errors are JSON; irrelevant and
+  duplicate flags refuse; `--flag=value` and `--` work;
+  per-command `--help` works; `init --remove` is
+  idempotent. `fail_closed = true` actually blocks
+  malformed payloads.
+- State appends refuse planted symlinks/FIFOs; oversized
+  event lines truncate instead of vanishing; event and
+  session logs rotate; parallel init/setup/scan serialize
+  on an advisory lock.
 
-### Security fixes
+### CI, release, docs
 
-- `init` no longer installs a relative `./bloodwall` hook
-  command adopted from the caller's directory; commands are
-  absolutized and doctor flags relative ones.
-- Doctor no longer reports healthy with a Bash-only matcher,
-  `disableAllHooks`, async hooks, or weakening config.
-  `fail_closed = true` now actually blocks malformed
-  payloads instead of being parsed and ignored.
-- Setup/init refuse non-regular config targets (device,
-  FIFO) instead of replacing the node. Backups cannot
-  collide within one second. OpenCode provider collisions
-  refuse instead of silently replacing an existing entry.
-  Metadata base-urls in IPv6 hex form are refused, and
-  `--env-var PATH`-style system names are rejected.
-- Shell variable concatenation (`x=.e; y=nv; cat $x$y`) and
-  env-dump variants (`env > file`, bare `export`, `compgen`,
-  `echo $API_KEY`) are denied or asked. Keychain files deny.
-- JSON generic secrets with tab/newline around the colon,
-  spaced comment/separator splits, cookie spacing forms,
-  Proxy-Authorization, Discord/Slack/Teams/Zapier/Make/
-  IFTTT/Mattermost webhook forms, whole-secret unicode
-  escapes, and hex-separated encoded blobs redact.
-  `session_id` and documented webhook placeholders stay
-  readable; generic values no longer swallow following text.
-- Scan finds a split secret even when a plain secret shares
-  the file. Report dedupe is hash-based (100k messages:
-  about 20 s before, 0.34 s after), `--days` cannot wrap,
-  incomplete price rows report cost unknown with a warning,
-  and `--json` stays valid for hostile event kinds.
-- State files are owner-only. Setup manual writes nothing
-  and now creates no state either.
-- Docs state plainly that re-audit fixes are unreleased on
-  main and the v0.2.0 binaries predate them. Benchmark
-  script records a corpus hash and the re-run numbers,
-  including higher latency from wider evasion coverage.
+- Actions SHA-pinned; CI downloads the pinned official
+  Blood 0.0.25 archive per platform and verifies its
+  SHA-256 instead of running an installer script.
+  Release workflow: least-privilege permissions, builds
+  the tag being released, asserts tag == package version
+  and the built binary's own reported version == tag,
+  tag passed via environment, runs serialized per tag.
+  Version lives in two places bumped together
+  (`package.blood`, `src/main.blood` `VERSION`).
+- Benchmark method fixed (unique session per PreToolUse
+  rep, stricter catch criterion, corpus hash, binary
+  version recorded); corpus-v2 evasion set added (18/18,
+  0 false positives). v0.3.0 run: corpus-v1 recall 35/35,
+  0 false positives, PostToolUse 256 KiB p50 16.30 ms /
+  p95 21.05 ms (one run, shared VM; BENCHMARK.md has the
+  full table including the noisy PreToolUse tail).
+- README, site, llms.txt, SECURITY.md refreshed to
+  v0.3.0 claims; supported-versions table added; demo
+  asserts all five steps.
 
-## Unreleased — re-audit 2 of 5 (2026-12-28)
+### Still not built, stated plainly
 
-Second of five full re-audit repetitions ordered after v0.2.0.
-Critical/high first; every finding reproduced before fixing.
-Full report: `REAUDIT-2.md`.
-
-### Security fixes
-
-- Oversized hook payloads no longer fail open: the stdin cap is
-  64 MiB (scanned normally) and anything larger is withheld
-  behind a placeholder instead of passing through unscanned.
-  Padding a tool result past the old 16 MiB cap used to cancel
-  redaction entirely.
-- `scan` no longer crashes on long Unicode evidence lines, and
-  pin ids use canonical paths, so scanning the same file under
-  a different path spelling cannot mint a fresh pin after the
-  file changed.
-- Attached secrets redact: `foo-<secret>`, `backup_<secret>.txt`,
-  two secrets with no separator, Telegram bot URLs. JSON header
-  dumps, later cookie pairs, symbol passwords, Slack/Discord
-  webhook URLs, nested-JSON generic secrets, and double-encoded
-  blobs are covered. Comment-split, homoglyph, fullwidth, rot13,
-  and reversed secrets redact when a specific provider kind
-  trips. Pagination cursors (`page_token`) stay readable.
-- Scan flags cloud metadata endpoints, per-URL plain HTTP, MCP
-  shell launchers, invalid JSON (never pinned), broad
-  permissions, and hidden-Unicode phrase evasions. Deep or
-  symlinked directories are reported as skipped, not scanned.
-- Loop fingerprints use canonical JSON; reformatting identical
-  arguments no longer resets the runaway-loop count.
-- `demo.sh` uses an isolated synthetic transcript instead of
-  reading your real Claude Code transcripts.
-
-### CI
-
-- release.yml duplicate `env:` key fixed (it failed instantly
-  on every push). Actions are SHA-pinned. CI downloads the
-  pinned official Blood 0.0.25 archive per platform and
-  verifies its SHA-256 instead of running an installer script.
-
-## Unreleased — re-audit 1 of 5 (2026-12-28)
-
-First of five full re-audit repetitions ordered after v0.2.0.
-Critical/high first; every finding reproduced before fixing.
-Full report: `REAUDIT-1.md` (local audit record).
-
-### Security fixes
-
-- Generic secrets in JSON-quoted form (`{"api_key": "..."}`) are
-  redacted; JSON-escaped quotes no longer break the matcher.
-- Space/tab-split, URL-percent-encoded, and HTML-entity-encoded
-  provider keys are redacted. Distinctive prefixes match
-  case-insensitively, a placeholder word appended to a real key
-  no longer exempts it, and one extra character no longer
-  cancels exact-length key redaction.
-- Authorization Basic/Token/ApiKey, Cookie/Set-Cookie session
-  values, XML-tagged secrets, PGP private-key blocks, age secret
-  keys, and Slack app tokens are covered. Private-key matching
-  is bounded: prose mentioning the header stays readable and
-  repeated headers are no longer quadratic.
-- Shell indirection is judged: `F=.env; cat $F`, `${x:-.env}`,
-  brace expansion, credential-matching globs, flag-attached
-  references (`grep -f.env`), and more wrappers (`timeout`,
-  `bat`, `busybox`, `doas`, ...). Environment and secret-store
-  dumps (`env`, `printenv`, `/proc/*/environ`, Vault/AWS/gcloud/
-  kubectl secret reads) ask first. More destructive commands ask
-  (`shred`, `dd of=`, docker volume delete, kubectl delete,
-  terraform destroy, ...).
-- More credential stores classify as deny: service-account
-  keys, terraform state/vars, vault token, wallet files, shell
-  history, `/etc/shadow`, XDG docker/gcloud/solana config, and
-  backup spellings (`cert.pem.bak`).
-- Grep/WebFetch/unknown tool responses are redacted
-  shape-preservingly instead of failing open (image payloads
-  excluded).
-- `init`/`setup` refuse unreadable (invalid-UTF8) settings
-  instead of overwriting them without backup; a failed backup
-  aborts the write; settings/config/backup files are written
-  owner-only (0600, or stricter existing mode); a symlinked
-  parent directory is refused; a spoofed `PWD` no longer
-  redirects project init.
-- `init --command` uses a whitelist charset: tab and other
-  shell-significant bytes reject, so an installed command is
-  always recognizable by doctor/remove.
-- Duplicate JSON keys are refused at any nesting depth in
-  settings and OpenCode config. The JSON parser is strict:
-  invalid escapes and numbers reject, surrogate pairs decode,
-  control characters round-trip instead of becoming spaces.
-- Doctor reports unreadable settings, hooks under a matcher or
-  type that never runs, and a missing PostToolUse binary.
-- Setup base URLs: cloud-metadata spellings (case, trailing
-  dot, IPv4-mapped/expanded IPv6, non-canonical numeric IPv4)
-  reject, ports must be 1-65535, and plain http is accepted
-  only for localhost.
-- CI/release workflows: least-privilege permissions (build
-  jobs read-only, publish alone writes), checkout credentials
-  not persisted, release builds check out the tag being
-  released and assert tag == package version, tag passed via
-  environment instead of shell interpolation, release runs
-  serialized per tag.
-
-### Docs
-
-- README, site, and llms.txt platform claims updated to the
-  four CI-built v0.2.0 binaries; install instructions verify
-  the single downloaded file against SHA256SUMS; the
-  allow_paths answer now states user-level only.
+- Injection quarantine is not built; scan flags
+  injection-shaped text heuristically, tool output is
+  not blocked.
+- SUPERTOKEN `st-` keys have no dedicated pattern (shape
+  unverified, none guessed); generic assignments are
+  caught.
+- Encoded detection is bounded; split-across-variables,
+  encrypted, and image-hidden secrets pass.
+  Download-then-execute across separate commands is not
+  tracked.
+- Budget cap counts measured tokens, not USD; report day
+  boundary is UTC; cost-delta and task-success benchmarks
+  are unmeasured; no savings claim is made.
+- Session logs, pins, and backups accumulate; doctor
+  shows counts, there is no pruning policy yet.
 
 ## v0.2.0 — 2026-12-28
 
