@@ -1,0 +1,81 @@
+namespace bloodwall.rules
+
+// Secret rule catalog, ruleset version 1 (spec section 23).
+// Data only: the scanner lives in bloodwall.redact. Every rule here
+// has a positive and a negative fixture in redact.blood tests.
+// SUPERTOKEN "st-" is deliberately absent: its exact key shape is
+// not verified yet, and the prefix is too common to guess.
+
+pub const RULESET_VERSION: u64 = 1
+
+// Tail charset classes.
+pub const CS_ALNUM: u64 = 1
+pub const CS_TOKEN: u64 = 2
+pub const CS_UPPER_DIGIT: u64 = 3
+pub const CS_HEX: u64 = 4
+pub const CS_ALNUM_UNDERSCORE: u64 = 5
+pub const CS_SLACK: u64 = 6
+pub const CS_TOKEN_DOT: u64 = 7
+
+pub struct Rule {
+    pub prefix: str
+    pub kind: str
+    pub min_tail: u64
+    pub charset: u64
+    pub exact_tail: bool
+}
+
+pub fn table() -> Vec<Rule> {
+    [
+        Rule { prefix: "sk-ant-api03-", kind: "anthropic-api-key", min_tail: 32, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "sk-ant-admin01-", kind: "anthropic-admin-key", min_tail: 32, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "sk-ant-", kind: "anthropic-api-key", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "sk-proj-", kind: "openai-api-key", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "sk-svcacct-", kind: "openai-api-key", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "sk-admin-", kind: "openai-api-key", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "sk-or-v1-", kind: "openrouter-api-key", min_tail: 40, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "gsk_", kind: "groq-api-key", min_tail: 20, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "AIza", kind: "google-api-key", min_tail: 35, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "hf_", kind: "huggingface-token", min_tail: 20, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "xai-", kind: "xai-api-key", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "r8_", kind: "replicate-token", min_tail: 20, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "fw-", kind: "fireworks-api-key", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "fw_", kind: "fireworks-api-key", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "github_pat_", kind: "github-fine-grained-pat", min_tail: 22, charset: CS_ALNUM_UNDERSCORE, exact_tail: false },
+        Rule { prefix: "ghp_", kind: "github-token", min_tail: 36, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "gho_", kind: "github-token", min_tail: 36, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "ghu_", kind: "github-token", min_tail: 36, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "ghs_", kind: "github-token", min_tail: 36, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "ghr_", kind: "github-token", min_tail: 36, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "glpat-", kind: "gitlab-token", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "gldt-", kind: "gitlab-token", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "glsoat-", kind: "gitlab-token", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "glrt-", kind: "gitlab-token", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "glcbt-", kind: "gitlab-token", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "glwt-", kind: "gitlab-token", min_tail: 20, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "npm_", kind: "npm-token", min_tail: 36, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "pypi-", kind: "pypi-token", min_tail: 20, charset: CS_TOKEN_DOT, exact_tail: false },
+        Rule { prefix: "AKIA", kind: "aws-access-key-id", min_tail: 16, charset: CS_UPPER_DIGIT, exact_tail: true },
+        Rule { prefix: "ASIA", kind: "aws-access-key-id", min_tail: 16, charset: CS_UPPER_DIGIT, exact_tail: true },
+        Rule { prefix: "ABIA", kind: "aws-access-key-id", min_tail: 16, charset: CS_UPPER_DIGIT, exact_tail: true },
+        Rule { prefix: "ACCA", kind: "aws-access-key-id", min_tail: 16, charset: CS_UPPER_DIGIT, exact_tail: true },
+        Rule { prefix: "A3T", kind: "aws-access-key-id", min_tail: 17, charset: CS_UPPER_DIGIT, exact_tail: true },
+        Rule { prefix: "sk_live_", kind: "stripe-secret-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "rk_live_", kind: "stripe-restricted-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "sk_test_", kind: "stripe-test-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "rk_test_", kind: "stripe-test-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "xoxb-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
+        Rule { prefix: "xoxa-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
+        Rule { prefix: "xoxp-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
+        Rule { prefix: "xoxr-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
+        Rule { prefix: "xoxs-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
+        Rule { prefix: "shpat_", kind: "shopify-token", min_tail: 32, charset: CS_HEX, exact_tail: false },
+        Rule { prefix: "shpss_", kind: "shopify-token", min_tail: 32, charset: CS_HEX, exact_tail: false },
+        Rule { prefix: "shpca_", kind: "shopify-token", min_tail: 32, charset: CS_HEX, exact_tail: false },
+        Rule { prefix: "shppa_", kind: "shopify-token", min_tail: 32, charset: CS_HEX, exact_tail: false },
+        Rule { prefix: "dop_v1_", kind: "digitalocean-token", min_tail: 32, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "whsec_", kind: "webhook-secret", min_tail: 24, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "whsk_", kind: "webhook-secret", min_tail: 24, charset: CS_TOKEN, exact_tail: false },
+        Rule { prefix: "sk-", kind: "openai-legacy-key", min_tail: 48, charset: CS_ALNUM, exact_tail: false },
+    ]
+}
