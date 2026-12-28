@@ -16,14 +16,19 @@ session token spend get a brake, and MCP servers and skills are
 scanned and hash-pinned before you install them. No account, no
 telemetry, and this build makes no network calls at all.
 
-> Status: **v0.1.0, Linux x86_64.** Verified against real Claude
-> Code 2.1.358 with a local mock Anthropic server. No macOS binary
-> yet; building from source needs Blood 0.0.25 and Clang 16+.
+> Status: **v0.2.0, Linux x86_64 and Linux arm64.** The x86_64
+> build is verified against real Claude Code 2.1.358 with a local
+> mock Anthropic server; the arm64 build is cross-compiled and
+> smoke-tested under QEMU. macOS arm64 and Windows x86_64 are
+> wired into CI but have no release binary yet, so no claim is
+> made for them until that matrix is green. Building from source
+> needs Blood 0.0.25 and Clang 16+.
 
 ## See it work
 
 `./demo.sh` runs the whole flow on synthetic fixtures in a few
-seconds. The core moment:
+seconds (POSIX shell; on Windows, pipe the example below into
+`bloodwall.exe hook` instead). The core moment:
 
 ```text
 $ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"STRIPE_KEY=sk_live_example done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
@@ -34,14 +39,23 @@ That replacement is the whole trick, and it is also the constraint: the shape mu
 
 ## Install
 
-Download the release archive, verify it, then install the hook:
+Download the release archive for your platform, verify it, then
+install the hook. Pick `linux-x86_64` or `linux-arm64`:
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-tar -xzf bloodwall-v0.1.0-linux-x86_64.tar.gz
+tar -xzf bloodwall-v0.2.0-linux-x86_64.tar.gz   # or -linux-arm64
 ./bloodwall init        # merges hooks into Claude Code settings, with backup
 ./bloodwall doctor      # read-only check that everything is wired up
 ```
+
+Both Linux builds use a generic CPU floor, so older x86_64 and
+arm64 machines are not locked out by an AVX2 or Graviton2
+requirement. On macOS and Windows, build from source for now
+(Blood 0.0.25, Clang 16+); the code already handles
+`%USERPROFILE%` home resolution, backslash credential paths, and
+`bloodwall.exe` hook entries, and CI builds and tests both
+platforms, but no binary is published until that proof is green.
 
 `init` is idempotent, leaves your other hooks alone, and refuses
 invalid JSON settings instead of overwriting them.
