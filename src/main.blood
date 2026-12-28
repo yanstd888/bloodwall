@@ -3,7 +3,7 @@ namespace bloodwall
 // CLI shell. Steps 1-4 ship the full v0.1 command surface:
 // version, help, hook, scan, report, init/remove, setup, doctor.
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 pub fn help_text() -> str {
     "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise.\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings, 2 on usage errors.\n  report [--days N] [--json] [--compare]\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nLocal only. No account, no telemetry. Network: none in this build.\n"
@@ -1039,7 +1039,7 @@ fn parent_dir(path: str) -> str {
     let i = path.len()
     while (i > 0) {
         i -= 1
-        if path.byte(i) == 47 {
+        if path.byte(i) == 47 || path.byte(i) == 92 {
             idx = i
             break
         }
@@ -1088,6 +1088,14 @@ fn resolve_command(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
     if exists is .Ok(yes) {
         if yes {
             return "${local} hook"
+        }
+    }
+    // Windows release binary name
+    let local_exe = "${cwd_path()}/bloodwall.exe"
+    let exists_exe = try std.sys.Fs.exists(local_exe)
+    if exists_exe is .Ok(yes) {
+        if yes {
+            return "${local_exe} hook"
         }
     }
     "bloodwall hook"
@@ -1497,9 +1505,14 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     if bin_path.ends_with(" hook") {
                         bin_path = bin_path[0..bin_path.len() - 5].clone()
                     }
-                    if bin_path.contains("/") {
+                    if bin_path.starts_with("\"") && bin_path.ends_with("\"") && bin_path.len() > 2 {
+                        bin_path = bin_path[1..bin_path.len() - 1].clone()
+                    }
+                    if bin_path.contains("/") || bin_path.contains("\\") {
                         let info = state.path_info(bin_path)
-                        if info.kind == "file" && has_exec_bit(info.mode) {
+                        // Windows has no exec bit; a .exe file is
+                        // executable by extension
+                        if info.kind == "file" && (has_exec_bit(info.mode) || bin_path.ends_with(".exe")) {
                             lines.push("[ok] hook binary exists and is executable: ${bin_path}")
                         } else if info.kind == "symlink" {
                             let exists = try std.sys.Fs.exists(bin_path)

@@ -155,7 +155,8 @@ pub fn fingerprint(text: str) -> u64 {
 pub fn basename(path: str) -> str {
     let i = path.len()
     while (i > 0) {
-        if path.byte(i - 1) == 47 {
+        // "/" and "\" both separate: Windows tool paths use "\"
+        if path.byte(i - 1) == 47 || path.byte(i - 1) == 92 {
             return path[i..path.len()].clone()
         }
         i -= 1
@@ -163,17 +164,53 @@ pub fn basename(path: str) -> str {
     path.clone()
 }
 
+// Windows separators fold to "/" so one classification table
+// serves every platform: C:\Users\u\.ssh\id_rsa must deny
+// exactly like /home/u/.ssh/id_rsa.
+fn fold_separators(path: str) -> str {
+    if path.contains("\\") == false {
+        return path.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < path.len()) {
+        let b = path.byte(i)
+        if b == 92 {
+            out.push_byte(47)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    path.clone()
+}
+
+fn is_drive_absolute(p: str) -> bool {
+    // C:/... after separator folding
+    if p.len() < 3 || p.byte(1) != 58 || p.byte(2) != 47 {
+        return false
+    }
+    let b = p.byte(0)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
 // Lexical normalization: expand ~, join cwd, fold . and ..
 pub fn normalize_path(path: str, cwd: str, home: str) -> str {
-    let p = path.trim()
+    let p = fold_separators(path.trim())
+    let home_folded = fold_separators(home)
+    let cwd_folded = fold_separators(cwd)
     if p == "~" {
-        p = home.clone()
+        p = home_folded.clone()
     } else if p.starts_with("~/") {
-        p = "${home}${p[1..p.len()]}"
+        p = "${home_folded}${p[1..p.len()]}"
     }
-    if p.len() == 0 || p.byte(0) != 47 {
-        if cwd.len() > 0 {
-            p = "${cwd}/${p}"
+    if p.len() == 0 || (p.byte(0) != 47 && is_drive_absolute(p) == false) {
+        if cwd_folded.len() > 0 {
+            p = "${cwd_folded}/${p}"
         }
     }
     let parts = p.split("/")
@@ -1040,6 +1077,17 @@ test "credential paths deny ask allow" {
     assert decide_read_path("../.env", "/app/sub", "/home/u", cfg).action == DENY
     let relaxed = parse_config("allow_paths = [\".env.local\"]", move default_config())
     assert decide_read_path("/app/.env.local", "/app", "/home/u", relaxed).action == ALLOW
+}
+
+test "windows paths classify like posix" {
+    let cfg = default_config()
+    assert decide_read_path("C:\\Users\\u\\.ssh\\id_rsa", "C:\\work", "C:\\Users\\u", cfg).action == DENY
+    assert decide_read_path("C:\\work\\.env", "C:\\work", "C:\\Users\\u", cfg).action == DENY
+    assert decide_read_path("~\\.aws\\credentials", "C:\\work", "C:\\Users\\u", cfg).action == DENY
+    assert decide_read_path("C:\\work\\.env.example", "C:\\work", "C:\\Users\\u", cfg).action == ALLOW
+    assert decide_read_path("src\\main.rs", "C:\\work", "C:\\Users\\u", cfg).action == ALLOW
+    assert decide_read_path("..\\.env", "C:\\work\\sub", "C:\\Users\\u", cfg).action == DENY
+    assert basename("C:\\Users\\u\\.env") == ".env"
 }
 
 test "bash credential reads" {
