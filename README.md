@@ -13,11 +13,11 @@ session cost get a brake, and MCP servers and skills get scanned
 before you install them. No account, no telemetry, no network calls
 you did not ask for.
 
-> Status: **MVP steps 1-2 built, v0.1 in progress.** The CLI, the
-> PreToolUse guard, and the PostToolUse redaction hook work today
-> (see below). `init`, `scan`, `report`, `setup`, and `doctor` are
-> not implemented yet and say so when called. Star/watch if you
-> want the v0.1 announcement.
+> Status: **MVP steps 1-3 built, v0.1 in progress.** The CLI, the
+> PreToolUse guard, the PostToolUse redaction hook, `scan` with
+> hash-pins, and `report` work today (see below). `init`, `setup`,
+> and `doctor` are not implemented yet and say so when called.
+> Star/watch if you want the v0.1 announcement.
 
 ## Proven so far (gate 0, 2026-12-28)
 
@@ -102,12 +102,37 @@ you did not ask for.
   budget reads the whole transcript each call until incremental
   offsets land with `report`.
 
+## What works today (step 3, 2026-12-28)
+
+- `bloodwall scan [PATH...]` checks MCP configs, `SKILL.md`,
+  `AGENTS.md`, and agent settings before you install them: embedded
+  secrets (reported by kind and location, values never printed),
+  instruction-override text, credential requests, likely
+  exfiltration, download-to-shell, hidden zero-width instructions,
+  broad permissions, and remote MCP servers with no visible auth.
+  Exit 0 clean, 1 findings, 2 usage error; `--json` for machines.
+- Hash-pins: a clean MCP server or skill file is pinned on first
+  scan (canonical JSON, FNV-1a 128-bit integrity pin, not a
+  cryptographic signature). If a pinned description changes later,
+  scan reports a high `pin-changed` finding and refuses to update
+  the pin silently; `scan --accept-pins` is the explicit approval.
+  Items with high findings are never pinned.
+- `bloodwall report [--days N] [--json]` aggregates measured tokens
+  per model and class (input, cache write 5m/1h/unsplit, cache
+  read, output) from Claude Code transcripts, deduplicated by
+  message id, plus guard-event counts from `events.jsonl`. Cost is
+  computed only from a dated price table you supply in
+  `~/.bloodwall/prices.toml`, in integer micro-USD; without a price
+  row the report shows tokens and says cost is unknown. Nothing is
+  estimated silently, and `--compare` refuses to invent a
+  SUPERTOKEN comparison number without dated package terms.
+- 34 package tests, binary 514,672 bytes. Day boundaries in
+  `report --days` are UTC for now and labeled as such.
+
 ## What v0.1 will add
 
 ```text
 bloodwall init     install the Claude Code hook + config
-bloodwall scan     check MCP configs / SKILL.md / AGENTS.md, hash-pin tools
-bloodwall report   session cost by token class, leaks closed, loops stopped
 bloodwall setup    generate agent config (9RouterX local, SUPERTOKEN,
                    other provider, or manual — equal footing, opt-in)
 bloodwall doctor   verify installation, hook, versions
