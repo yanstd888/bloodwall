@@ -1,17 +1,17 @@
 namespace bloodwall
 
-// CLI shell. Step 1 ships: version, help, and the PostToolUse hook.
+// CLI shell. Steps 1-2 ship: version, help, and the Pre/PostToolUse hook.
 // init/scan/report/setup/doctor are named honestly as not
 // implemented in this build (exit 2) until their steps land.
 
 pub const VERSION: str = "0.1.0-dev"
 
 pub fn help_text() -> str {
-    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       PostToolUse hook mode: reads a Claude Code hook payload\n             on stdin, prints updatedToolOutput only when a secret\n             was redacted (fail-open otherwise)\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nNot implemented in this build yet: init, scan, report, setup, doctor.\nThey arrive in later MVP steps; calling one exits 2.\n\nLocal only. No account, no telemetry, no network.\n"
+    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise.\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nNot implemented in this build yet: init, scan, report, setup, doctor.\nThey arrive in later MVP steps; calling one exits 2.\n\nLocal only. No account, no telemetry, no network.\n"
 }
 
 pub fn not_implemented(cmd: str) -> str {
-    "bloodwall: '${cmd}' is not implemented in this build (step 1: CLI + PostToolUse redaction). Run 'bloodwall help'.\n"
+    "bloodwall: '${cmd}' is not implemented in this build (steps 1-2: CLI + hook guard). Run 'bloodwall help'.\n"
 }
 
 pub fn unknown(cmd: str) -> str {
@@ -67,12 +67,12 @@ pub fn parse(args: Vec<str>) -> Action {
     .Help
 }
 
-pub fn run_hook() -> u8 needs { std.sys.Stdio } {
+pub fn run_hook() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let data = try std.sys.Stdio.read_all_bytes(std.u64.MAX)
     if data is .Ok(bytes) {
         let text = try bytes.to_str()
         if text is .Ok(payload) {
-            let out_opt = hook.process(payload)
+            let out_opt = state.handle(payload)
             if out_opt is .Some(out) {
                 let written = try std.sys.Stdio.write_out(out)
                 if written is .Ok(_) {
@@ -84,7 +84,7 @@ pub fn run_hook() -> u8 needs { std.sys.Stdio } {
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let action = parse(std.os.args())
     if action is .Help {
         let written = try std.sys.Stdio.write_out(help_text())

@@ -242,6 +242,103 @@ pub fn process(payload: str) -> Option<str> {
     .None
 }
 
+// Unescape a JSON string body (the part between the quotes).
+pub fn unescape_json(body: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < body.len()) {
+        let b = body.byte(i)
+        if b == 92 && i + 1 < body.len() {
+            let n = body.byte(i + 1)
+            if n == 110 {
+                out.push_byte(10)
+            } else if n == 116 {
+                out.push_byte(9)
+            } else if n == 114 {
+                out.push_byte(13)
+            } else if n == 117 && i + 5 < body.len() {
+                // \uXXXX: only ASCII range is decoded; others become ?
+                let code: u64 = 0
+                let valid = true
+                let k: u64 = 0
+                while (k < 4) {
+                    let h = body.byte(i + 2 + k)
+                    let digit: u64 = 0
+                    if h >= 48 && h <= 57 {
+                        digit = (h - 48).to_u64()
+                    } else if h >= 97 && h <= 102 {
+                        digit = (h - 87).to_u64()
+                    } else if h >= 65 && h <= 70 {
+                        digit = (h - 55).to_u64()
+                    } else {
+                        valid = false
+                    }
+                    code = code * 16 + digit
+                    k += 1
+                }
+                if valid && code < 128 && code > 0 {
+                    out.push_byte(code.to_u8())
+                } else {
+                    out.push_byte(63)
+                }
+                i += 4
+            } else {
+                out.push_byte(n)
+            }
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    body.clone()
+}
+
+pub fn extract_string_field_unescaped(payload: str, field: str) -> Option<str> {
+    let raw_opt = extract_string_field(payload, field)
+    if raw_opt is .Some(raw) {
+        return .Some(unescape_json(raw))
+    }
+    .None
+}
+
+// String field inside the raw tool_input object.
+pub fn extract_input_string(payload: str, field: str) -> Option<str> {
+    let input_opt = extract_field(payload, "tool_input")
+    if input_opt is .Some(input) {
+        return extract_string_field_unescaped(input, field)
+    }
+    .None
+}
+
+pub fn json_escape(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b == 34 || b == 92 {
+            out.push_byte(92)
+            out.push_byte(b)
+        } else if b == 10 {
+            out.push_str("\\n")
+        } else if b < 32 {
+            out.push_byte(32)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(escaped) {
+        return escaped
+    }
+    ""
+}
+
 priv fn fx(a: str, b: str) -> str {
     "${a}${b}"
 }
@@ -302,4 +399,16 @@ test "context note counts kinds without values" {
     assert note.contains("3 secret(s)")
     assert note.contains("stripe-secret-key x2")
     assert note.contains("github-token")
+}
+
+test "unescape and input extraction" {
+    let payload = "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat .env && echo \\\"hi\\\"\"}}"
+    let cmd = extract_input_string(payload, "command")
+    assert cmd is .Some(_)
+    if cmd is .Some(c) {
+        assert c.contains("cat .env")
+        assert c.contains("\"hi\"")
+    }
+    assert unescape_json("a\\nb") == "a\nb"
+    assert json_escape("a\"b") == "a\\\"b"
 }

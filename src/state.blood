@@ -1,0 +1,310 @@
+namespace bloodwall.state
+
+// Effectful shell around the pure policy/redact cores: local state
+// under ~/.bloodwall (override with BLOODWALL_HOME for tests),
+// append-only events.jsonl, per-session loop state, and the token
+// budget guard. Every failure here fails open: the hook returns no
+// output and exit 0 unless a valid deny/ask decision was reached.
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    let override = std.sys.Env.var("BLOODWALL_HOME")
+    if override is .Some(dir) {
+        if dir.len() > 0 {
+            return dir
+        }
+    }
+    let home = std.sys.Env.var("HOME")
+    if home is .Some(dir) {
+        return "${dir}/.bloodwall"
+    }
+    ".bloodwall"
+}
+
+fn user_home() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME")
+    if home is .Some(dir) {
+        return dir
+    }
+    ""
+}
+
+fn read_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    let result: Option<str> = try std.sys.Fs.read_text(path)
+    if result is .Some(text) {
+        return .Some(text)
+    }
+    .None
+}
+
+fn append_line(path: str, line: str) needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open(path, .Append)
+    let .Ok(fd) = opened else {
+        return
+    }
+    let written = try std.sys.Fs.write_all(fd, "${line}\n")
+    if written is .Ok(_) {
+        std.sys.Fs.close_quiet(move fd)
+        return
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+
+fn ensure_dirs(home: str) needs { std.sys.Fs } {
+    let made = try std.sys.Fs.make_dir_all(home)
+    if made is .Ok(_) {
+        let sessions = try std.sys.Fs.make_dir_all("${home}/sessions")
+        if sessions is .Ok(_) {
+            return
+        }
+    }
+}
+
+fn now_iso() -> str needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let dt = std.time.at_offset(wall, 0)
+    std.time.format_civil(dt, "%Y-%m-%dT%H:%M:%SZ")
+}
+
+pub fn record_event(home: str, session: str, event: str, tool: str, kind: str, detail: str) needs { std.sys.Fs, std.sys.Clock } {
+    ensure_dirs(home)
+    let line = "{\"ts\":\"${now_iso()}\",\"session\":\"${bloodwall.hook.json_escape(session)}\",\"event\":\"${event}\",\"tool\":\"${bloodwall.hook.json_escape(tool)}\",\"kind\":\"${bloodwall.hook.json_escape(kind)}\",\"detail\":\"${bloodwall.hook.json_escape(detail)}\",\"ruleset_version\":${bloodwall.rules.RULESET_VERSION}}"
+    if line.len() < 4096 {
+        append_line("${home}/events.jsonl", line)
+    }
+}
+
+fn load_config(home: str, cwd: str) -> bloodwall.policy.Config needs { std.sys.Fs } {
+    let cfg = bloodwall.policy.default_config()
+    let global = read_opt("${home}/config.toml")
+    if global is .Some(text) {
+        cfg = bloodwall.policy.parse_config(text, move cfg)
+    }
+    if cwd.len() > 0 {
+        let project = read_opt("${cwd}/.bloodwall.toml")
+        if project is .Some(text) {
+            cfg = bloodwall.policy.parse_config(text, move cfg)
+        }
+    }
+    cfg
+}
+
+fn sanitize_session(session: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < session.len() && i < 80) {
+        let b = session.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(95)
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(s) {
+        if s.len() > 0 {
+            return s
+        }
+    }
+    "unknown"
+}
+
+fn session_path(home: str, session: str) -> str {
+    "${home}/sessions/${sanitize_session(session)}.log"
+}
+
+// Replay the append-only session log: count consecutive identical
+// calls for one fingerprint. A changed tool result resets the count
+// (polling with changing output is not a loop).
+pub fn loop_count(log_text: str, fp: u64) -> u64 {
+    let target = "${fp}"
+    let count: u64 = 0
+    let last_result = ""
+    let lines = log_text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let line_opt = lines.get_cloned(i)
+        if line_opt is .Some(line) {
+            let parts = line.split(" ")
+            if parts.len() >= 2 {
+                let kind = parts.get_view(0)
+                let which = parts.get_view(1)
+                if kind is .Some(k) {
+                    if which is .Some(w) {
+                        if w == target {
+                            if k == "call" {
+                                count += 1
+                            } else if k == "result" && parts.len() >= 3 {
+                                let hash = parts.get_view(2)
+                                if hash is .Some(h) {
+                                    if last_result.len() > 0 && h != last_result {
+                                        count = 0
+                                    }
+                                    last_result = h.to_owned()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    count
+}
+
+fn decision_output(decision: bloodwall.policy.Decision) -> str {
+    let verb = if decision.action == bloodwall.policy.DENY { "deny" } else { "ask" }
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"${verb}\",\"permissionDecisionReason\":\"${bloodwall.hook.json_escape(decision.reason)}\"}}\n"
+}
+
+fn field_or(payload: str, field: str, fallback: str) -> str {
+    let value = bloodwall.hook.extract_string_field_unescaped(payload, field)
+    if value is .Some(v) {
+        return v
+    }
+    fallback.clone()
+}
+
+fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let cwd = field_or(payload, "cwd", "")
+    let cfg = load_config(home, cwd)
+    let input_raw = ""
+    let input_opt = bloodwall.hook.extract_field(payload, "tool_input")
+    if input_opt is .Some(raw) {
+        input_raw = raw
+    }
+    // 1) credential path / destructive policy
+    let decision = bloodwall.policy.allow()
+    if tool == "Read" {
+        let path = bloodwall.hook.extract_input_string(payload, "file_path")
+        if path is .Some(p) {
+            decision = bloodwall.policy.decide_read_path(p, cwd, user_home(), cfg)
+        }
+    } else if tool == "Bash" {
+        let command = bloodwall.hook.extract_input_string(payload, "command")
+        if command is .Some(c) {
+            decision = bloodwall.policy.decide_bash(c, cwd, user_home(), cfg)
+        }
+    } else if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" {
+        let path = bloodwall.hook.extract_input_string(payload, "file_path")
+        if path is .Some(p) {
+            let read_decision = bloodwall.policy.decide_read_path(p, cwd, user_home(), cfg)
+            if read_decision.action == bloodwall.policy.DENY {
+                decision = bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${bloodwall.policy.basename(p)}). Confirm before modifying it.")
+            } else {
+                decision = read_decision
+            }
+        }
+    }
+    if decision.action == bloodwall.policy.DENY {
+        record_event(home, session, "deny", tool, decision.kind, decision.reason)
+        return .Some(decision_output(decision))
+    }
+    // 2) loop guard
+    let fp = bloodwall.policy.fingerprint("${tool}${input_raw}")
+    ensure_dirs(home)
+    let log_path = session_path(home, session)
+    let log_text = ""
+    let existing = read_opt(log_path)
+    if existing is .Some(text) {
+        log_text = text
+    }
+    if cfg.max_identical_calls > 0 && loop_count(log_text, fp) >= cfg.max_identical_calls {
+        let loop_decision = bloodwall.policy.deny("loop", "bloodwall stopped a runaway loop: ${tool} was called with identical arguments ${cfg.max_identical_calls} times in this session without a changed result. Change the approach, or raise loop.max_identical_calls in ~/.bloodwall/config.toml.")
+        record_event(home, session, "loop_stop", tool, "identical-calls", "fingerprint ${fp}")
+        return .Some(decision_output(loop_decision))
+    }
+    // 3) budget guard (tokens; no invented prices)
+    if cfg.session_cap_tokens > 0 {
+        let transcript = field_or(payload, "transcript_path", "")
+        if transcript.len() > 0 {
+            let text_opt = read_opt(transcript)
+            if text_opt is .Some(text) {
+                let used = bloodwall.policy.transcript_tokens(text)
+                if used >= cfg.session_cap_tokens {
+                    let budget_decision = bloodwall.policy.deny("budget", "bloodwall budget guard: this session has used ${used} measured tokens, at or over your cap of ${cfg.session_cap_tokens}. Raise budget.session_cap_tokens in ~/.bloodwall/config.toml to continue.")
+                    record_event(home, session, "budget_stop", tool, "token-cap", "used ${used} cap ${cfg.session_cap_tokens}")
+                    return .Some(decision_output(budget_decision))
+                }
+                if cfg.warn_at_percent > 0 && used * 100 >= cfg.session_cap_tokens * cfg.warn_at_percent {
+                    if log_text.contains("budget-warned") == false {
+                        append_line(log_path, "budget-warned ${used}")
+                        record_event(home, session, "budget_warn", tool, "token-cap", "used ${used} cap ${cfg.session_cap_tokens}")
+                        append_line(log_path, "call ${fp}")
+                        return .Some("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"bloodwall budget warning: this session has used ${used} of your ${cfg.session_cap_tokens} token cap. Wrap up or raise the cap in ~/.bloodwall/config.toml.\"}}\n")
+                    }
+                }
+            }
+        }
+    }
+    append_line(log_path, "call ${fp}")
+    if decision.action == bloodwall.policy.ASK {
+        record_event(home, session, "ask", tool, decision.kind, decision.reason)
+        return .Some(decision_output(decision))
+    }
+    .None
+}
+
+fn handle_post(payload: str, home: str, session: str, tool: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    // record result fingerprint for loop reset semantics
+    let input_raw = ""
+    let input_opt = bloodwall.hook.extract_field(payload, "tool_input")
+    if input_opt is .Some(raw) {
+        input_raw = raw
+    }
+    let response_raw = ""
+    let response_opt = bloodwall.hook.extract_field(payload, "tool_response")
+    if response_opt is .Some(raw) {
+        response_raw = raw
+    }
+    ensure_dirs(home)
+    if input_raw.len() > 0 && response_raw.len() > 0 {
+        let fp = bloodwall.policy.fingerprint("${tool}${input_raw}")
+        let result_hash = bloodwall.policy.fingerprint(response_raw)
+        append_line(session_path(home, session), "result ${fp} ${result_hash}")
+    }
+    let out = bloodwall.hook.process(payload)
+    if out is .Some(text) {
+        let redaction = bloodwall.redact.scan(response_raw)
+        record_event(home, session, "redact", tool, std.text.join(redaction.kinds, ","), "bytes ${response_raw.len()} -> ${redaction.text.len()}")
+        return .Some(text)
+    }
+    if response_raw.len() > 0 && bloodwall.hook.shape_known(tool, response_raw) == false {
+        record_event(home, session, "shape_unknown", tool, "", "response shape not replaced")
+    }
+    .None
+}
+
+pub fn handle(payload: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let trimmed = payload.trim()
+    if trimmed.len() < 2 || trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
+        return .None
+    }
+    let home = home_dir()
+    let session = field_or(payload, "session_id", "unknown")
+    let tool = field_or(payload, "tool_name", "")
+    let event = field_or(payload, "hook_event_name", "")
+    if event == "PreToolUse" {
+        return handle_pre(payload, home, session, tool)
+    }
+    if event == "PostToolUse" {
+        return handle_post(payload, home, session, tool)
+    }
+    .None
+}
+
+test "loop count replay and result reset" {
+    let log = "call 42\nresult 42 100\ncall 42\nresult 42 100\ncall 42\ncall 7\n"
+    assert loop_count(log, 42) == 3
+    assert loop_count(log, 7) == 1
+    let changed = "call 42\nresult 42 100\ncall 42\nresult 42 200\ncall 42\n"
+    assert loop_count(changed, 42) == 1
+    assert loop_count("", 42) == 0
+}
+
+test "session sanitize" {
+    assert sanitize_session("abc-123_XYZ") == "abc-123_XYZ"
+    assert sanitize_session("../../etc/passwd") == "______etc_passwd"
+    assert sanitize_session("") == "unknown"
+}
