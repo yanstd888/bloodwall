@@ -345,7 +345,7 @@ pub struct ServerEntry {
 // Extract top-level entries of "mcpServers" as canonical JSON each.
 pub fn mcp_servers(text: str) -> Vec<ServerEntry> {
     let out: Vec<ServerEntry> = []
-    let servers_opt = bloodwall.hook.extract_field(text, "mcpServers")
+    let servers_opt = bloodwall.hook.extract_field_anywhere(text, "mcpServers")
     if servers_opt is .Some(raw) {
         let i = skip_ws(raw, 0)
         if i < raw.len() && raw.byte(i) == 123 {
@@ -540,17 +540,17 @@ pub fn pins_parse(text: str) -> Vec<Pin> {
     while (i < chunks.len()) {
         let chunk_opt = chunks.get_view(i)
         if chunk_opt is .Some(chunk) {
-            let id = bloodwall.hook.extract_string_field(chunk.to_owned(), "id")
-            let hash = bloodwall.hook.extract_string_field(chunk.to_owned(), "hash")
+            let id = bloodwall.hook.extract_string_field_anywhere(chunk.to_owned(), "id")
+            let hash = bloodwall.hook.extract_string_field_anywhere(chunk.to_owned(), "hash")
             if id is .Some(id_value) {
                 if hash is .Some(hash_value) {
                     let source = ""
-                    let source_opt = bloodwall.hook.extract_string_field(chunk.to_owned(), "source")
+                    let source_opt = bloodwall.hook.extract_string_field_anywhere(chunk.to_owned(), "source")
                     if source_opt is .Some(s) {
                         source = s
                     }
                     let pinned = ""
-                    let pinned_opt = bloodwall.hook.extract_string_field(chunk.to_owned(), "pinned_at")
+                    let pinned_opt = bloodwall.hook.extract_string_field_anywhere(chunk.to_owned(), "pinned_at")
                     if pinned_opt is .Some(p) {
                         pinned = p
                     }

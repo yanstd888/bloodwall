@@ -140,18 +140,13 @@ pub fn is_placeholder(s: str, start: u64, end: u64) -> bool {
     if starts_with_ci_at(s, start, "example") {
         return true
     }
-    let words: Vec<str> = ["placeholder", "changeme", "your-", "your_", "xxxx", "dummy", "redacted"]
-    let i: u64 = 0
-    while (i < words.len()) {
-        let w = words.get_view(i)
-        if w is .Some(word) {
-            if contains_ci(s, start, end, word) {
-                return true
-            }
-        }
-        i += 1
-    }
-    false
+    contains_ci(s, start, end, "placeholder") ||
+        contains_ci(s, start, end, "changeme") ||
+        contains_ci(s, start, end, "your-") ||
+        contains_ci(s, start, end, "your_") ||
+        contains_ci(s, start, end, "xxxx") ||
+        contains_ci(s, start, end, "dummy") ||
+        contains_ci(s, start, end, "redacted")
 }
 
 pub fn entropy(s: str, start: u64, end: u64) -> f64 {
@@ -211,6 +206,10 @@ pub fn match_catalog(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -> Optio
     while (i < table.len()) {
         let r = table.get_view(i)
         if r is .Some(rule) {
+            if rule.prefix.len() == 0 || rule.prefix.byte(0) != s.byte(at) {
+                i += 1
+                continue
+            }
             let hit = match_prefix_rule(s, at, rule)
             if hit is .Some(h) {
                 return .Some(h)
@@ -232,11 +231,25 @@ pub fn find_from(s: str, start: u64, needle: str) -> Option<u64> {
     .None
 }
 
+fn find_from_bounded(s: str, start: u64, limit: u64, needle: str) -> Option<u64> {
+    let i = start
+    while (i + needle.len() <= limit && i + needle.len() <= s.len()) {
+        if starts_with_at(s, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
 pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
     if starts_with_at(s, at, "-----BEGIN ") == false {
         return .None
     }
-    let header = find_from(s, at, "PRIVATE KEY-----")
+    // Header must close within 64 bytes; an unbounded search made
+    // repeated "-----BEGIN " text quadratic (BW1-07).
+    let header_limit = if at + 64 < s.len() { at + 64 } else { s.len() }
+    let header = find_from_bounded(s, at, header_limit, "PRIVATE KEY-----")
     if header is .Some(h) {
         if h - at > 48 {
             return .None
@@ -260,42 +273,73 @@ pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
     .None
 }
 
-pub fn match_url_password(s: str, at: u64) -> Option<Hit> {
-    let schemes: Vec<str> = ["postgresql", "postgres", "mongodb+srv", "mongodb", "mysql", "redis", "amqp", "https", "http", "ftp"]
-    let i: u64 = 0
-    while (i < schemes.len()) {
-        let sc = schemes.get_view(i)
-        if sc is .Some(scheme) {
-            if starts_with_ci_at(s, at, scheme) && starts_with_at(s, at + scheme.len(), "://") {
-                let auth_start = at + scheme.len() + 3
-                let j = auth_start
-                let colon: u64 = 0
-                let has_colon = false
-                while (j < s.len()) {
-                    let b = s.byte(j)
-                    if b == 64 {
-                        if has_colon && j > colon + 1 {
-                            if is_placeholder(s, colon + 1, j) {
-                                return .None
-                            }
-                            let kind = if scheme == "https" || scheme == "http" || scheme == "ftp" { "basic-auth-password" } else { "connection-string-password" }
-                            return .Some(Hit { kind: kind, start: colon + 1, end: j })
-                        }
-                        return .None
-                    }
-                    if b == 47 || b == 63 || b == 35 || b == 32 || b == 34 || b == 39 || b == 60 {
-                        return .None
-                    }
-                    if b == 58 {
-                        colon = j
-                        has_colon = true
-                    }
-                    j += 1
+fn match_scheme_password(s: str, at: u64, scheme: str, kind: str) -> Option<Hit> {
+    if starts_with_ci_at(s, at, scheme) == false || starts_with_at(s, at + scheme.len(), "://") == false {
+        return .None
+    }
+    let auth_start = at + scheme.len() + 3
+    let j = auth_start
+    let colon: u64 = 0
+    let has_colon = false
+    while (j < s.len()) {
+        let b = s.byte(j)
+        if b == 64 {
+            if has_colon && j > colon + 1 {
+                if is_placeholder(s, colon + 1, j) {
+                    return .None
                 }
-                return .None
+                return .Some(Hit { kind: kind.clone(), start: colon + 1, end: j })
             }
+            return .None
         }
-        i += 1
+        if b == 47 || b == 63 || b == 35 || b == 32 || b == 34 || b == 39 || b == 60 {
+            return .None
+        }
+        if b == 58 {
+            colon = j
+            has_colon = true
+        }
+        j += 1
+    }
+    .None
+}
+
+pub fn match_url_password(s: str, at: u64) -> Option<Hit> {
+    // First-byte dispatch; no scheme table allocation per position.
+    let b = lower_byte(s.byte(at))
+    if b == 112 {
+        let h = match_scheme_password(s, at, "postgresql", "connection-string-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "postgres", "connection-string-password")
+    }
+    if b == 109 {
+        let h = match_scheme_password(s, at, "mongodb+srv", "connection-string-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        let h2 = match_scheme_password(s, at, "mongodb", "connection-string-password")
+        if h2 is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "mysql", "connection-string-password")
+    }
+    if b == 114 {
+        return match_scheme_password(s, at, "redis", "connection-string-password")
+    }
+    if b == 97 {
+        return match_scheme_password(s, at, "amqp", "connection-string-password")
+    }
+    if b == 104 {
+        let h = match_scheme_password(s, at, "https", "basic-auth-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "http", "basic-auth-password")
+    }
+    if b == 102 {
+        return match_scheme_password(s, at, "ftp", "basic-auth-password")
     }
     .None
 }
@@ -516,18 +560,16 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -
     if ident_end - at < 3 {
         return .None
     }
-    let keywords: Vec<str> = ["api_key", "apikey", "api-key", "secret", "token", "password", "passwd", "credential", "private_key", "access_key"]
-    let found = false
-    let i: u64 = 0
-    while (i < keywords.len() && found == false) {
-        let k = keywords.get_view(i)
-        if k is .Some(word) {
-            if contains_ci(s, at, ident_end, word) {
-                found = true
-            }
-        }
-        i += 1
-    }
+    let found = contains_ci(s, at, ident_end, "api_key") ||
+        contains_ci(s, at, ident_end, "apikey") ||
+        contains_ci(s, at, ident_end, "api-key") ||
+        contains_ci(s, at, ident_end, "secret") ||
+        contains_ci(s, at, ident_end, "token") ||
+        contains_ci(s, at, ident_end, "password") ||
+        contains_ci(s, at, ident_end, "passwd") ||
+        contains_ci(s, at, ident_end, "credential") ||
+        contains_ci(s, at, ident_end, "private_key") ||
+        contains_ci(s, at, ident_end, "access_key")
     if found == false {
         return .None
     }
@@ -618,6 +660,14 @@ pub fn scan(text: str) -> Redaction {
     let changed = false
     let i: u64 = 0
     while (i < text.len()) {
+        // Only alnum, _ and - can start a matcher; every other byte
+        // (space, punctuation, quote) is copied without a probe.
+        let b = text.byte(i)
+        if is_alnum(b) == false && b != 95 && b != 45 {
+            out.push_byte(b)
+            i += 1
+            continue
+        }
         let hit_opt = hit_at(text, i, table)
         if hit_opt is .Some(hit) {
             let j = i
