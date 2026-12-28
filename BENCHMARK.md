@@ -124,4 +124,4 @@ dense base64; no 1 MiB target is claimed.
 - **Competitors** — RTK, Headroom, and agent-warden were not run
   on this corpus. No comparative claim is made.
 - **macOS arm64** — no binary was built or tested on macOS for
-  v0.1.0. The release artifact is Linux x86_64 only.
+  v0.1.0. v0.2.0 ships Linux x86_64, Linux arm64, macOS arm64, and Windows x86_64 CI-built binaries.

@@ -1,5 +1,73 @@
 # Changelog
 
+## Unreleased — re-audit 1 of 5 (2026-12-28)
+
+First of five full re-audit repetitions ordered after v0.2.0.
+Critical/high first; every finding reproduced before fixing.
+Full report: `REAUDIT-1.md` (local audit record).
+
+### Security fixes
+
+- Generic secrets in JSON-quoted form (`{"api_key": "..."}`) are
+  redacted; JSON-escaped quotes no longer break the matcher.
+- Space/tab-split, URL-percent-encoded, and HTML-entity-encoded
+  provider keys are redacted. Distinctive prefixes match
+  case-insensitively, a placeholder word appended to a real key
+  no longer exempts it, and one extra character no longer
+  cancels exact-length key redaction.
+- Authorization Basic/Token/ApiKey, Cookie/Set-Cookie session
+  values, XML-tagged secrets, PGP private-key blocks, age secret
+  keys, and Slack app tokens are covered. Private-key matching
+  is bounded: prose mentioning the header stays readable and
+  repeated headers are no longer quadratic.
+- Shell indirection is judged: `F=.env; cat $F`, `${x:-.env}`,
+  brace expansion, credential-matching globs, flag-attached
+  references (`grep -f.env`), and more wrappers (`timeout`,
+  `bat`, `busybox`, `doas`, ...). Environment and secret-store
+  dumps (`env`, `printenv`, `/proc/*/environ`, Vault/AWS/gcloud/
+  kubectl secret reads) ask first. More destructive commands ask
+  (`shred`, `dd of=`, docker volume delete, kubectl delete,
+  terraform destroy, ...).
+- More credential stores classify as deny: service-account
+  keys, terraform state/vars, vault token, wallet files, shell
+  history, `/etc/shadow`, XDG docker/gcloud/solana config, and
+  backup spellings (`cert.pem.bak`).
+- Grep/WebFetch/unknown tool responses are redacted
+  shape-preservingly instead of failing open (image payloads
+  excluded).
+- `init`/`setup` refuse unreadable (invalid-UTF8) settings
+  instead of overwriting them without backup; a failed backup
+  aborts the write; settings/config/backup files are written
+  owner-only (0600, or stricter existing mode); a symlinked
+  parent directory is refused; a spoofed `PWD` no longer
+  redirects project init.
+- `init --command` uses a whitelist charset: tab and other
+  shell-significant bytes reject, so an installed command is
+  always recognizable by doctor/remove.
+- Duplicate JSON keys are refused at any nesting depth in
+  settings and OpenCode config. The JSON parser is strict:
+  invalid escapes and numbers reject, surrogate pairs decode,
+  control characters round-trip instead of becoming spaces.
+- Doctor reports unreadable settings, hooks under a matcher or
+  type that never runs, and a missing PostToolUse binary.
+- Setup base URLs: cloud-metadata spellings (case, trailing
+  dot, IPv4-mapped/expanded IPv6, non-canonical numeric IPv4)
+  reject, ports must be 1-65535, and plain http is accepted
+  only for localhost.
+- CI/release workflows: least-privilege permissions (build
+  jobs read-only, publish alone writes), checkout credentials
+  not persisted, release builds check out the tag being
+  released and assert tag == package version, tag passed via
+  environment instead of shell interpolation, release runs
+  serialized per tag.
+
+### Docs
+
+- README, site, and llms.txt platform claims updated to the
+  four CI-built v0.2.0 binaries; install instructions verify
+  the single downloaded file against SHA256SUMS; the
+  allow_paths answer now states user-level only.
+
 ## v0.2.0 — 2026-12-28
 
 Platform expansion plus the three adversarial audit rounds
