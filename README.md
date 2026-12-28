@@ -2,6 +2,10 @@
 
 # bloodwall
 
+[![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE)
+
+Website: [yanstd888.github.io/bloodwall](https://yanstd888.github.io/bloodwall/)
+
 The firewall between your coding agent and the model. Written in
 [Blood](https://github.com/anomalyco/blood).
 
