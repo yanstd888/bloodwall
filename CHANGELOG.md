@@ -11,15 +11,14 @@ below, which were unreleased until now.
   fixture round-trip run natively; full test suite and Claude
   Code harness on this platform. Generic CPU floor
   (`BLOOD_CPU=generic`), no AVX2 requirement.
-- **Linux arm64** (new): cross-compiled from Linux x86_64,
-  ELF aarch64 format confirmed, `version` and hook redaction
-  fixture executed under QEMU. Native execution proof is the
-  CI arm64 runner; until that is green this artifact is
-  experimental in the honest sense, even though it runs.
-- **macOS arm64**: no binary in this release. The build host
-  has no Apple SDK, so linking fails locally; CI
-  (`macos-15`) builds, tests, and smoke-runs it. Published
-  only after that matrix is green.
+- **Linux arm64** (new): cross-compiled from Linux x86_64 and
+  executed under QEMU, then verified natively: the CI
+  `ubuntu-24.04-arm` job builds, tests, and smoke-runs it
+  green (2026-12-28).
+- **macOS arm64** (new): built by CI on `macos-15` (the local
+  build host has no Apple SDK); test, check, lint, build, and
+  hook smoke green there (2026-12-28). The release binary is
+  the CI-built artifact.
 - **Windows x86_64**: no binary in this release. Blood calls
   the target experimental and the build host has no MSVC
   libraries; CI (`windows-2025`, continue-on-error) is the
