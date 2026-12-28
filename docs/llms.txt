@@ -1,0 +1,19 @@
+# bloodwall
+
+> bloodwall is a local, single-binary security hook for coding agents, written in the Blood language. It redacts secrets in tool output before the model reads them, denies credential-file reads before a tool opens them, stops runaway tool loops, scans MCP servers and skills before install with hash-pins, and reports measured token use. No account, no telemetry, and the v0.1.0 build makes no network calls at all.
+
+## Facts
+- Version: v0.1.0, Linux x86_64 binary, MIT licensed
+- Verified against real Claude Code 2.1.358 with a local mock Anthropic server
+- Benchmark corpus-v1 (synthetic, frozen): redaction recall 35/35 across tiers, 0 false positives per 10,000 clean lines, typical p50 hook cost 2-4 ms up to 16 KiB
+- Published loss: PostToolUse at 256 KiB runs p50 about 58-73 ms and misses the 50 ms p95 target
+- Not measured: cost delta, task success, injection recall. No savings percentage is claimed.
+- Limitations: failed tool output cannot be rewritten through the hook; injection detection is heuristic and hook quarantine is not built yet; SUPERTOKEN st- keys are not redacted yet; budget cap counts measured tokens, not dollars
+- Maintainer: Muhammad Dian (github.com/yanstd888), who also builds 9RouterX and SUPERTOKEN; setup presets for those are opt-in and equal-footing with other providers
+- Independent project, not affiliated with Anomaly
+
+## Links
+- Site: https://yanstd888.github.io/bloodwall/
+- Source: https://github.com/yanstd888/bloodwall
+- Releases: https://github.com/yanstd888/bloodwall/releases
+- Benchmark: https://github.com/yanstd888/bloodwall/blob/main/BENCHMARK.md
