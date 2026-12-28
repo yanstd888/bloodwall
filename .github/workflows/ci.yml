@@ -1,0 +1,132 @@
+name: CI
+
+# Execution proof per platform. bloodwall is developed on Linux
+# x86_64; this matrix is how macOS arm64, Linux arm64, and
+# Windows x86_64 earn their verification level. A platform is
+# only claimed as working after this workflow is green on it.
+# Windows stays continue-on-error while Blood itself calls the
+# target experimental; remove that flag after the first green run.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BLOOD_VERSION: "0.0.25"
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: linux-x86_64
+            experimental: false
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+            experimental: false
+          - os: macos-15
+            label: macos-arm64
+            experimental: false
+          - os: windows-2025
+            label: windows-x86_64 (experimental)
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Blood sources and fixtures assume LF endings
+          autocrlf: false
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          clang --version
+
+      - name: Install Blood (macOS/Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood (Windows, experimental)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install.ps1
+          pwsh -File install.ps1 -Version $env:BLOOD_VERSION
+          # Blood on Windows links with clang.exe + lld-link.exe;
+          # the runner image ships LLVM under Program Files.
+          if (Test-Path 'C:\Program Files\LLVM\bin\clang.exe') {
+            'C:\Program Files\LLVM\bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+          clang --version
+
+      - name: Toolchain version
+        shell: bash
+        run: blood --version
+
+      - name: Test
+        shell: bash
+        run: blood test
+
+      - name: Check and lint
+        shell: bash
+        run: |
+          blood check
+          blood lint
+
+      - name: Build release binary
+        shell: bash
+        env:
+          # Generic CPU floor: no AVX2/x86-64-v3 requirement on
+          # x86_64, no Graviton2/Raspberry Pi 5 floor on arm64.
+          BLOOD_CPU: generic
+        run: |
+          mkdir -p dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            blood build -o dist/bloodwall.exe
+          else
+            blood build -o dist/bloodwall
+          fi
+
+      - name: Smoke version and hook round-trip
+        shell: bash
+        env:
+          BLOODWALL_HOME: ${{ runner.temp }}/bloodwall-home
+        run: |
+          BIN=dist/bloodwall
+          [ "$RUNNER_OS" = "Windows" ] && BIN=dist/bloodwall.exe
+          "$BIN" version
+          python3 - "$BIN" <<'PYEOF'
+          import json, subprocess, sys
+          secret = "sk_live_" + "cifixture0123456789abcdefghij"
+          payload = json.dumps({
+              "hook_event_name": "PostToolUse",
+              "tool_name": "Bash",
+              "tool_input": {"command": "env"},
+              "tool_response": {"stdout": f"KEY={secret}\n", "stderr": "",
+                                "interrupted": False, "isImage": False},
+          })
+          r = subprocess.run([sys.argv[1], "hook"], input=payload,
+                             capture_output=True, text=True)
+          assert r.returncode == 0, r.stderr
+          assert secret not in r.stdout and secret not in r.stderr, "secret leaked"
+          assert "[bloodwall: redacted" in r.stdout, r.stdout
+          print("hook smoke ok")
+          PYEOF
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodwall-${{ matrix.label }}
+          path: dist/
+          if-no-files-found: error

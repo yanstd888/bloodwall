@@ -1,6 +1,49 @@
 # Changelog
 
-## Unreleased — audit round 3 (2026-12-28)
+## v0.2.0 — 2026-12-28
+
+Platform expansion plus the three adversarial audit rounds
+below, which were unreleased until now.
+
+### Platforms, with verification level per artifact
+
+- **Linux x86_64**: built, format confirmed, version and hook
+  fixture round-trip run natively; full test suite and Claude
+  Code harness on this platform. Generic CPU floor
+  (`BLOOD_CPU=generic`), no AVX2 requirement.
+- **Linux arm64** (new): cross-compiled from Linux x86_64,
+  ELF aarch64 format confirmed, `version` and hook redaction
+  fixture executed under QEMU. Native execution proof is the
+  CI arm64 runner; until that is green this artifact is
+  experimental in the honest sense, even though it runs.
+- **macOS arm64**: no binary in this release. The build host
+  has no Apple SDK, so linking fails locally; CI
+  (`macos-15`) builds, tests, and smoke-runs it. Published
+  only after that matrix is green.
+- **Windows x86_64**: no binary in this release. Blood calls
+  the target experimental and the build host has no MSVC
+  libraries; CI (`windows-2025`, continue-on-error) is the
+  proof path.
+- CI matrix added (`.github/workflows/ci.yml`): ubuntu-24.04,
+  ubuntu-24.04-arm, macos-15, windows-2025; Blood 0.0.25 from
+  the official installer, test/check/lint/build plus a hook
+  redaction smoke per platform.
+
+### Portability fixes
+
+- Home resolution falls back to `%USERPROFILE%`, then
+  `%HOMEDRIVE%%HOMEPATH%`, when `HOME` is absent (Windows).
+- Windows credential paths classify like POSIX ones:
+  `C:\Users\u\.ssh\id_rsa`, `~\.aws\credentials`, and
+  `..\.env` deny; `.env.example` still allows.
+- Hook recognition accepts `bloodwall.exe`, backslash paths,
+  and quoted paths with spaces; foreign commands containing
+  the text are still not counted or removed.
+- `init` finds a local `bloodwall.exe`; `doctor` treats a
+  `.exe` file as executable (Windows has no exec bit) and
+  understands backslash and quoted hook paths.
+
+## Audit round 3 (2026-12-28, shipped in v0.2.0)
 
 Final round of the three-round adversarial series; residuals
 from rounds 1–2 closed, then concurrency, fuzzing, and docs.
@@ -40,7 +83,7 @@ Full report: `AUDIT-ROUND3.md`.
   numbers; v0.1.0 figures kept as the release record.
   `.gitignore` now covers local report/PR working files.
 
-## Unreleased — audit round 2 (2026-12-28)
+## Audit round 2 (2026-12-28)
 
 Second adversarial round; findings reproduced first, then fixed
 with regression tests. Full report: `AUDIT-ROUND2.md`.
@@ -91,7 +134,7 @@ with regression tests. Full report: `AUDIT-ROUND2.md`.
 - BOM-prefixed hook payloads are accepted. Event and session
   logs rotate (5 MiB / 1 MiB, one generation kept).
 
-## Unreleased — audit round 1 (2026-12-28)
+## Audit round 1 (2026-12-28)
 
 Adversarial self-audit of v0.1.0; every item below was reproduced
 against the release binary first, then fixed with a regression

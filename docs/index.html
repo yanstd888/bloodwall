@@ -25,7 +25,7 @@
 <meta name="theme-color" content="#090909">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 5 C50 5 15 45 15 65 a35 35 0 0 0 70 0 C85 45 50 5 50 5Z' fill='%23ff1739'/%3E%3C/svg%3E">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"bloodwall","applicationCategory":"SecurityApplication","operatingSystem":"Linux","softwareVersion":"0.1.0","description":"Local single-binary hook for coding agents, written in Blood: secret redaction in tool output, credential-read denial, loop and token-budget guard, MCP and skill scanning with hash-pins, measured token reporting. No account, no telemetry, no network calls.","url":"https://yanstd.dev/bloodwall/","downloadUrl":"https://github.com/yanstd888/bloodwall/releases","codeRepository":"https://github.com/yanstd888/bloodwall","programmingLanguage":"Blood","license":"https://opensource.org/licenses/MIT","author":{"@type":"Person","name":"Muhammad Dian","url":"https://github.com/yanstd888"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"bloodwall","applicationCategory":"SecurityApplication","operatingSystem":"Linux","softwareVersion":"0.2.0","description":"Local single-binary hook for coding agents, written in Blood: secret redaction in tool output, credential-read denial, loop and token-budget guard, MCP and skill scanning with hash-pins, measured token reporting. No account, no telemetry, no network calls.","url":"https://yanstd.dev/bloodwall/","downloadUrl":"https://github.com/yanstd888/bloodwall/releases","codeRepository":"https://github.com/yanstd888/bloodwall","programmingLanguage":"Blood","license":"https://opensource.org/licenses/MIT","author":{"@type":"Person","name":"Muhammad Dian","url":"https://github.com/yanstd888"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 </script>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
@@ -149,10 +149,10 @@ footer a{color:var(--mut)}
 <p class="tag">The firewall between your coding agent and the model.</p>
 <p class="sub">A single local binary that redacts secrets in tool output before the model reads them, denies credential-file reads before they run, and scans MCP servers before you install them. No account. No telemetry. This build makes no network calls at all.</p>
 <div class="cta">
-<a class="btn" href="https://github.com/yanstd888/bloodwall/releases">Download v0.1.0</a>
+<a class="btn" href="https://github.com/yanstd888/bloodwall/releases">Download v0.2.0</a>
 <a class="btn ghost" href="https://github.com/yanstd888/bloodwall">View source</a>
 </div>
-<div class="install"><code id="install-cmd">tar -xzf bloodwall-v0.1.0-linux-x86_64.tar.gz &amp;&amp; ./bloodwall init &amp;&amp; ./bloodwall doctor</code><button class="copy" type="button" data-copy="install-cmd">copy</button></div>
+<div class="install"><code id="install-cmd">tar -xzf bloodwall-v0.2.0-linux-x86_64.tar.gz &amp;&amp; ./bloodwall init &amp;&amp; ./bloodwall doctor</code><button class="copy" type="button" data-copy="install-cmd">copy</button></div>
 </div>
 <div class="term" role="img" aria-label="Terminal proof: a Stripe secret in tool output is replaced with a redaction marker, a credential file read is denied, and a runaway loop is stopped">
 <div class="term-bar"><span class="dot" style="background:#ff1739"></span><span class="dot" style="background:#860322"></span><span class="dot" style="background:#3a2a2e"></span><span>bloodwall hook — real demo output</span></div>
@@ -176,14 +176,14 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <div class="stat"><b>35<em>/35</em></b><span>synthetic secrets caught across tiers A/B/C, corpus-v1</span></div>
 <div class="stat"><b>0</b><span>false positives per 10,000 clean log lines</span></div>
 <div class="stat"><b>2–4<em> ms</em></b><span>typical p50 hook cost up to 16 KiB, spawn included</span></div>
-<div class="stat"><b>611<em> KB</em></b><span>single binary, Linux x86_64, MIT licensed</span></div>
+<div class="stat"><b>720<em> KB</em></b><span>single binary, Linux x86_64 + arm64, MIT licensed</span></div>
 </div>
 </div></div>
 
 <section id="features"><div class="wrap">
 <p class="eyebrow">Commands</p>
 <h2>One binary. Six jobs.<br>Nothing phones home.</h2>
-<p class="lead">Every command below ships in v0.1.0 and is covered by the package test suite. There is no network code in this build to phone home with — a stronger statement than a setting you have to trust.</p>
+<p class="lead">Every command below ships in v0.2.0 and is covered by the package test suite. There is no network code in this build to phone home with — a stronger statement than a setting you have to trust.</p>
 <div class="grid">
 <article class="card reveal"><p class="cmd">bloodwall hook</p><h3>Secret redaction hook</h3><p>AI-provider keys, dev/infra tokens, private-key blocks, JWTs, connection-string passwords, bearer tokens, high-entropy env assignments — replaced in the exact shape Claude Code sent, so the replacement is honoured. Publishable keys and identifiers like <code>hf_model_name</code> stay untouched.</p></article>
 <article class="card reveal"><p class="cmd">PreToolUse guard</p><h3>Deny before execution</h3><p>Reading <code>.env*</code> (except <code>.env.example</code>), <code>~/.ssh/</code>, <code>~/.aws/credentials</code>, <code>*.pem</code> or token stores is denied through Read and obvious shell reads. Destructive commands ask first; a command bloodwall cannot tokenize asks instead of running unseen.</p></article>
@@ -228,7 +228,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <div>
 <p class="eyebrow">Honest limitations</p>
 <h2>What it does not do.</h2>
-<p class="lead">A security tool that hides its edges is marketing. These are bloodwall's edges in v0.1.0, stated in the README and here.</p>
+<p class="lead">A security tool that hides its edges is marketing. These are bloodwall's edges in v0.2.0, stated in the README and here.</p>
 </div>
 <ul class="limits">
 <li><b>Failed tool output</b> cannot be rewritten through the hook. PreToolUse blocking is the main defense there.</li>
@@ -237,7 +237,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <li><b>Budget counts tokens, not dollars.</b> No price table is invented and no savings percentage is claimed.</li>
 <li><b>Symlink targets</b> are resolved for Read/Edit/Write and shell readers in the audit build; nonexistent paths are judged lexically. Loop fingerprints compare raw argument JSON.</li>
 <li><b>Old transcripts</b> may still hold pre-bloodwall output. <code>doctor</code> warns; bloodwall does not rewrite history.</li>
-<li><b>Linux x86_64 only</b> for the v0.1.0 binary. No macOS claim is made.</li>
+<li><b>Linux x86_64 and arm64 binaries</b> in v0.2.0 (arm64 cross-compiled, QEMU smoke-tested). macOS and Windows are in CI; no binary or claim until that matrix is green.</li>
 </ul>
 </div></div></section>
 
@@ -261,15 +261,16 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <details><summary>Which coding agents does it support?</summary><p>Claude Code hooks are verified against real Claude Code 2.1.358 with a local mock Anthropic server. OpenCode gets config generation today; wiring its hook surface waits until it can be verified the same way rather than promised from a spec sheet.</p></details>
 <details><summary>Is it a proxy or gateway?</summary><p>No. It is a hook. It never terminates TLS and never holds your API keys, because Blood is pre-alpha and its TLS and crypto are unaudited. Gateway routing belongs to a local gateway such as 9RouterX.</p></details>
 <details><summary>How fast is the hook?</summary><p>Typical p50 cost is about 2–4 ms for payloads up to 16 KiB including process spawn. In v0.1.0, 256 KiB PostToolUse ran p50 about 58–73 ms and missed the 50 ms p95 target. The audit build re-ran the same corpus at p50 12.81 ms / p95 16.68 ms; both numbers stay published.</p></details>
+<details><summary>Which platforms have a binary?</summary><p>Linux x86_64 and Linux arm64 in v0.2.0, both with a generic CPU floor. The arm64 build is cross-compiled and smoke-tested under QEMU; native arm64 proof runs in CI. macOS arm64 and Windows x86_64 build and test in the same CI matrix, but no release binary is published for them until it is green.</p></details>
 <details><summary>What happens when bloodwall crashes?</summary><p>The hook fails open and the agent runs normally. A guard that breaks your session gets uninstalled, so it is built to disappear on error.</p></details>
 <details><summary>How do I relax a blocked path?</summary><p>Per project in <code>.bloodwall.toml</code> (<code>allow_paths</code>). Turning off provider-key redaction requires an explicit config line that <code>doctor</code> flags as a warning.</p></details>
 </div></section>
 
 <div class="final"><div class="wrap">
-<p class="eyebrow">v0.1.0 · Linux x86_64 · MIT</p>
+<p class="eyebrow">v0.2.0 · Linux x86_64 + arm64 · MIT</p>
 <h2>Put a wall<br>between the tool<br>and the model.</h2>
 <div class="cta" style="justify-content:center;margin-top:36px">
-<a class="btn" href="https://github.com/yanstd888/bloodwall/releases">Download v0.1.0</a>
+<a class="btn" href="https://github.com/yanstd888/bloodwall/releases">Download v0.2.0</a>
 <a class="btn ghost" href="https://github.com/yanstd888/bloodwall">github.com/yanstd888/bloodwall</a>
 </div>
 </div></div>

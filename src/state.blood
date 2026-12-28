@@ -13,17 +13,38 @@ pub fn home_dir() -> str needs { std.sys.Env } {
             return dir
         }
     }
-    let home = std.sys.Env.var("HOME")
-    if home is .Some(dir) {
-        return "${dir}/.bloodwall"
+    let home = user_home()
+    if home.len() > 0 {
+        return "${home}/.bloodwall"
     }
     ".bloodwall"
 }
 
+// Home directory per platform: HOME on POSIX, USERPROFILE on
+// Windows (Claude Code keeps ~/.claude there), HOMEDRIVE+HOMEPATH
+// as the older Windows fallback. Forward slashes are accepted by
+// Windows file APIs, so joined paths keep "/" everywhere.
 pub fn user_home() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME")
     if home is .Some(dir) {
-        return dir
+        if dir.len() > 0 {
+            return dir
+        }
+    }
+    let profile = std.sys.Env.var("USERPROFILE")
+    if profile is .Some(dir) {
+        if dir.len() > 0 {
+            return dir
+        }
+    }
+    let drive = std.sys.Env.var("HOMEDRIVE")
+    let path = std.sys.Env.var("HOMEPATH")
+    if drive is .Some(d) {
+        if path is .Some(p) {
+            if d.len() > 0 && p.len() > 0 {
+                return "${d}${p}"
+            }
+        }
     }
     ""
 }

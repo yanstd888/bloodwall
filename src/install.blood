@@ -430,17 +430,37 @@ pub const MATCHER: str = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
 // metacharacters. A foreign command that merely contains the
 // text (echo bloodwall hook, /x/bloodwall hook; rm ...) is not
 // ours: doctor must not count it and remove must not delete it.
+// Windows spellings count too: bloodwall.exe, backslash paths,
+// and a quoted path (C:\Program Files\...) with the quote closed
+// before " hook".
 pub fn is_bloodwall_command(command: str) -> bool {
-    if command == "bloodwall hook" {
+    if command == "bloodwall hook" || command == "bloodwall.exe hook" {
         return true
     }
-    if command.ends_with("/bloodwall hook") == false {
+    let recognized = command.ends_with("/bloodwall hook") ||
+        command.ends_with("\\bloodwall hook") ||
+        command.ends_with("/bloodwall.exe hook") ||
+        command.ends_with("\\bloodwall.exe hook") ||
+        command.ends_with("/bloodwall.exe\" hook") ||
+        command.ends_with("\\bloodwall.exe\" hook") ||
+        command.ends_with("/bloodwall\" hook") ||
+        command.ends_with("\\bloodwall\" hook")
+    if recognized == false {
         return false
     }
+    if command.ends_with("\" hook") && command.starts_with("\"") == false {
+        return false
+    }
+    let quoted = command.starts_with("\"")
     let i: u64 = 0
     while (i < command.len()) {
         let b = command.byte(i)
         if b == 59 || b == 124 || b == 38 || b == 36 || b == 96 || b == 10 || b == 13 || b == 60 || b == 62 {
+            return false
+        }
+        // a space before the final " hook" splits the shell word;
+        // only a quoted path may contain one
+        if b == 32 && quoted == false && i + 5 < command.len() {
             return false
         }
         i += 1
@@ -1100,6 +1120,13 @@ test "bw2-08 strict bloodwall command recognition" {
     assert is_bloodwall_command("notbloodwall hook") == false
     assert is_bloodwall_command("/x/bloodwall hook --extra") == false
     assert is_bloodwall_command("other-tool check") == false
+    // Windows spellings
+    assert is_bloodwall_command("bloodwall.exe hook")
+    assert is_bloodwall_command("C:\\tools\\bloodwall.exe hook")
+    assert is_bloodwall_command("\"C:\\Program Files\\bloodwall\\bloodwall.exe\" hook")
+    assert is_bloodwall_command("C:\\tools\\bloodwall.exe hook; del x") == false
+    assert is_bloodwall_command("notbloodwall.exe hook") == false
+    assert is_bloodwall_command("/x y/bloodwall hook") == false
     // foreign entry containing the text survives remove
     let foreign = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo bloodwall hook\"}]}]}}"
     let removed = remove_hooks(foreign)
