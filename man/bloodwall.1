@@ -1,0 +1,178 @@
+.TH BLOODWALL 1 "2026-12-28" "bloodwall 0.3.1" "User Commands"
+.SH NAME
+bloodwall \- the firewall between your coding agent and the model
+.SH SYNOPSIS
+.B bloodwall
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B bloodwall
+is a local binary that hooks into Claude Code. PreToolUse denies
+credential-file reads and runaway loops and asks on destructive
+commands; PostToolUse redacts secrets from tool output before the
+model reads it and flags injection-like output as untrusted.
+It also scans MCP configs and skills before install, hash-pins
+approved items, and reports measured token usage.
+.PP
+Local only. No account, no telemetry. Network: none in this build.
+Claude Code is the supported harness today.
+.SH COMMANDS
+.TP
+.B hook
+Hook mode: reads a Claude Code PreToolUse/PostToolUse payload on
+stdin. Fail-open otherwise; with
+.B fail_closed = true
+in
+.I ~/.bloodwall/config.toml
+a malformed or unclassifiable payload blocks instead.
+State and events live in
+.I ~/.bloodwall
+(\fBBLOODWALL_HOME\fR overrides).
+.TP
+.BI scan " [PATH...] [--json] [--accept-pins]"
+Check MCP configs,
+.I SKILL.md
+/
+.I AGENTS.md
+and agent settings before install: embedded secrets, instruction
+override, exfiltration, broad permissions. Clean items are
+hash-pinned in
+.I ~/.bloodwall/pins.json\fR;
+a changed pin is a high finding until
+.B --accept-pins
+approves it. With no PATH, scans
+.I .mcp.json\fR,
+.I SKILL.md\fR,
+.I AGENTS.md\fR,
+.I .claude/settings.json
+and
+.I ~/.claude/settings.json\fR.
+Exit 1 on high/medium findings or when nothing was scanned,
+2 on usage errors.
+.B --
+ends flag parsing.
+.TP
+.BI report " [--days N] [--json] [--compare]"
+Measured token classes per model from Claude Code transcripts
+plus guard events.
+.I N
+is 0..36500;
+.B --days 0
+(the default) means all recorded time. Cost only from your dated
+.I ~/.bloodwall/prices.toml\fR;
+no price is invented.
+.TP
+.BI init " [--project] [--remove] [--json] [--command PATH]"
+Install Pre/PostToolUse hooks into Claude Code settings
+(\fI~/.claude/settings.json\fR, or
+.I .claude/settings.json
+with
+.BR --project ;
+\fBCLAUDE_CONFIG_DIR\fR honored). Merges safely, backs up first,
+idempotent.
+.B --remove
+uninstalls only bloodwall entries. Creates
+.I ~/.bloodwall/config.toml
+if absent.
+.TP
+.BI setup " [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual] [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2] [--env-var NAME] [--json]"
+Generate agent config; presets equal footing, opt-in; API keys
+are {env:...} references, never plaintext. No arguments lists
+presets. No network in this build.
+.TP
+.BI doctor " [--json]"
+Check binary, installed hooks, config, state. Changes nothing.
+Exit 1 when something is wrong.
+.TP
+.BI completions " <bash|zsh|fish|powershell>"
+Print a shell completion script to stdout.
+.TP
+.BI version " [--json]"
+Print version.
+.TP
+.BI help " [command]"
+Show help, or one command's help. Also
+.BR --help / -h
+and
+.IR "<command> --help" .
+No arguments prints help.
+.SH OPTIONS
+Value flags accept
+.B --flag value
+and
+.BR --flag=value .
+With
+.BR --json ,
+errors are JSON too.
+.SH CONFIGURATION
+All optional, in
+.I ~/.bloodwall/config.toml\fR.
+A project
+.I .bloodwall.toml
+can only tighten, never relax credential denial.
+.TP
+.B budget.session_cap_tokens
+Default 0 (no cap). Measured-token cap per session; past it,
+calls are denied.
+.TP
+.B budget.warn_at_percent
+Default 80. Warn once at this percent of the cap.
+.TP
+.B loop.max_identical_calls
+Default 4. Identical tool calls without a changed result before
+the loop stop.
+.TP
+.B hook.fail_closed
+Default false. Block malformed hook payloads instead of passing
+them.
+.TP
+.B hook.injection_mode
+Default "flag". "flag" warns on injection-like tool output;
+"off" disables the check. Project config cannot turn it off.
+.TP
+.B allow_paths
+Default []. Paths you explicitly allow (your config only, never
+project config).
+.PP
+Provider-key (Tier A) redaction cannot be turned off.
+.SH ENVIRONMENT
+.TP
+.B HOME
+(or
+.B USERPROFILE
+on Windows) must be set for commands that use
+.I ~/.claude
+or
+.I ~/.bloodwall\fR,
+unless
+.B CLAUDE_CONFIG_DIR
+/
+.B BLOODWALL_HOME
+cover it.
+.TP
+.B BLOODWALL_HOME
+State directory override (default
+.IR ~/.bloodwall ).
+.TP
+.B CLAUDE_CONFIG_DIR
+Claude Code config directory override.
+.SH FILES
+.TP
+.I ~/.bloodwall/config.toml
+Configuration.
+.TP
+.I ~/.bloodwall/events.jsonl
+Guard events (no content, no secrets).
+.TP
+.I ~/.bloodwall/pins.json
+Hash pins for scanned items.
+.TP
+.I ~/.bloodwall/prices.toml
+Your dated price table for
+.BR report .
+.SH EXIT STATUS
+0 success; 1 findings or a failed check; 2 usage or config error.
+.SH SEE ALSO
+Project site: https://yanstd.dev/bloodwall/
+.br
+Repository: https://github.com/yanstd888/bloodwall
