@@ -2,8 +2,8 @@ name: Release
 
 # Builds release binaries on the platform they target and
 # attaches them to the GitHub release for the tag. A platform
-# only ships a binary after its CI job is green; Windows is
-# absent here until its experimental job passes.
+# only ships a binary after its CI job is green. Windows
+# joined after its first green run on 2026-12-28.
 
 on:
   push:
@@ -34,6 +34,8 @@ jobs:
             label: linux-arm64
           - os: macos-15
             label: macos-arm64
+          - os: windows-2025
+            label: windows-x86_64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,7 +47,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood
+      - name: Install Blood (macOS/Linux)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           for attempt in 1 2 3; do
@@ -55,6 +58,17 @@ jobs:
           done
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install.ps1
+          pwsh -File install.ps1 -Version $env:BLOOD_VERSION
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          if (Test-Path 'C:\Program Files\LLVM\bin\clang.exe') {
+            'C:\Program Files\LLVM\bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
       - name: Test and build
         shell: bash
         env:
@@ -63,8 +77,10 @@ jobs:
           blood test
           TAG="${{ inputs.tag || github.ref_name }}"
           mkdir -p dist
-          blood build -o "dist/bloodwall-${TAG}-${{ matrix.label }}"
-          "dist/bloodwall-${TAG}-${{ matrix.label }}" version
+          EXT=""
+          [ "$RUNNER_OS" = "Windows" ] && EXT=".exe"
+          blood build -o "dist/bloodwall-${TAG}-${{ matrix.label }}${EXT}"
+          "dist/bloodwall-${TAG}-${{ matrix.label }}${EXT}" version
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

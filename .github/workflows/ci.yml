@@ -4,8 +4,8 @@ name: CI
 # x86_64; this matrix is how macOS arm64, Linux arm64, and
 # Windows x86_64 earn their verification level. A platform is
 # only claimed as working after this workflow is green on it.
-# Windows stays continue-on-error while Blood itself calls the
-# target experimental; remove that flag after the first green run.
+# Windows went green 2026-12-28 and is a full matrix member;
+# Blood still calls the target experimental upstream.
 
 on:
   push:
@@ -35,8 +35,8 @@ jobs:
             label: macos-arm64
             experimental: false
           - os: windows-2025
-            label: windows-x86_64 (experimental)
-            experimental: true
+            label: windows-x86_64
+            experimental: false
     steps:
       - uses: actions/checkout@v4
         with:
