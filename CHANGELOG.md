@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased — re-audit 4 of 5 (2026-12-28)
+
+Fourth of five full re-audit repetitions ordered after v0.2.0:
+regressions of re-audit 1-3 fixes, remaining residuals, and the
+surfaces that had gone longest untouched (demo, harness,
+benchmark method, site numbers, .gitignore, SECURITY.md).
+Critical/high first; every finding reproduced before fixing.
+Full report: `REAUDIT-4.md`. Main builds now report version
+`0.2.0+main` so they cannot be confused with the v0.2.0
+release binaries.
+
+### Security fixes
+
+- Scan pin rug-pull bypass closed: retargeting a symlink (or
+  replacing it with a regular file) at the same scanned path
+  now reports `pin-changed`; pins key both the canonical
+  target and the as-scanned path.
+- Doctor no longer reports healthy when a hook carries an
+  `if` condition, a sub-second timeout, a non-executable or
+  FIFO PostToolUse binary, or a symlink to a non-executable
+  file. Non-UTF8 config/events/pins/prices are problems, not
+  "no file yet". Doctor names the session-log count.
+- Rot13/reversed secrets combined with a generic hit in one
+  payload redact both; neither hit discards the other.
+- Report never silently drops non-UTF8 transcript/events/
+  prices files: lossy read, valid lines counted, warning in
+  text and JSON (`file_warnings`). Rotated `events.jsonl.1`
+  is included. Garbage-suffixed or concatenated JSON lines
+  count as broken. Cache split exceeding the total (including
+  explicit zero) warns. Transcript inode aliases count once;
+  `.JSONL` is recognized.
+- Setup refuses a forced schema that would create the
+  dual-key config it later rejects; an entry pointing at a
+  different base URL or env var is a collision, not "ours";
+  updating our entry preserves user-added models.
+- State appends refuse planted symlinks/FIFOs instead of
+  following and chmodding the target. Oversized event lines
+  truncate instead of vanishing. Ancestor symlinks (not just
+  the immediate parent) refuse init/setup writes. Init warns
+  when settings disable hooks or the hook binary is missing
+  or non-executable. Oversized placeholder mirrors the
+  unknown tool's response shape.
+- Scan recognizes `.JSON` case-insensitively and prints its
+  directory coverage rule. Benchmark method fixed (unique
+  session per PreToolUse rep; stricter catch criterion) and
+  corpus-v2 evasion set added: 18/18 caught, 0 false
+  positives. Published latency numbers refreshed to the
+  re-audit 4 run (256 KiB PostToolUse p50 16.44 / p95
+  23.52 ms), including where they rose.
+- Demo asserts its outcomes; harness assertions cover every
+  fixture and additionalContext; .gitignore covers harness
+  fixtures, archives, and state dirs; SECURITY.md states
+  injection quarantine is not built.
+
 ## Unreleased — re-audit 3 of 5 (2026-12-28)
 
 Third of five full re-audit repetitions ordered after v0.2.0:
