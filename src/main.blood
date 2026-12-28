@@ -10,7 +10,9 @@ pub fn help_text() -> str {
              scanned (an empty scan is not a clean result),
              2 on usage errors. '--' ends flag parsing, so a
              path starting with '-' can be scanned after it.\n  report [--days N] [--json] [--compare]  (N 0..36500;
-             --days 0, the default, means all recorded time)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  version    print version (supports --json)\n  help [command]  this text, or one command's help (also
+             --days 0, the default, means all recorded time)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  completions <bash|zsh|fish|powershell>
+             print a shell completion script to stdout
+  version    print version (supports --json)\n  help [command]  this text, or one command's help (also
              --help/-h, and '<command> --help'; no arguments
              prints help). Value flags accept --flag value and
              --flag=value. With --json, errors are JSON too.
@@ -29,7 +31,8 @@ pub fn unknown(cmd: str) -> str {
 
 pub fn is_command_name(cmd: str) -> bool {
     cmd == "hook" || cmd == "scan" || cmd == "report" || cmd == "init" ||
-        cmd == "setup" || cmd == "doctor" || cmd == "version" || cmd == "help"
+        cmd == "setup" || cmd == "doctor" || cmd == "version" || cmd == "help" ||
+        cmd == "completions"
 }
 
 pub fn command_help(cmd: str) -> str {
@@ -51,6 +54,9 @@ pub fn command_help(cmd: str) -> str {
     if cmd == "doctor" {
         return "bloodwall doctor [--json]\n\nRead-only check of the installed hooks (including that a bare\nhook command is actually found on PATH), config, and state.\nChanges nothing. Exit 1 when something is wrong.\n"
     }
+    if cmd == "completions" {
+        return "bloodwall completions <bash|zsh|fish|powershell>\n\nPrints a shell completion script for the bloodwall CLI to\nstdout. Source it or install it where your shell loads\ncompletions; see the README for per-shell paths. Exactly\none shell name; anything else is a usage error.\n"
+    }
     if cmd == "version" {
         return "bloodwall version [--json]\n\nPrints the version. --json is the only supported flag.\n"
     }
@@ -68,6 +74,7 @@ pub enum Action {
     Init(Vec<str>),
     Setup(Vec<str>),
     Doctor(Vec<str>),
+    Completions(str),
     NotImplemented(str),
     Unknown(str),
     Usage(str, str, bool),
@@ -151,7 +158,7 @@ pub fn parse(args: Vec<str>) -> Action {
                     if is_command_name(topic) {
                         return .HelpTopic(topic.to_owned())
                     }
-                    return .Usage("help", "unknown help topic '${topic}'. Topics: hook, scan, report, init, setup, doctor, version, help. Run 'bloodwall help'.", wants_json(args))
+                    return .Usage("help", "unknown help topic '${topic}'. Topics: hook, scan, report, init, setup, doctor, version, completions, help. Run 'bloodwall help'.", wants_json(args))
                 }
             }
             return .Usage("help", "help takes at most one command name. Run 'bloodwall help'.", wants_json(args))
@@ -202,6 +209,21 @@ pub fn parse(args: Vec<str>) -> Action {
                 extra = flag.to_owned()
             }
             return .Usage("hook", "hook: unexpected argument '${extra}' (hook reads its payload on stdin and takes no arguments). Run 'bloodwall help hook'.", wants_json(args))
+        }
+        if cmd == "completions" {
+            if args.len() == 2 {
+                let second = args.get_view(1)
+                if second is .Some(shell) {
+                    if shell == "--help" || shell == "-h" {
+                        return .HelpTopic("completions")
+                    }
+                    if bloodwall.completions.is_shell(shell) {
+                        return .Completions(shell.to_owned())
+                    }
+                    return .Usage("completions", "completions: unknown shell '${shell}' (expected bash, zsh, fish, or powershell). Run 'bloodwall help completions'.", wants_json(args))
+                }
+            }
+            return .Usage("completions", "completions takes exactly one shell name: bash, zsh, fish, or powershell. Run 'bloodwall help completions'.", wants_json(args))
         }
         if cmd == "scan" || cmd == "report" || cmd == "init" || cmd == "setup" || cmd == "doctor" {
             let rest = rest_args(args)
@@ -424,6 +446,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     }
     if action is .Doctor(doctor_args) {
         return run_doctor(doctor_args)
+    }
+    if action is .Completions(shell) {
+        let written = try std.sys.Stdio.write_out(bloodwall.completions.script(shell))
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
     }
     if action is .NotImplemented(cmd) {
         std.sys.Stdio.eprintln(not_implemented(cmd))
@@ -1748,6 +1777,14 @@ test "cli parse" {
     // command" (re-audit 5)
     assert parse(["hook", "extra"]) is .Usage(_, _, _)
     assert parse(["version", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash"]) is .Completions(_)
+    assert parse(["completions", "powershell"]) is .Completions(_)
+    assert parse(["completions"]) is .Usage(_, _, _)
+    assert parse(["completions", "tcsh"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "--json"]) is .Usage(_, _, _)
+    assert parse(["help", "completions"]) is .HelpTopic(_)
+    assert help_text().contains("completions <bash|zsh|fish|powershell>")
 }
 
 test "cli texts are honest" {
@@ -3161,6 +3198,14 @@ test "reaudit5 cli help version diagnosis" {
     assert parse(["help", "bogus"]) is .Usage(_, _, _)
     assert parse(["help", "scan", "extra"]) is .Usage(_, _, _)
     assert parse(["version", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash"]) is .Completions(_)
+    assert parse(["completions", "powershell"]) is .Completions(_)
+    assert parse(["completions"]) is .Usage(_, _, _)
+    assert parse(["completions", "tcsh"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "--json"]) is .Usage(_, _, _)
+    assert parse(["help", "completions"]) is .HelpTopic(_)
+    assert help_text().contains("completions <bash|zsh|fish|powershell>")
     assert parse(["version", "--json", "extra"]) is .Usage(_, _, true)
     assert parse(["hook", "extra"]) is .Usage(_, _, _)
     assert parse(["bogus", "--json"]) is .Usage(_, _, true)
