@@ -8,3 +8,4 @@ tests/harness/config/*
 !tests/harness/config/settings.json
 tests/harness/state/
 tests/harness/work/.env
+dist/
