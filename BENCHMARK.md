@@ -63,7 +63,7 @@ moved between 2.3 ms and 58 ms across runs at 16 KiB PreToolUse,
 while p50 stayed near 2–4 ms). Both runs are reported; neither
 was cherry-picked.
 
-Run 2 (v0.1.0 record; `results.json` now holds the v0.3.1 run):
+Run 2 (v0.1.0 record; `results.json` now holds the post-v0.3.1 main run):
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -100,7 +100,7 @@ After three adversarial audit rounds the same corpus-v1 script
 was re-run unchanged against the audit build (716,288 bytes,
 `BLOOD_CPU=generic`, same shared VM). The v0.1.0 numbers above
 are kept as the release record; `benchmark/results.json` holds
-the v0.3.1 run (section below), not this table.
+the post-v0.3.1 main run (section below), not this table.
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -196,9 +196,11 @@ not smoothed.
 
 [`benchmark/results.json`](benchmark/results.json) and
 [`benchmark/results-v2.json`](benchmark/results-v2.json) record
-a binary reporting version 0.3.1 (1,237,016 bytes) built from
-unreleased post-v0.3.1 main, corpus hashes and no source commit.
-This is not a v0.3.1 release-binary run.
+a binary reporting version 0.3.1 (1,237,016 bytes), corpus
+hashes, and a null commit; neither file records a branch or
+release status. Separately, the run itself was made locally on
+2026-12-28 from unreleased post-v0.3.1 main, so this is not a
+v0.3.1 release-binary run.
 Corpus-v1 caught 35/35, with no false positives on 14 negatives
 or flagged chunks in 10,000 clean lines. Corpus-v2 caught 18/18,
 with no false positives on 6 negatives.

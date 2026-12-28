@@ -2072,7 +2072,7 @@ fn comment_sep_len(text: str, at: u64) -> u64 {
     0
 }
 
-fn join_comment_split_mapped(text: str) -> MappedText {
+fn join_comment_split_mapped(text: str, skip_fragment_bridge: bool) -> MappedText {
     let out = std.bytes.Bytes.new()
     let starts: Vec<u64> = []
     let ends: Vec<u64> = []
@@ -2108,7 +2108,7 @@ fn join_comment_split_mapped(text: str) -> MappedText {
                     }
                 }
             }
-            if sep_len > 0 && i + sep_len < text.len() &&
+            if skip_fragment_bridge && sep_len > 0 && i + sep_len < text.len() &&
                 is_token_byte(text.byte(i + sep_len)) == false {
                 // Separator fragment as its own concatenated
                 // string: "AK"+"//"+"IA..." — the // is a
@@ -2914,9 +2914,17 @@ pub fn scan(text: str) -> Redaction {
     }
     // Comment-split and confusable variants (re-audit 2).
     if indicators & 2 != 0 {
-        let uncommented = join_comment_split_mapped(normalized)
+        let uncommented = join_comment_split_mapped(normalized, true)
         if uncommented.text != normalized {
             lists.push(variant_hits(uncommented, true, true, plain_hits))
+        }
+        // Earlier join (fragment retained) as an additional scan
+        // input: bridge removal can glue a long clean prefix onto
+        // a split secret and hide its prefix beyond the attached
+        // search limit (CodeRabbit PR #24).
+        let retained = join_comment_split_mapped(normalized, false)
+        if retained.text != normalized && retained.text != uncommented.text {
+            lists.push(variant_hits(retained, true, true, plain_hits))
         }
     }
     if indicators & 4 != 0 {
@@ -2927,9 +2935,14 @@ pub fn scan(text: str) -> Redaction {
         if folded.text != normalized {
             lists.push(variant_hits(folded, true, false, plain_hits))
             if variant_indicators(folded.text) & 2 != 0 {
-                let folded_joined = join_comment_split_mapped(folded.text)
+                let folded_joined = join_comment_split_mapped(folded.text, true)
                 if folded_joined.text != folded.text {
                     lists.push(variant_hits(compose_mapped(folded_joined, folded), true, true, plain_hits))
+                }
+                let folded_retained = join_comment_split_mapped(folded.text, false)
+                if folded_retained.text != folded.text &&
+                    folded_retained.text != folded_joined.text {
+                    lists.push(variant_hits(compose_mapped(folded_retained, folded), true, true, plain_hits))
                 }
             }
         }
@@ -3273,6 +3286,9 @@ test "reaudit2 comment homoglyph fullwidth rot13 reversed attached" {
     assert scan(fx("id='AK'", "+'//'+'IAIOSFODNN7EXAMPLE'")).changed
     assert scan(fx("K=\"sk_live_51H7qK2mNp\"", "+\"//\"+\"R4tVwXyZ9aBcDeFgHiJk\"")).changed
     assert_clean("path = \"docs\" + \"//\" + \"readme\"")
+    // Bridge removal must not hide a split secret behind a long
+    // clean prefix (CodeRabbit PR #24 regression).
+    assert scan(fx("path=\"abcdefghijklmnopq\"+\"//\"+\"sk_li\"", "+\"ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk\"")).changed
     // homoglyph: Cyrillic small letter dze renders as s
     assert scan(fx("K=\u{0455}k_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
     // fullwidth
