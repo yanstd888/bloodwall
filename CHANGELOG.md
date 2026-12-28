@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased — audit round 3 (2026-12-28)
+
+Final round of the three-round adversarial series; residuals
+from rounds 1–2 closed, then concurrency, fuzzing, and docs.
+Full report: `AUDIT-ROUND3.md`.
+
+### Security fixes
+
+- Line-split secrets are redacted: a key broken across a
+  newline (literal, CRLF, JSON-escaped, or literal `\n` text)
+  is joined inside the token before scanning. Wrapped prose
+  keeps its line breaks.
+- Base64/hex-encoded secrets are redacted whole when the
+  decoded text is mostly printable and itself contains a
+  recognizable secret. Checksums and lockfile integrity hashes
+  decode to binary and stay untouched.
+- One invalid-UTF-8 byte in tool output no longer fails the
+  whole hook payload open: payloads are converted lossily
+  (invalid bytes become spaces) with a 16 MiB stdin cap.
+- Symlink targets are resolved for Read/Edit/Write and shell
+  reader commands, so `notes.md -> .env` is denied like the
+  direct read. `*.env` file names are credential paths.
+- Parallel `init`/`setup`/`scan` are serialized with an
+  advisory state lock; concurrent init no longer duplicates
+  hook entries.
+
+### Performance
+
+- Corpus-v1 re-run unchanged: PostToolUse 256 KiB p50
+  12.81 ms / p95 16.68 ms (v0.1.0: 57.74 / 105.19), recall
+  and precision unchanged. 1 MiB probes: about 58 ms median
+  word-shaped output, about 39 ms dense base64; no 1 MiB
+  target is claimed.
+
+### Docs
+
+- README, site, and BENCHMARK updated with the audit-build
+  numbers; v0.1.0 figures kept as the release record.
+  `.gitignore` now covers local report/PR working files.
+
 ## Unreleased — audit round 2 (2026-12-28)
 
 Second adversarial round; findings reproduced first, then fixed

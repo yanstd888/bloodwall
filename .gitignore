@@ -9,3 +9,7 @@ tests/harness/config/*
 tests/harness/state/
 tests/harness/work/.env
 dist/
+STEP*-REPORT.md
+PAGES-REPORT.md
+pr-body*.md
+make-banner.py

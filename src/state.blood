@@ -145,6 +145,19 @@ fn append_line(path: str, line: str) needs { std.sys.Fs } {
     let .Ok(fd) = opened else {
         return
     }
+    // Best-effort advisory lock so parallel hooks cannot
+    // interleave a line; O_APPEND keeps writes atomic even when
+    // the lock is unavailable (audit round 3, BW3-06).
+    let locked = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    if locked is .Ok(_) {
+        let written_locked = try std.sys.Fs.write_all(fd, "${line}\n")
+        if written_locked is .Ok(_) {
+            std.sys.Fs.close_quiet(move fd)
+            return
+        }
+        std.sys.Fs.close_quiet(move fd)
+        return
+    }
     let written = try std.sys.Fs.write_all(fd, "${line}\n")
     if written is .Ok(_) {
         std.sys.Fs.close_quiet(move fd)
@@ -288,6 +301,47 @@ fn field_or(payload: str, field: str, fallback: str) -> str {
     fallback.clone()
 }
 
+// Symlink-target policy (audit round 3, BW3-04): lexical
+// classification alone let `notes.md -> .env` through. Resolve
+// the real path with Fs.resolve and classify the target too.
+// Nonexistent paths (a Write creating a new file) keep the
+// lexical decision. An explicit user allow_paths entry still
+// wins for both spellings.
+fn resolved_level(path: str, cwd: str, home: str, cfg: bloodwall.policy.Config) -> u64 needs { std.sys.Fs } {
+    let normalized = bloodwall.policy.normalize_path(path, cwd, home)
+    if bloodwall.policy.path_allowed(normalized, cfg) {
+        return 0
+    }
+    let lexical = bloodwall.policy.classify_path(normalized)
+    let resolved_opt = try std.sys.Fs.resolve(normalized)
+    if resolved_opt is .Ok(resolved) {
+        let target = bloodwall.policy.normalize_path(resolved, "", home)
+        if bloodwall.policy.path_allowed(target, cfg) {
+            return lexical
+        }
+        let level = bloodwall.policy.classify_path(target)
+        if level > lexical {
+            return level
+        }
+    }
+    lexical
+}
+
+fn decide_path_resolved(path: str, cwd: str, home: str, cfg: bloodwall.policy.Config) -> bloodwall.policy.Decision needs { std.sys.Fs } {
+    let lexical = bloodwall.policy.decide_read_path(path, cwd, home, cfg)
+    if lexical.action == bloodwall.policy.DENY {
+        return lexical
+    }
+    let level = resolved_level(path, cwd, home, cfg)
+    if level == 2 {
+        return bloodwall.policy.deny("credential-path", "bloodwall blocked reading a credential file (${bloodwall.policy.basename(path)} resolves to a credential path). Ask the user to share only the specific value needed, or relax this path in .bloodwall.toml allow_paths.")
+    }
+    if level == 1 && lexical.action == bloodwall.policy.ALLOW {
+        return bloodwall.policy.ask("credential-path", "bloodwall: this path resolves to a possible credential file (${bloodwall.policy.basename(path)}). Confirm before reading it.")
+    }
+    lexical
+}
+
 fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let cwd = field_or(payload, "cwd", "")
     let cfg = load_config(home, cwd)
@@ -301,17 +355,33 @@ fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> n
     if tool == "Read" {
         let path = bloodwall.hook.extract_input_string(payload, "file_path")
         if path is .Some(p) {
-            decision = bloodwall.policy.decide_read_path(p, cwd, user_home(), cfg)
+            decision = decide_path_resolved(p, cwd, user_home(), cfg)
         }
     } else if tool == "Bash" {
         let command = bloodwall.hook.extract_input_string(payload, "command")
         if command is .Some(c) {
             decision = bloodwall.policy.decide_bash(c, cwd, user_home(), cfg)
+            if decision.action != bloodwall.policy.DENY {
+                let candidates = bloodwall.policy.bash_reader_paths(c)
+                let ci: u64 = 0
+                while (ci < candidates.len() && decision.action != bloodwall.policy.DENY) {
+                    let cand = candidates.get_cloned(ci)
+                    if cand is .Some(p) {
+                        let resolved = decide_path_resolved(p, cwd, user_home(), cfg)
+                        if resolved.action == bloodwall.policy.DENY {
+                            decision = resolved
+                        } else if resolved.action == bloodwall.policy.ASK && decision.action == bloodwall.policy.ALLOW {
+                            decision = resolved
+                        }
+                    }
+                    ci += 1
+                }
+            }
         }
     } else if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" {
         let path = bloodwall.hook.extract_input_string(payload, "file_path")
         if path is .Some(p) {
-            let read_decision = bloodwall.policy.decide_read_path(p, cwd, user_home(), cfg)
+            let read_decision = decide_path_resolved(p, cwd, user_home(), cfg)
             if read_decision.action == bloodwall.policy.DENY {
                 decision = bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${bloodwall.policy.basename(p)}). Confirm before modifying it.")
             } else {

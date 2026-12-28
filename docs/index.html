@@ -33,7 +33,7 @@
 {"@type":"Question","name":"Does bloodwall send my code or secrets anywhere?","acceptedAnswer":{"@type":"Answer","text":"No. This build contains no network code at all, needs no account, and collects no telemetry. State stays in ~/.bloodwall/ on your machine."}},
 {"@type":"Question","name":"Which coding agents does bloodwall support?","acceptedAnswer":{"@type":"Answer","text":"Claude Code hooks are verified against real Claude Code 2.1.358. OpenCode gets config generation today; its hook surface is not wired until it can be verified the same way."}},
 {"@type":"Question","name":"Is bloodwall a proxy or gateway?","acceptedAnswer":{"@type":"Answer","text":"No. bloodwall is a hook, not a proxy. It never terminates TLS and never holds your API keys, because Blood is pre-alpha and its TLS and crypto are unaudited."}},
-{"@type":"Question","name":"How fast is the bloodwall hook?","acceptedAnswer":{"@type":"Answer","text":"Typical p50 hook cost is about 2 to 4 ms for payloads up to 16 KiB, measured end to end including process spawn. At 256 KiB PostToolUse runs p50 about 58 to 73 ms and misses the 50 ms p95 target; that loss is published in BENCHMARK.md."}},
+{"@type":"Question","name":"How fast is the bloodwall hook?","acceptedAnswer":{"@type":"Answer","text":"Typical p50 hook cost is about 2 to 4 ms for payloads up to 16 KiB, measured end to end including process spawn. In v0.1.0, 256 KiB PostToolUse ran p50 about 58 to 73 ms and missed the 50 ms p95 target; the post-v0.1.0 audit build re-ran the same corpus at p50 12.81 ms / p95 16.68 ms. Both runs are published in BENCHMARK.md."}},
 {"@type":"Question","name":"What does bloodwall not protect against?","acceptedAnswer":{"@type":"Answer","text":"Output from a failed tool call cannot be rewritten through the hook, injection detection is heuristic and hook quarantine is not built yet, SUPERTOKEN st- keys are not redacted yet, and old transcripts on disk may still hold pre-bloodwall tool output."}}
 ]}
 </script>
@@ -217,7 +217,8 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <tr><td>Redaction recall, tiers A/B/C</td><td class="num">35/35 · 100%</td><td><span class="badge ok">synthetic corpus</span></td></tr>
 <tr><td>False positives, clean lines</td><td class="num">0 / 10,000</td><td><span class="badge ok">measured</span></td></tr>
 <tr><td>Hook latency p50, ≤16 KiB</td><td class="num">≈2–4 ms</td><td><span class="badge ok">target met</span></td></tr>
-<tr class="loss"><td>PostToolUse 256 KiB, p50 / p95</td><td class="num">58–73 ms / 105–108 ms</td><td><span class="badge">50 ms p95 target missed</span></td></tr>
+<tr class="loss"><td>PostToolUse 256 KiB, p50 / p95 (v0.1.0)</td><td class="num">58–73 ms / 105–108 ms</td><td><span class="badge">50 ms p95 target missed</span></td></tr>
+<tr><td>PostToolUse 256 KiB, p50 / p95 (audit build)</td><td class="num">12.81 ms / 16.68 ms</td><td><span class="badge ok">same corpus, one run</span></td></tr>
 <tr><td>Cost delta &amp; task success</td><td class="num">not measured</td><td><span class="badge">no savings claim</span></td></tr>
 </tbody>
 </table>
@@ -234,7 +235,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <li><b>Injection detection is heuristic</b> and hook quarantine is not built yet. Nothing here blocks every injection.</li>
 <li><b>SUPERTOKEN <code>st-</code> keys</b> are not redacted yet: the exact key shape is unverified, so no pattern is guessed.</li>
 <li><b>Budget counts tokens, not dollars.</b> No price table is invented and no savings percentage is claimed.</li>
-<li><b>Symlinks</b> into credential paths are matched lexically, not resolved. Loop fingerprints compare raw argument JSON.</li>
+<li><b>Symlink targets</b> are resolved for Read/Edit/Write and shell readers in the audit build; nonexistent paths are judged lexically. Loop fingerprints compare raw argument JSON.</li>
 <li><b>Old transcripts</b> may still hold pre-bloodwall output. <code>doctor</code> warns; bloodwall does not rewrite history.</li>
 <li><b>Linux x86_64 only</b> for the v0.1.0 binary. No macOS claim is made.</li>
 </ul>
@@ -259,7 +260,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <details><summary>Does bloodwall send my code or secrets anywhere?</summary><p>No. This build contains no network code at all, needs no account, and collects no telemetry. State stays in <code>~/.bloodwall/</code> on your machine, and guard events never contain secret values.</p></details>
 <details><summary>Which coding agents does it support?</summary><p>Claude Code hooks are verified against real Claude Code 2.1.358 with a local mock Anthropic server. OpenCode gets config generation today; wiring its hook surface waits until it can be verified the same way rather than promised from a spec sheet.</p></details>
 <details><summary>Is it a proxy or gateway?</summary><p>No. It is a hook. It never terminates TLS and never holds your API keys, because Blood is pre-alpha and its TLS and crypto are unaudited. Gateway routing belongs to a local gateway such as 9RouterX.</p></details>
-<details><summary>How fast is the hook?</summary><p>Typical p50 cost is about 2–4 ms for payloads up to 16 KiB including process spawn. At 256 KiB PostToolUse runs p50 about 58–73 ms and misses the 50 ms p95 target; that loss is published in the benchmark, not rounded away.</p></details>
+<details><summary>How fast is the hook?</summary><p>Typical p50 cost is about 2–4 ms for payloads up to 16 KiB including process spawn. In v0.1.0, 256 KiB PostToolUse ran p50 about 58–73 ms and missed the 50 ms p95 target. The audit build re-ran the same corpus at p50 12.81 ms / p95 16.68 ms; both numbers stay published.</p></details>
 <details><summary>What happens when bloodwall crashes?</summary><p>The hook fails open and the agent runs normally. A guard that breaks your session gets uninstalled, so it is built to disappear on error.</p></details>
 <details><summary>How do I relax a blocked path?</summary><p>Per project in <code>.bloodwall.toml</code> (<code>allow_paths</code>). Turning off provider-key redaction requires an explicit config line that <code>doctor</code> flags as a warning.</p></details>
 </div></section>

@@ -557,7 +557,10 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -
         return .None
     }
     let ident_end = run_end(s, at, bloodwall.rules.CS_TOKEN)
-    if ident_end - at < 3 {
+    if ident_end - at < 3 || ident_end - at > 256 {
+        // An assignment name longer than 256 bytes is not an env
+        // assignment; capping avoids keyword scans over megabyte
+        // identifier runs (audit round 3, BW3-05).
         return .None
     }
     let found = contains_ci(s, at, ident_end, "api_key") ||
@@ -606,49 +609,234 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -
     .Some(Hit { kind: "generic-secret", start: vstart, end: vend })
 }
 
-pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -> Option<Hit> {
+// Encoded-blob evasion (audit round 3, BW3-02): a base64 or hex
+// blob whose decoded form contains a recognizable secret is
+// redacted whole. Decoding is bounded (32..8192 chars), the
+// decoded text must be mostly printable and must itself trip the
+// plain scanner, so lockfile integrity hashes and checksums —
+// binary when decoded — stay untouched.
+fn b64_value(b: u8) -> Option<u64> {
+    if b >= 65 && b <= 90 {
+        return .Some((b - 65).to_u64())
+    }
+    if b >= 97 && b <= 122 {
+        return .Some((b - 97 + 26).to_u64())
+    }
+    if b >= 48 && b <= 57 {
+        return .Some((b - 48 + 52).to_u64())
+    }
+    if b == 43 || b == 45 {
+        return .Some(62)
+    }
+    if b == 47 || b == 95 {
+        return .Some(63)
+    }
+    .None
+}
+
+fn hex_value(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 {
+        return .Some((b - 48).to_u64())
+    }
+    if b >= 97 && b <= 102 {
+        return .Some((b - 87).to_u64())
+    }
+    if b >= 65 && b <= 70 {
+        return .Some((b - 55).to_u64())
+    }
+    .None
+}
+
+fn decoded_has_secret(bytes: std.bytes.Bytes) -> bool {
+    let text_opt = try bytes.to_str()
+    if text_opt is .Err(_) {
+        return false
+    }
+    let text = ""
+    if text_opt is .Ok(t) {
+        text = t
+    }
+    if text.len() < 16 {
+        return false
+    }
+    let printable: u64 = 0
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b == 9 || b == 10 || b == 13 || (b >= 32 && b < 127) {
+            printable += 1
+        }
+        i += 1
+    }
+    if printable * 10 < text.len() * 9 {
+        return false
+    }
+    // Cheap prefix prefilter before the full scan.
+    let hinted = text.contains("sk-") || text.contains("sk_") ||
+        text.contains("ghp_") || text.contains("github_pat_") ||
+        text.contains("AKIA") || text.contains("ASIA") ||
+        text.contains("-----BEGIN") || text.contains("xox") ||
+        text.contains("glpat-") || text.contains("npm_") ||
+        text.contains("AIza") || text.contains("hf_") ||
+        text.contains("gsk_") || text.contains("Bearer") ||
+        text.contains("api_key") || text.contains("API_KEY") ||
+        text.contains("secret") || text.contains("SECRET") ||
+        text.contains("token") || text.contains("TOKEN") ||
+        text.contains("password") || text.contains("PASSWORD")
+    if hinted == false {
+        return false
+    }
+    scan_plain(text, 1).changed
+}
+
+fn match_encoded(s: str, at: u64) -> Option<Hit> {
+    if at > 0 {
+        let prev = s.byte(at - 1)
+        if b64_value(prev) is .Some(_) || prev == 61 {
+            return .None
+        }
+    }
+    let end = at
+    while (end < s.len() && end - at <= 8192 && b64_value(s.byte(end)) is .Some(_)) {
+        end += 1
+    }
+    if end - at > 8192 {
+        return .None
+    }
+    let body_end = end
+    while (end < s.len() && s.byte(end) == 61 && end - body_end < 2) {
+        end += 1
+    }
+    let len = body_end - at
+    if len < 32 || len > 8192 {
+        return .None
+    }
+    // Hex form first: all-hex even-length blobs.
+    let all_hex = true
+    let i = at
+    while (i < body_end) {
+        if is_hex(s.byte(i)) == false {
+            all_hex = false
+        }
+        i += 1
+    }
+    if all_hex && len >= 48 && len % 2 == 0 {
+        let out = std.bytes.Bytes.new()
+        let j = at
+        while (j + 1 < body_end) {
+            let hi = hex_value(s.byte(j))
+            let lo = hex_value(s.byte(j + 1))
+            if hi is .Some(h) {
+                if lo is .Some(l) {
+                    out.push_byte((h * 16 + l).to_u8())
+                }
+            }
+            j += 2
+        }
+        if decoded_has_secret(out) {
+            return .Some(Hit { kind: "encoded-secret", start: at, end: end })
+        }
+        return .None
+    }
+    if len % 4 == 1 {
+        return .None
+    }
+    let out = std.bytes.Bytes.new()
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let k = at
+    while (k < body_end) {
+        let v = b64_value(s.byte(k))
+        if v is .Some(n) {
+            acc = acc * 64 + n
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                out.push_byte(((acc / pow2(bits)) % 256).to_u8())
+                acc = acc % pow2(bits)
+            }
+        }
+        k += 1
+    }
+    if decoded_has_secret(out) {
+        return .Some(Hit { kind: "encoded-secret", start: at, end: end })
+    }
+    .None
+}
+
+// First-byte dispatch (audit round 3, BW3-05): most words in
+// ordinary output cannot start any matcher, and looping the
+// 50-rule catalog for each one dominated large-payload latency.
+pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, depth: u64, run_len: u64) -> Option<Hit> {
     if boundary_before(s, at) == false {
         return .None
     }
-    let h = match_private_key(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    let b = s.byte(at)
+    let lower = lower_byte(b)
+    let h: Option<Hit> = .None
+    if b == 45 {
+        h = match_private_key(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_url_password(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if lower == 112 || lower == 109 || lower == 114 || lower == 97 || lower == 104 || lower == 102 {
+        h = match_url_password(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_bearer(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if lower == 98 {
+        h = match_bearer(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_api_key_header(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if lower == 120 {
+        h = match_api_key_header(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_jwt(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if b == 101 {
+        h = match_jwt(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_telegram(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if is_digit(b) {
+        h = match_telegram(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_twilio(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if b == 83 {
+        h = match_twilio(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        h = match_sendgrid(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_sendgrid(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if b == 48 {
+        h = match_hex_wallet(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_hex_wallet(s, at)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if b == 115 || b == 103 || b == 65 || b == 104 || b == 120 || b == 114 || b == 102 || b == 110 || b == 112 || b == 100 || b == 119 {
+        h = match_catalog(s, at, table)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
-    h = match_catalog(s, at, table)
-    if h is .Some(hit) {
-        return .Some(hit)
+    if depth == 0 && run_len >= 16 {
+        h = match_encoded(s, at)
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
     }
     match_env_assignment(s, at, table)
 }
@@ -657,6 +845,15 @@ pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -> Option<Hit> 
 // U+2060) so a secret or instruction split by them is visible to
 // the scanner (audit round 2, BW2-10; round 1 residual).
 pub fn strip_zero_width(text: str) -> str {
+    // Fast path: no carrier present, no whole-text copy. This was
+    // a per-byte copy of every payload (audit round 3, BW3-05).
+    let has_carrier = text.contains("\\u200") || text.contains("\\ufeff") ||
+        text.contains("\\u2060") || text.contains("\u{200b}") ||
+        text.contains("\u{200c}") || text.contains("\u{200d}") ||
+        text.contains("\u{2060}") || text.contains("\u{feff}")
+    if has_carrier == false {
+        return text.clone()
+    }
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     let stripped = false
@@ -691,41 +888,109 @@ pub fn strip_zero_width(text: str) -> str {
     text.clone()
 }
 
-pub fn scan(text: str) -> Redaction {
-    let normalized = strip_zero_width(text)
-    if normalized != text {
-        let inner = scan_plain(normalized)
-        if inner.changed {
-            return inner
-        }
-        // Clean apart from zero-width: leave the original bytes
-        // untouched rather than rewriting innocent output.
-        return Redaction { text: text.clone(), kinds: [], changed: false }
-    }
-    scan_plain(text)
+// Line-split evasion (audit round 3, BW3-01): remove a line break
+// (literal, CRLF, or JSON-escaped \n) plus following indent only
+// when it falls inside a token — token char before, token char
+// after. Ordinary wrapped prose keeps its breaks unless the join
+// forms a recognizable secret.
+fn is_token_byte(b: u8) -> bool {
+    is_alnum(b) || b == 95 || b == 45
 }
 
-fn scan_plain(text: str) -> Redaction {
+pub fn join_line_split(text: str) -> str {
+    if text.contains("\n") == false && text.contains("\\n") == false {
+        return text.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let joined = false
+    let last: u64 = 256
+    while (i < text.len()) {
+        let break_len: u64 = 0
+        if text.byte(i) == 10 {
+            break_len = 1
+        } else if text.byte(i) == 13 && i + 1 < text.len() && text.byte(i + 1) == 10 {
+            break_len = 2
+        } else if text.byte(i) == 92 && i + 5 < text.len() && text.byte(i + 1) == 92 && text.byte(i + 2) == 114 && text.byte(i + 3) == 92 && text.byte(i + 4) == 92 && text.byte(i + 5) == 110 {
+            // JSON-escaped literal \r\n in the raw payload text
+            break_len = 6
+        } else if text.byte(i) == 92 && i + 2 < text.len() && text.byte(i + 1) == 92 && text.byte(i + 2) == 110 {
+            // JSON-escaped literal \n in the raw payload text
+            break_len = 3
+        } else if text.byte(i) == 92 && i + 1 < text.len() && text.byte(i + 1) == 110 {
+            break_len = 2
+        } else if text.byte(i) == 92 && i + 3 < text.len() && text.byte(i + 1) == 114 && text.byte(i + 2) == 92 && text.byte(i + 3) == 110 {
+            break_len = 4
+        }
+        if break_len > 0 && last < 256 && is_token_byte(last.to_u8()) {
+            let j = i + break_len
+            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                j += 1
+            }
+            if j < text.len() && is_token_byte(text.byte(j)) {
+                joined = true
+                i = j
+                continue
+            }
+        }
+        out.push_byte(text.byte(i))
+        last = text.byte(i).to_u64()
+        i += 1
+    }
+    if joined == false {
+        return text.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+pub fn scan(text: str) -> Redaction {
+    let normalized = join_line_split(strip_zero_width(text))
+    let inner = scan_plain(normalized, 0)
+    if inner.changed {
+        return inner
+    }
+    // Clean apart from normalization: leave the original bytes
+    // untouched rather than rewriting innocent output.
+    Redaction { text: text.clone(), kinds: [], changed: false }
+}
+
+fn scan_plain(text: str, depth: u64) -> Redaction {
     let table = bloodwall.rules.table()
     let out = std.bytes.Bytes.new()
     let kinds: Vec<str> = []
     let changed = false
     let i: u64 = 0
+    let copied: u64 = 0
+    let last_blob = ""
     while (i < text.len()) {
         // Only alnum, _ and - can start a matcher; every other byte
-        // (space, punctuation, quote) is copied without a probe.
+        // (space, punctuation, quote) is skipped without a probe.
+        // Clean spans are copied as slices, never byte by byte
+        // (audit round 3, BW3-05).
         let b = text.byte(i)
         if is_alnum(b) == false && b != 95 && b != 45 {
-            out.push_byte(b)
             i += 1
             continue
         }
-        let hit_opt = hit_at(text, i, table)
+        // Memoize the last long token that missed: dense base64
+        // output repeats blobs, and decoding each copy again was
+        // the 1 MiB cliff (audit round 3, BW3-05).
+        let ident_end = i
+        while (ident_end < text.len() && is_ident(text.byte(ident_end))) {
+            ident_end += 1
+        }
+        if depth == 0 && ident_end - i >= 32 && last_blob.len() > 0 && text[i..ident_end] == last_blob {
+            i = ident_end
+            continue
+        }
+        let hit_opt = hit_at(text, i, table, depth, ident_end - i)
         if hit_opt is .Some(hit) {
-            let j = i
-            while (j < hit.start) {
-                out.push_byte(text.byte(j))
-                j += 1
+            if hit.start > copied {
+                out.push_str(text[copied..hit.start])
             }
             out.push_str("[bloodwall: redacted ")
             out.push_str(hit.kind)
@@ -733,13 +998,22 @@ fn scan_plain(text: str) -> Redaction {
             kinds.push(hit.kind.clone())
             changed = true
             i = hit.end
+            copied = hit.end
         } else {
-            out.push_byte(text.byte(i))
-            i += 1
+            if depth == 0 && ident_end - i >= 32 {
+                last_blob = text[i..ident_end].clone()
+            }
+            // No matcher can start inside an identifier run: every
+            // matcher needs a non-identifier byte before it. The
+            // byte at i is alnum/_/- here, so ident_end > i.
+            i = ident_end
         }
     }
     if changed == false {
         return Redaction { text: text.clone(), kinds: kinds, changed: false }
+    }
+    if copied < text.len() {
+        out.push_str(text[copied..text.len()])
     }
     let result = try out.to_str()
     if result is .Ok(s) {
@@ -873,4 +1147,34 @@ test "bw2-10 zero-width split secret redacted" {
     let clean = scan(innocent)
     assert clean.changed == false
     assert clean.text == innocent
+}
+
+test "bw3-01 line-split secret redacted" {
+    let split = fx(fx("K=sk_li", "ve_abcdefghij\n  klmnopqrstuvwx done"), "")
+    let r = scan(split)
+    assert r.changed
+    assert r.text.contains("[bloodwall: redacted stripe-secret-key]")
+    assert r.text.contains("klmnopqrstuvwx") == false
+    let escaped = fx("K=sk_li", "ve_abcdefghij\\nklmnopqrstuvwx")
+    assert scan(escaped).changed
+    // Wrapped prose that forms no secret keeps its line breaks.
+    let prose = "the quick brown\nfox jumps over\nthe lazy dog"
+    let clean = scan(prose)
+    assert clean.changed == false
+    assert clean.text == prose
+}
+
+test "bw3-02 encoded blob secret redacted" {
+    let b64 = fx("blob a2V5PXNrX2xpdmVfYWJjZGVm", "Z2hpamtsbW5vcHFyc3R1dnd4 end")
+    let r = scan(b64)
+    assert r.changed
+    assert r.text.contains("[bloodwall: redacted encoded-secret]")
+    let b64url = fx("blob c2tfbGl2ZV9hYmNkZWZnaGlq", "a2xtbm9wcXJzdHV2d3g")
+    assert scan(b64url).changed
+    let hexed = fx("blob 736b5f6c6976655f6162636465666768696a", "6b6c6d6e6f707172737475767778")
+    assert scan(hexed).changed
+    // Ordinary encoded text and checksums stay untouched.
+    assert_clean(fx("blob aGVsbG8gd29ybGQgdGhpcyBpcyBhIHBlcmZlY3RseSBvcmRpbmFyeSBzZW50ZW5jZSBmb3IgZG9jcw", "=="))
+    assert_clean("checksum 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert_clean("integrity sha512-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk=")
 }
