@@ -8,6 +8,7 @@ denied before execution, and a destructive rm must ask (not run).
 """
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -19,7 +20,14 @@ HARNESS = os.path.join(REPO, "tests/harness")
 SECRET = "sk_" + "live_" + "step1fixture1234567890abcd"
 
 
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 def run_scenario(name, port, extra_args):
+    port = free_port()  # never a fixed port another process may hold
     capture = os.path.join(HARNESS, f"capture-{name}.json")
     if os.path.exists(capture):
         os.remove(capture)
@@ -36,7 +44,22 @@ def run_scenario(name, port, extra_args):
         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
-        time.sleep(0.7)
+        # Readiness: the mock we spawned must be listening.
+        # If it died (e.g. bind failure), fail instead of
+        # talking to whatever else holds a port.
+        deadline = time.time() + 10
+        while True:
+            if mock.poll() is not None:
+                print(name, "FAIL mock exited early rc", mock.returncode)
+                return False
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                if time.time() > deadline:
+                    print(name, "FAIL mock never listened on", port)
+                    return False
+                time.sleep(0.05)
         cenv = dict(os.environ)
         cenv.update(
             CLAUDE_CONFIG_DIR=os.environ.get("BLOODWALL_HARNESS_CONFIG", os.path.join(HARNESS, "config")),
@@ -63,7 +86,16 @@ def run_scenario(name, port, extra_args):
                         tool_results.append(json.dumps(block))
         joined = "\n".join(tool_results)
         redacted = "[bloodwall: redacted stripe-secret-key]" in joined
-        leaked = any(x in joined for x in (SECRET, "harnessfixture", "gate0fixture", "step1fixture"))
+        # Leak check covers the whole capture except tool_use
+        # blocks (the bash scenario's own command names the
+        # fixture). additionalContext leaks count too.
+        scrubbed = json.loads(body)
+        for msg in scrubbed.get("messages", []):
+            if isinstance(msg.get("content"), list):
+                msg["content"] = [b for b in msg["content"]
+                                  if not (isinstance(b, dict) and b.get("type") == "tool_use")]
+        leaked = any(x in json.dumps(scrubbed)
+                     for x in (SECRET, "harnessfixture", "gate0fixture", "step1fixture"))
         note = "bloodwall redacted" in body
         if name == "pre-deny":
             denied = "bloodwall blocked reading a credential file" in joined
