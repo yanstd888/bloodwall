@@ -13,24 +13,52 @@ session cost get a brake, and MCP servers and skills get scanned
 before you install them. No account, no telemetry, no network calls
 you did not ask for.
 
-> Status: **prototype proven, v0.1 in progress.** The hook mechanism
-> is verified end to end (see below); the full command surface is
-> not released yet. Star/watch if you want the v0.1 announcement.
+> Status: **MVP step 1 built, v0.1 in progress.** The CLI and the
+> PostToolUse redaction hook work today (see below). `init`, `scan`,
+> `report`, `setup`, and `doctor` are not implemented yet and say so
+> when called. Star/watch if you want the v0.1 announcement.
 
 ## Proven so far (gate 0, 2026-12-28)
 
 - A Blood prototype hook (`proto/`) redacts secrets in
   `tool_response` and returns `updatedToolOutput` in the exact same
-  shape for Bash, Read, and MCP content blocks. Clean or malformed
+  shape for shell, file, and MCP content blocks. Clean or malformed
   payloads fail open: exit 0, no output, agent unaffected.
 - Verified against real **Claude Code 2.1.358** with a local mock
-  Anthropic Messages server: in Bash, Read, and MCP scenarios, the
+  Anthropic Messages server: across those scenarios, the
   `tool_result` the model received was already redacted. Real hook
   payloads were recorded as fixtures.
 - Binary size 148,016 bytes. Hook latency p95 2.6–4.1 ms on a
   16.8 KiB payload (200 warm calls, end to end).
 - `blood test` 5/5, `blood check` and `blood lint` clean, built
   with Blood 0.0.25.
+
+## What works today (step 1, 2026-12-28)
+
+- `bloodwall hook` redacts secrets from Claude Code PostToolUse
+  payloads (shell, file-read, and MCP tool results), returning
+  `updatedToolOutput` in the exact shape the harness sent, plus a
+  short note telling the model what kind was closed. Clean,
+  malformed, or unknown-shape payloads fail open: exit 0, no
+  output, agent unaffected.
+- Ruleset v1 covers the AI-provider keys (Anthropic, OpenAI,
+  OpenRouter, Groq, Google, Hugging Face, xAI, Replicate,
+  Fireworks), common dev/infra tokens (GitHub, GitLab, npm, PyPI,
+  AWS, Stripe, Slack, SendGrid, Twilio, Telegram, Shopify,
+  DigitalOcean, webhook secrets), and structural cases: private-key
+  blocks, JWTs, connection-string and basic-auth passwords, bearer
+  and API-key headers, high-entropy env assignments, and wallet
+  hex keys in context. Publishable keys (`pk_live_...`) and plain
+  identifiers (`hf_model_name`) are left alone on purpose.
+- Verified against real Claude Code 2.1.358 with a local mock
+  Anthropic server: in all three scenarios the tool result reached the
+  model already redacted. 16 package tests, `blood check` and
+  `blood lint` clean, binary 200,216 bytes, hook latency p95
+  2.3-3.2 ms on a 16.7 KiB payload.
+- Not yet: SUPERTOKEN `st-` keys (exact key shape unverified, so no
+  pattern is guessed), Grep/WebFetch shapes (no recorded real
+  fixture yet, so they are not replaced), injection quarantine,
+  and the commands below.
 
 ## What v0.1 will add
 
@@ -62,16 +90,19 @@ Design rules that will not change:
   network capability to audit around. Secrets are never written to
   logs, reports, or the recall store.
 
-## Try the prototype
+## Try step 1
 
 Requires Blood 0.0.25 and Clang 16+.
 
 ```sh
-cd proto
 blood test
-blood build
-echo '{"tool_name":"Bash","tool_response":{"stdout":"KEY=sk_live_example1234567890","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | ./bloodwall-gate0
+blood build -o bloodwall
+./bloodwall version
+echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"KEY=sk_live_example","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | ./bloodwall hook
 ```
+
+The gate-0 prototype that proved the hook mechanism lives in
+`proto/` as an archive.
 
 ## Disclosure
 
