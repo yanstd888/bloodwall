@@ -1,10 +1,10 @@
 ![bloodwall](assets/banner.png)
 
-**English** | [हिन्दी](README.hi.md) | [简体中文](README.zh-CN.md) | [Português](README.pt-BR.md) | [日本語](README.ja.md)
+**English** | [Bahasa Indonesia](README.id.md) | [हिन्दी](README.hi.md) | [简体中文](README.zh-CN.md) | [Português](README.pt-BR.md) | [日本語](README.ja.md)
 
 # bloodwall
 
-[![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE) [![CI](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml) [![Harness](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml)
 
 Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 
@@ -21,19 +21,25 @@ session token spend get a brake, and MCP servers and skills are
 scanned and hash-pinned before you install them. No account, no
 telemetry, and this build makes no network calls at all.
 
-> Status: **v0.3.1, four platforms.** A small release:
-> verified install scripts, release provenance
-> attestation, a demo GIF, and the Claude Code harness
-> running weekly in CI, on top of the five re-audit
-> repetitions shipped in v0.3.0 (reports `REAUDIT-1.md`
-> to `REAUDIT-5.md`). `bloodwall version` reports
-> `0.3.1`. Linux x86_64 is verified
-> against real Claude Code 2.1.358 with a local mock Anthropic
-> server. Linux arm64, macOS arm64, and Windows x86_64 build,
-> test, and smoke-run green in CI, and the release binaries are
-> those CI artifacts. Blood calls the Windows target
-> experimental upstream. Building from source needs Blood
-> 0.0.25 and Clang 16+.
+**Claude Code only today.** The hook contract is proven there;
+OpenCode gets config generation, and other agents are not
+supported yet (see FAQ).
+
+> Status: **v0.3.1.** Verified install scripts, release
+> provenance attestation, a demo GIF, and the Claude Code
+> harness running weekly in CI, on top of the five re-audit
+> repetitions shipped in v0.3.0 (reports `REAUDIT-1.md` to
+> `REAUDIT-5.md`). `bloodwall version` reports `0.3.1`.
+> Building from source needs Blood 0.0.25 and Clang 16+.
+
+| Platform | Verification |
+|---|---|
+| Linux x86_64 | Real Claude Code 2.1.358 against a local mock Anthropic server |
+| Linux arm64 | Build, test, and smoke-run green in CI |
+| macOS arm64 | Build, test, and smoke-run green in CI |
+| Windows x86_64 | Build, test, and smoke-run green in CI (Blood calls the Windows target experimental upstream) |
+
+Release binaries are those CI artifacts.
 
 ## Contents
 
@@ -42,6 +48,7 @@ telemetry, and this build makes no network calls at all.
 - [What it does](#what-it-does-secret-redaction-credential-guard-mcp-scan)
 - [How it works](#how-the-claude-code-hook-firewall-works)
 - [Honest limitations](#honest-limitations-prompt-injection-budget-latency)
+- [Configuration](#configuration)
 - [Setup presets](#setup-presets)
 - [FAQ](#faq)
 - [Contributing](#contributing)
@@ -54,10 +61,15 @@ telemetry, and this build makes no network calls at all.
 seconds (POSIX shell; on Windows, pipe the example below into
 `bloodwall.exe hook` instead). The core moment:
 
+<details>
+<summary>The raw hook exchange (for the curious)</summary>
+
 ```text
 $ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY: Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
 {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: generic-secret. ...","updatedToolOutput":{"stdout":"API_KEY: [bloodwall: redacted generic-secret] done", ...}}}
 ```
+
+</details>
 
 That replacement is the whole trick, and it is also the constraint: the shape must match what the agent runtime sent, byte for byte in structure, or Claude Code ignores it and the model reads the original; which is why every supported shape is backed by a recorded real payload rather than documentation alone, and why unknown plain shapes are redacted shape-preserving, and only
 shapes bloodwall cannot safely rewrite (image payloads) pass
@@ -71,7 +83,9 @@ binary for your platform, verifies it against the release
 in `~/.local/bin/bloodwall`. Read it before piping it into a
 shell; that advice applies to every installer, this one
 included. It lives in this repo as `install.sh`, and the
-pinned-version form is `sh install.sh v0.3.1`. Add `--init`
+pinned-version form is `sh install.sh v0.3.1`. To upgrade,
+re-run the installer; it replaces the binary in place and
+leaves your hooks and config alone. Add `--init`
 if you also want it to merge the hooks and run `doctor`.
 
 ```sh
@@ -244,7 +258,53 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
   (one run, shared VM — reported, not guaranteed). At 1 MiB,
   word-shaped output probes at about 58 ms median; no 1 MiB
   target is claimed. Numbers and method in
-  [BENCHMARK.md](BENCHMARK.md).
+  [BENCHMARK.md](BENCHMARK.md). Those numbers were measured
+  on the v0.3.0 binary; v0.3.1 changed installation and
+  release plumbing, not the hook, so they carry over.
+
+## Configuration
+
+All optional. Defaults are safe. Your own
+`~/.bloodwall/config.toml` may relax or tighten; a project
+`.bloodwall.toml` can only tighten, never relax credential
+denial. A cloned repo could ship that file, so it does not
+get to un-deny your `.env`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `budget.session_cap_tokens` | `0` (no cap) | Measured-token cap per session; past it, calls are denied |
+| `budget.warn_at_percent` | `80` | Warn once at this percent of the cap |
+| `loop.max_identical_calls` | `4` | Identical tool calls without a changed result before the loop stop |
+| `hook.fail_closed` | `false` | Block malformed hook payloads instead of passing them |
+| `allow_paths` | `[]` | Paths you explicitly allow (your config only, never project config) |
+
+Provider-key (Tier A) redaction cannot be turned off; a
+config line that tries is flagged by `doctor` and has no
+effect.
+
+What success looks like:
+
+```text
+$ bloodwall doctor
+bloodwall 0.3.1 (ruleset 1)
+[ok] global hooks installed once each in ~/.claude/settings.json
+[ok] hook binary exists and is executable: ~/.local/bin/bloodwall
+[ok] state dir ~/.bloodwall
+[ok] config readable: ~/.bloodwall/config.toml
+[warn] no events yet at ~/.bloodwall/events.jsonl
+[warn] no pins yet (scan creates them)
+doctor: healthy (0 problem(s))
+
+$ bloodwall report
+bloodwall report (all recorded time)
+tokens: measured from Claude Code transcripts (1 file(s), 1 with usage in window)
+  claude-sonnet-4-5: 1 response(s)
+    input 1200 | cache write 5m 0 | cache write 1h 0 | cache write unsplit 300 | cache read 45000 | output 850
+    cost unknown: no dated price row for this model in ~/.bloodwall/prices.toml (tokens only, no price invented)
+  total measured tokens: 47350
+guard events (measured): 0 total
+```
+
 
 ## Setup presets
 

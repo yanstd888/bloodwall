@@ -1,10 +1,10 @@
 ![bloodwall](assets/banner.png)
 
-[English](README.md) | [हिन्दी](README.hi.md) | **简体中文** | [Português](README.pt-BR.md) | [日本語](README.ja.md)
+[English](README.md) | [Bahasa Indonesia](README.id.md) | [हिन्दी](README.hi.md) | **简体中文** | [Português](README.pt-BR.md) | [日本語](README.ja.md)
 
 # bloodwall
 
-[![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE) [![CI](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml) [![Harness](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml)
 
 网站：[yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 

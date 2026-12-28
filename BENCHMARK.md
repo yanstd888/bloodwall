@@ -1,7 +1,9 @@
 # Benchmark — bloodwall
 
 Latest run: v0.3.0 release binary, 2026-12-28 (section
-below). Earlier sections are kept as the record of their
+below). v0.3.1 changed installation and release plumbing,
+not the hook, so these numbers carry over to the v0.3.1
+binary you download. Earlier sections are kept as the record of their
 releases; the v0.1.0 loss stays published.
 
 Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
