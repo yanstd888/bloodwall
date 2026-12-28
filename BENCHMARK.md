@@ -1,9 +1,7 @@
 # Benchmark — bloodwall
 
-Latest run: post-v0.3.1 main, unreleased (see below; the binary
-still reports version 0.3.1 and the run recorded no source
-commit). Earlier tables are historical, including the v0.1.0
-loss.
+Latest run: v0.3.2 release binary (see below). Earlier tables
+are historical, including the v0.1.0 loss.
 
 Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
 4 vCPU), Blood 0.0.25, binary built with `BLOOD_CPU=generic`,
@@ -63,7 +61,7 @@ moved between 2.3 ms and 58 ms across runs at 16 KiB PreToolUse,
 while p50 stayed near 2–4 ms). Both runs are reported; neither
 was cherry-picked.
 
-Run 2 (v0.1.0 record; `results.json` now holds the post-v0.3.1 main run):
+Run 2 (v0.1.0 record; `results.json` now holds the v0.3.2 run):
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -100,7 +98,7 @@ After three adversarial audit rounds the same corpus-v1 script
 was re-run unchanged against the audit build (716,288 bytes,
 `BLOOD_CPU=generic`, same shared VM). The v0.1.0 numbers above
 are kept as the release record; `benchmark/results.json` holds
-the post-v0.3.1 main run (section below), not this table.
+the v0.3.2 run (section below), not this table.
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -192,27 +190,26 @@ holds for PostToolUse in this run; PreToolUse p95 came in
 at 48.37 ms with a noisy tail on the shared VM, reported,
 not smoothed.
 
-## Post-v0.3.1 main run (unreleased, 2026-12-28)
+## v0.3.2 run (2026-12-28)
 
 [`benchmark/results.json`](benchmark/results.json) and
 [`benchmark/results-v2.json`](benchmark/results-v2.json) record
-a binary reporting version 0.3.1 (1,237,016 bytes), corpus
-hashes, and a null commit; neither file records a branch or
-release status. Separately, the run itself was made locally on
-2026-12-28 from unreleased post-v0.3.1 main, so this is not a
-v0.3.1 release-binary run.
+a binary reporting version 0.3.2 (1,240,664 bytes), corpus
+hashes, and a null commit. The run was made locally on
+2026-12-28 on the exact v0.3.2 release binary, one run on a
+shared VM.
 Corpus-v1 caught 35/35, with no false positives on 14 negatives
 or flagged chunks in 10,000 clean lines. Corpus-v2 caught 18/18,
 with no false positives on 6 negatives.
 
 | Bucket (200 calls each) | p50 | p95 | p99 |
 | --- | --- | --- | --- |
-| PostToolUse 1 KiB | 1.93 ms | 3.11 ms | 3.95 ms |
-| PreToolUse 1 KiB | 1.82 ms | 2.92 ms | 3.28 ms |
-| PostToolUse 16 KiB | 3.31 ms | 4.35 ms | 6.61 ms |
-| PreToolUse 16 KiB | 2.75 ms | 3.84 ms | 4.51 ms |
-| PostToolUse 256 KiB | 25.41 ms | 27.64 ms | 35.35 ms |
-| PreToolUse 256 KiB | 19.86 ms | 22.76 ms | 35.33 ms |
+| PostToolUse 1 KiB | 1.95 ms | 3.18 ms | 4.44 ms |
+| PreToolUse 1 KiB | 1.74 ms | 2.36 ms | 2.79 ms |
+| PostToolUse 16 KiB | 3.58 ms | 4.55 ms | 4.94 ms |
+| PreToolUse 16 KiB | 2.90 ms | 4.00 ms | 4.09 ms |
+| PostToolUse 256 KiB | 31.02 ms | 34.08 ms | 53.65 ms |
+| PreToolUse 256 KiB | 20.37 ms | 22.47 ms | 26.37 ms |
 
 Cold PostToolUse (16 KiB, fresh state, n=20): p50 3.24 ms,
 p95 4.07 ms. Scan of 50 files: p50 10.12 ms, p95 14.07 ms.

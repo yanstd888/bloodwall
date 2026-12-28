@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.3.2 — 2026-12-28
+
+Injection flagging, completions and man page, report timezone
+and USD budget cap, and a full external review hardening
+pass. Audit report files were removed from the repository
+root; their findings live in this changelog.
 
 - Security-core review hardening: bounded shell variable
   expansion (no exponential stall), assignments resolved in
