@@ -3,8 +3,8 @@
   "seed": 20261228,
   "binary": "bloodwall",
   "platform": "linux",
-  "binary_bytes": 1237016,
-  "binary_version": "0.3.1",
+  "binary_bytes": 1240664,
+  "binary_version": "0.3.2",
   "commit": null,
   "corpus_sha256": "9fddc2616f7a7e69d62805e6bc287267a382162f62f50e413aaeb0df6a2e2389",
   "recall": {
@@ -35,62 +35,62 @@
   "latency": {
     "post_1kib": {
       "n": 200,
-      "p50_ms": 1.93,
-      "p95_ms": 3.11,
-      "p99_ms": 3.95,
+      "p50_ms": 1.95,
+      "p95_ms": 3.18,
+      "p99_ms": 4.44,
       "min_ms": 1.64,
-      "max_ms": 6.05
+      "max_ms": 5.14
     },
     "pre_1kib": {
       "n": 200,
-      "p50_ms": 1.82,
-      "p95_ms": 2.92,
-      "p99_ms": 3.28,
-      "min_ms": 1.57,
-      "max_ms": 5.05
+      "p50_ms": 1.74,
+      "p95_ms": 2.36,
+      "p99_ms": 2.79,
+      "min_ms": 1.54,
+      "max_ms": 2.85
     },
     "post_16kib": {
       "n": 200,
-      "p50_ms": 3.31,
-      "p95_ms": 4.35,
-      "p99_ms": 6.61,
-      "min_ms": 2.93,
-      "max_ms": 7.16
+      "p50_ms": 3.58,
+      "p95_ms": 4.55,
+      "p99_ms": 4.94,
+      "min_ms": 3.3,
+      "max_ms": 5.26
     },
     "pre_16kib": {
       "n": 200,
-      "p50_ms": 2.75,
-      "p95_ms": 3.84,
-      "p99_ms": 4.51,
-      "min_ms": 2.51,
-      "max_ms": 5.65
+      "p50_ms": 2.9,
+      "p95_ms": 4.0,
+      "p99_ms": 4.09,
+      "min_ms": 2.59,
+      "max_ms": 5.47
     },
     "post_256kib": {
       "n": 200,
-      "p50_ms": 25.41,
-      "p95_ms": 27.64,
-      "p99_ms": 35.35,
-      "min_ms": 23.56,
-      "max_ms": 57.26
+      "p50_ms": 31.02,
+      "p95_ms": 34.08,
+      "p99_ms": 53.65,
+      "min_ms": 29.2,
+      "max_ms": 71.23
     },
     "pre_256kib": {
       "n": 200,
-      "p50_ms": 19.86,
-      "p95_ms": 22.76,
-      "p99_ms": 35.33,
-      "min_ms": 18.75,
-      "max_ms": 37.42
+      "p50_ms": 20.37,
+      "p95_ms": 22.47,
+      "p99_ms": 26.37,
+      "min_ms": 19.44,
+      "max_ms": 33.35
     },
     "post_16kib_cold_fresh_state": {
       "n": 20,
-      "p50_ms": 3.24,
-      "p95_ms": 4.07
+      "p50_ms": 3.43,
+      "p95_ms": 4.18
     }
   },
   "scan_50_files": {
     "n": 50,
-    "p50_ms": 10.12,
-    "p95_ms": 14.07
+    "p50_ms": 10.13,
+    "p95_ms": 16.67
   },
   "not_measured": {
     "cost_delta": "needs consented real sessions (spec 24.4); none in this corpus",
