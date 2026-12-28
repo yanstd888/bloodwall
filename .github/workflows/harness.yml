@@ -1,0 +1,100 @@
+name: Harness
+
+# Weekly proof that the hook contract still holds against a
+# real Claude Code binary: PostToolUse redaction (Bash, Read,
+# MCP), PreToolUse deny, and destructive-command ask, against
+# a local mock Anthropic server. No real account or key.
+#
+# Claude Code is pinned so a failure means "the contract
+# changed", not "a new version landed overnight". Bump the
+# pin deliberately, in its own commit.
+#
+# Not yet proven on a runner: first workflow_dispatch run is
+# the proof. Local runs pass 5/5 (see BENCHMARK.md).
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch:
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  CLAUDE_CODE_VERSION: "2.1.358"
+
+jobs:
+  harness:
+    name: claude-code-harness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          autocrlf: false
+          persist-credentials: false
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          clang --version
+
+      - name: Install Blood (pinned archive, checksum verified)
+        shell: bash
+        run: |
+          SHA=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+          ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          ok=""
+          for attempt in 1 2 3; do
+            if curl -fsSL -o "$RUNNER_TEMP/$ASSET" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/$ASSET"; then
+              ok=1; break
+            fi
+            echo "archive fetch failed (attempt $attempt), retrying"
+            sleep 10
+          done
+          [ -n "$ok" ] || { echo "could not fetch Blood archive" >&2; exit 1; }
+          echo "$SHA  $RUNNER_TEMP/$ASSET" | sha256sum -c -
+          mkdir -p "$HOME/.blood-dist"
+          tar -xzf "$RUNNER_TEMP/$ASSET" -C "$HOME/.blood-dist"
+          echo "$HOME/.blood-dist" >> "$GITHUB_PATH"
+          "$HOME/.blood-dist/blood" --version | grep -F "$BLOOD_VERSION"
+
+      - name: Build bloodwall (generic CPU floor)
+        shell: bash
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build -o bloodwall
+          ./bloodwall version
+
+      - name: Install Claude Code (pinned)
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude-cli" \
+            "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          "$RUNNER_TEMP/claude-cli/node_modules/.bin/claude" --version
+
+      - name: Prepare harness config
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/harness-config"
+          cat > "$RUNNER_TEMP/harness-config/settings.json" <<EOF
+          {"hooks": {"PreToolUse": [{"matcher": "Bash|Read|mcp__.*", "hooks": [{"type": "command", "command": "$GITHUB_WORKSPACE/bloodwall hook"}]}], "PostToolUse": [{"matcher": "Bash|Read|mcp__.*", "hooks": [{"type": "command", "command": "$GITHUB_WORKSPACE/bloodwall hook"}]}]}}
+          EOF
+          cat > "$RUNNER_TEMP/mcp.json" <<EOF
+          {"mcpServers": {"gate0": {"command": "node", "args": ["$GITHUB_WORKSPACE/tests/harness/mcp-gate0.mjs"]}}}
+          EOF
+
+      - name: Run harness (5 scenarios)
+        shell: bash
+        env:
+          CLAUDE_BIN: ${{ runner.temp }}/claude-cli/node_modules/.bin/claude
+          BLOODWALL_HARNESS_CONFIG: ${{ runner.temp }}/harness-config
+          BLOODWALL_MCP_CONFIG: ${{ runner.temp }}/mcp.json
+        run: python3 tests/harness/run_harness.py
