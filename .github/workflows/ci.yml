@@ -54,7 +54,11 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          for attempt in 1 2 3; do
+            curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION" && break
+            echo "installer fetch failed (attempt $attempt), retrying"
+            sleep 10
+          done
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Install Blood (Windows, experimental)
@@ -63,6 +67,15 @@ jobs:
         run: |
           Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install.ps1
           pwsh -File install.ps1 -Version $env:BLOOD_VERSION
+          # The installer drops blood.exe under the user profile
+          # but does not extend PATH for later steps.
+          foreach ($candidate in @("$env:USERPROFILE\.blood\bin", "$env:LOCALAPPDATA\blood\bin", "$env:USERPROFILE\.local\bin")) {
+            if (Test-Path (Join-Path $candidate 'blood.exe')) {
+              $candidate | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+              Write-Host "blood found in $candidate"
+            }
+          }
+          Get-ChildItem -Path $env:USERPROFILE -Filter blood.exe -Recurse -Depth 4 -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty FullName
           # Blood on Windows links with clang.exe + lld-link.exe;
           # the runner image ships LLVM under Program Files.
           if (Test-Path 'C:\Program Files\LLVM\bin\clang.exe') {
