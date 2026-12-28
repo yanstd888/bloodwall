@@ -1,0 +1,97 @@
+name: Release
+
+# Builds release binaries on the platform they target and
+# attaches them to the GitHub release for the tag. A platform
+# only ships a binary after its CI job is green; Windows is
+# absent here until its experimental job passes.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach binaries to"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.25"
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: linux-x86_64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+          - os: macos-15
+            label: macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          autocrlf: false
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+
+      - name: Install Blood
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION" && break
+            echo "installer fetch failed (attempt $attempt), retrying"
+            sleep 10
+          done
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test and build
+        shell: bash
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood test
+          TAG="${{ inputs.tag || github.ref_name }}"
+          mkdir -p dist
+          blood build -o "dist/bloodwall-${TAG}-${{ matrix.label }}"
+          "dist/bloodwall-${TAG}-${{ matrix.label }}" version
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum bloodwall-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: dist/*
