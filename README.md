@@ -188,8 +188,11 @@ delete outside build directories, `git reset --hard`,
 bloodwall cannot tokenize with confidence asks instead of running
 unseen. The same tool with identical arguments more than 4 times
 without a changed result is stopped as a loop. An optional budget
-cap in measured tokens warns at 80% and denies past your cap; no
-cap is set by default.
+cap in measured tokens, or in USD at rates from your own dated
+`prices.toml`, warns at 80% and denies past your cap; no cap is
+set by default. A USD cap is enforced only when every model in
+the session has a usable price row — otherwise it is reported
+as not enforced, never priced by guesswork.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, and agent settings before install:
@@ -204,6 +207,9 @@ approve it. Retargeting a pinned symlink counts too.
 model and cache class from Claude Code transcripts plus
 guard-event counts. Cost appears only from a dated price table
 you supply; otherwise the report shows tokens and says so.
+Day boundaries are UTC by default; `report --tz +7` (or
+`report.tz_offset_hours = +7` in config) moves them to your
+local day, labeled in the output.
 
 ## How the Claude Code hook firewall works
 
@@ -237,9 +243,12 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
   `st-...` token in output passes through; one sitting in a
   credential-looking assignment (`SUPERTOKEN_API_KEY=st-...`)
   is still caught by the generic-secret rule.
-- The budget cap counts measured tokens, not dollars. No price
-  table is invented, and no savings percentage is claimed;
-  cost-delta and task-success benchmarks are not measured yet.
+- Budget caps count measured tokens, or USD at rates from your
+  own dated `prices.toml` (`budget.session_cap_usd`). Without a
+  usable price row for a model in the session the USD cap is
+  not enforced and `doctor`/`report` say so. No price table is
+  invented, and no savings percentage is claimed; cost-delta
+  and task-success benchmarks are not measured yet.
 - Symlink targets are resolved for Read/Edit/Write and for
   shell reader commands; a path that
   does not exist yet is judged lexically. Loop fingerprints
@@ -248,7 +257,8 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
 - Grep/WebFetch and other unknown tool shapes are redacted
   shape-preserving when the response is a plain object, array,
   or string; image payloads are left alone either way.
-  `report --days` boundaries are UTC.
+  `report --days` boundaries are UTC unless `--tz` or
+  `report.tz_offset_hours` sets a local offset (whole hours).
 - Hook payloads over 64 MiB are withheld behind a placeholder
   instead of passing through unscanned; re-run with smaller output. Cookie headers are redacted from
   the first credential-looking pair to the end of the header,
@@ -277,7 +287,9 @@ get to un-deny your `.env`.
 | Key | Default | Meaning |
 |---|---|---|
 | `budget.session_cap_tokens` | `0` (no cap) | Measured-token cap per session; past it, calls are denied |
+| `budget.session_cap_usd` | `0` (no cap) | USD cap per session at your `prices.toml` rates; unenforced without a usable price row for every model in the session |
 | `budget.warn_at_percent` | `80` | Warn once at this percent of the cap |
+| `report.tz_offset_hours` | unset (UTC) | Report day-boundary offset, whole hours `-12..+14` (e.g. `+7`); `--tz` flag overrides |
 | `loop.max_identical_calls` | `4` | Identical tool calls without a changed result before the loop stop |
 | `hook.fail_closed` | `false` | Block malformed hook payloads instead of passing them |
 | `hook.injection_mode` | `"flag"` | `"flag"` warns on injection-like tool output; `"off"` disables the check |
