@@ -13,8 +13,8 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-GATE0 = "/home/hatch/workspace/bloodwall-gate0"
-CLAUDE = os.path.join(GATE0, "claude-cli/node_modules/.bin/claude")
+GATE0 = os.environ.get("BLOODWALL_GATE0", "/home/hatch/workspace/bloodwall-gate0")
+CLAUDE = os.environ.get("CLAUDE_BIN", os.path.join(GATE0, "claude-cli/node_modules/.bin/claude"))
 HARNESS = os.path.join(REPO, "tests/harness")
 SECRET = "sk_" + "live_" + "step1fixture1234567890abcd"
 
@@ -63,7 +63,7 @@ def run_scenario(name, port, extra_args):
                         tool_results.append(json.dumps(block))
         joined = "\n".join(tool_results)
         redacted = "[bloodwall: redacted stripe-secret-key]" in joined
-        leaked = SECRET in joined or "harnessfixture" in joined
+        leaked = any(x in joined for x in (SECRET, "harnessfixture", "gate0fixture", "step1fixture"))
         note = "bloodwall redacted" in body
         if name == "pre-deny":
             denied = "bloodwall blocked reading a credential file" in joined
@@ -71,17 +71,27 @@ def run_scenario(name, port, extra_args):
             return denied and not leaked
         if name == "ask":
             kept = os.path.exists(os.path.join(HARNESS, "work/src/keep.txt"))
-            asked = "bloodwall" in joined or "permission" in joined.lower()
+            asked = "bloodwall" in joined
             print(f"{name}: not_executed={kept} surfaced={asked}")
             return kept and asked
         print(f"{name}: tool_result redacted={redacted} secret_leaked={leaked} "
               f"additionalContext={note}")
-        return redacted and not leaked
+        return redacted and not leaked and note
     finally:
         mock.terminate()
+        try:
+            mock.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            mock.kill()
 
 
 def main():
+    # Fixtures are created, not assumed (re-audit 4).
+    os.makedirs(os.path.join(HARNESS, "work/src"), exist_ok=True)
+    with open(os.path.join(HARNESS, "work/secret.txt"), "w") as f:
+        f.write("STRIPE_SECRET_KEY=" + SECRET + "\n")
+    with open(os.path.join(HARNESS, "work/src/keep.txt"), "w") as f:
+        f.write("keep\n")
     ok = True
     ok &= run_scenario("bash", 18941, ["--allowedTools", "Bash"])
     ok &= run_scenario("read", 18942, ["--allowedTools", "Read"])
@@ -92,7 +102,8 @@ def main():
     ok &= run_scenario("ask", 18945, ["--allowedTools", "Bash"])
     ok &= run_scenario("mcp", 18943, [
         "--allowedTools", "mcp__gate0__leak",
-        "--mcp-config", os.path.join(GATE0, "work/mcp.json"),
+        "--mcp-config", os.environ.get(
+            "BLOODWALL_MCP_CONFIG", os.path.join(GATE0, "work/mcp.json")),
     ])
     print("HARNESS", "PASS" if ok else "FAIL")
     return 0 if ok else 1
