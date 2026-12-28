@@ -25,7 +25,7 @@
 <meta name="theme-color" content="#090909">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 5 C50 5 15 45 15 65 a35 35 0 0 0 70 0 C85 45 50 5 50 5Z' fill='%23ff1739'/%3E%3C/svg%3E">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"bloodwall","applicationCategory":"SecurityApplication","operatingSystem":"Linux","softwareVersion":"0.2.0","description":"Local single-binary hook for coding agents, written in Blood: secret redaction in tool output, credential-read denial, loop and token-budget guard, MCP and skill scanning with hash-pins, measured token reporting. No account, no telemetry, no network calls.","url":"https://yanstd.dev/bloodwall/","downloadUrl":"https://github.com/yanstd888/bloodwall/releases","codeRepository":"https://github.com/yanstd888/bloodwall","programmingLanguage":"Blood","license":"https://opensource.org/licenses/MIT","author":{"@type":"Person","name":"Muhammad Dian","url":"https://github.com/yanstd888"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"bloodwall","applicationCategory":"SecurityApplication","operatingSystem":"Linux, macOS, Windows","softwareVersion":"0.2.0","description":"Local single-binary hook for coding agents, written in Blood: secret redaction in tool output, credential-read denial, loop and token-budget guard, MCP and skill scanning with hash-pins, measured token reporting. No account, no telemetry, no network calls.","url":"https://yanstd.dev/bloodwall/","downloadUrl":"https://github.com/yanstd888/bloodwall/releases","codeRepository":"https://github.com/yanstd888/bloodwall","programmingLanguage":"Blood","license":"https://opensource.org/licenses/MIT","author":{"@type":"Person","name":"Muhammad Dian","url":"https://github.com/yanstd888"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 </script>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
@@ -237,7 +237,7 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <li><b>Budget counts tokens, not dollars.</b> No price table is invented and no savings percentage is claimed.</li>
 <li><b>Symlink targets</b> are resolved for Read/Edit/Write and shell readers in the audit build; nonexistent paths are judged lexically. Loop fingerprints compare raw argument JSON.</li>
 <li><b>Old transcripts</b> may still hold pre-bloodwall output. <code>doctor</code> warns; bloodwall does not rewrite history.</li>
-<li><b>Linux x86_64 and arm64 binaries</b> in v0.2.0 (arm64 cross-compiled, QEMU smoke-tested). macOS and Windows are in CI; no binary or claim until that matrix is green.</li>
+<li><b>Four platform binaries</b> in v0.2.0: Linux x86_64, Linux arm64, macOS arm64, Windows x86_64, built and smoke-tested in CI on each platform.</li>
 </ul>
 </div></div></section>
 
@@ -261,9 +261,9 @@ secrets redacted: 1 · deny 1 · loop stopped 1</pre>
 <details><summary>Which coding agents does it support?</summary><p>Claude Code hooks are verified against real Claude Code 2.1.358 with a local mock Anthropic server. OpenCode gets config generation today; wiring its hook surface waits until it can be verified the same way rather than promised from a spec sheet.</p></details>
 <details><summary>Is it a proxy or gateway?</summary><p>No. It is a hook. It never terminates TLS and never holds your API keys, because Blood is pre-alpha and its TLS and crypto are unaudited. Gateway routing belongs to a local gateway such as 9RouterX.</p></details>
 <details><summary>How fast is the hook?</summary><p>Typical p50 cost is about 2–4 ms for payloads up to 16 KiB including process spawn. In v0.1.0, 256 KiB PostToolUse ran p50 about 58–73 ms and missed the 50 ms p95 target. The audit build re-ran the same corpus at p50 12.81 ms / p95 16.68 ms; both numbers stay published.</p></details>
-<details><summary>Which platforms have a binary?</summary><p>Linux x86_64 and Linux arm64 in v0.2.0, both with a generic CPU floor. The arm64 build is cross-compiled and smoke-tested under QEMU; native arm64 proof runs in CI. macOS arm64 and Windows x86_64 build and test in the same CI matrix, but no release binary is published for them until it is green.</p></details>
+<details><summary>Which platforms have a binary?</summary><p>Linux x86_64, Linux arm64, macOS arm64, and Windows x86_64 in v0.2.0, all with a generic CPU floor and built by CI on their own platform. Blood calls the Windows target experimental upstream.</p></details>
 <details><summary>What happens when bloodwall crashes?</summary><p>The hook fails open and the agent runs normally. A guard that breaks your session gets uninstalled, so it is built to disappear on error.</p></details>
-<details><summary>How do I relax a blocked path?</summary><p>Per project in <code>.bloodwall.toml</code> (<code>allow_paths</code>). Turning off provider-key redaction requires an explicit config line that <code>doctor</code> flags as a warning.</p></details>
+<details><summary>How do I relax a blocked path?</summary><p>Only in your user-level <code>~/.bloodwall/config.toml</code> (<code>allow_paths</code>); a project <code>.bloodwall.toml</code> can only tighten policy, never relax it, so a cloned repo cannot unblock its own credential files. Provider-key (Tier A) redaction cannot be turned off.</p></details>
 </div></section>
 
 <div class="final"><div class="wrap">
