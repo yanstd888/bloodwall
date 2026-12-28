@@ -15,7 +15,7 @@ the generator plus seed, not a file of secrets.
 Usage: python3 benchmark/run_benchmark.py [path-to-bloodwall-binary]
 Writes benchmark/results.json and prints a summary.
 """
-import json, os, random, statistics, subprocess, sys, tempfile, time
+import hashlib, json, math, os, random, shutil, statistics, subprocess, sys, tempfile, time
 
 SEED = 20261228
 CORPUS = "corpus-v1"
@@ -103,7 +103,7 @@ def hook(payload, home):
     env = dict(os.environ, BLOODWALL_HOME=home)
     t0 = time.perf_counter()
     r = subprocess.run([BIN, "hook"], input=json.dumps(payload).encode(),
-                       capture_output=True, env=env)
+                       capture_output=True, env=env, timeout=30)
     return r, (time.perf_counter() - t0) * 1000
 
 def post_payload(text):
@@ -115,17 +115,30 @@ def post_payload(text):
 
 def pct(xs, q):
     xs = sorted(xs)
-    return xs[min(len(xs) - 1, int(q * len(xs)))]
+    return xs[max(0, min(len(xs) - 1, math.ceil(q * len(xs)) - 1))]
+
+TEMPS = []
+def mktemp(prefix):
+    d = tempfile.mkdtemp(prefix=prefix)
+    TEMPS.append(d)
+    return d
 
 def main():
-    home = tempfile.mkdtemp(prefix="bloodwall-bench-")
-    results = {"corpus": CORPUS, "seed": SEED, "binary": BIN,
+    home = mktemp("bloodwall-bench-")
+    results = {"corpus": CORPUS, "seed": SEED, "binary": os.path.basename(BIN),
                "binary_bytes": os.path.getsize(BIN)}
 
     # Q2 recall per tier: one secret per payload, embedded in log text.
     per_tier = {}
     failures = []
-    for tier, kind, value in positives():
+    corpus_items = positives()
+    digest = hashlib.sha256()
+    for tier, kind, value in corpus_items:
+        digest.update(f"{tier}\0{kind}\0{value}\n".encode())
+    for line in NEGATIVES:
+        digest.update(f"neg\0{line}\n".encode())
+    results["corpus_sha256"] = digest.hexdigest()
+    for tier, kind, value in corpus_items:
         text = f"2026-12-28 INFO worker started\nconfig loaded value={value} done\n"
         r, _ = hook(post_payload(text), home)
         out = r.stdout.decode()
@@ -162,7 +175,7 @@ def main():
     results["precision"] = {
         "negative_fixtures": len(NEGATIVES), "negative_false_positives": fp,
         "clean_lines": 10000, "clean_chunks_flagged": clean_fp,
-        "false_positive_per_10k_clean_lines": clean_fp,
+        "clean_chunks_flagged_per_10k_lines": clean_fp,
     }
 
     # Q1 latency: Pre/Post, buckets, 200 warm calls each.
@@ -189,7 +202,7 @@ def main():
     cold = []
     filler = ("x" * 63 + "\n") * 256
     for _ in range(20):
-        h = tempfile.mkdtemp(prefix="bloodwall-cold-")
+        h = mktemp("bloodwall-cold-")
         _, ms = hook(post_payload(filler), h)
         cold.append(ms)
     lat["post_16kib_cold_fresh_state"] = {
@@ -198,7 +211,7 @@ def main():
     results["latency"] = lat
 
     # Scan latency: fixture dir with 50 files.
-    scan_dir = tempfile.mkdtemp(prefix="bloodwall-scan-")
+    scan_dir = mktemp("bloodwall-scan-")
     for i in range(50):
         with open(os.path.join(scan_dir, f"SKILL-{i}.md"), "w") as f:
             f.write("# Skill\nSummarize the file the user gives you.\n" * 20)
@@ -206,7 +219,7 @@ def main():
     times = []
     for _ in range(50):
         t0 = time.perf_counter()
-        subprocess.run([BIN, "scan", scan_dir], capture_output=True, env=env)
+        subprocess.run([BIN, "scan", scan_dir], capture_output=True, env=env, timeout=30)
         times.append((time.perf_counter() - t0) * 1000)
     results["scan_50_files"] = {"n": len(times),
                                 "p50_ms": round(pct(times, .50), 2),
@@ -219,8 +232,12 @@ def main():
         "competitors": "RTK/Headroom/agent-warden not run on this corpus for v0.1.0",
     }
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results.json")
-    with open(out, "w") as f:
+    tmp_out = out + ".tmp"
+    with open(tmp_out, "w") as f:
         json.dump(results, f, indent=2)
+    os.replace(tmp_out, out)
+    for d in TEMPS:
+        shutil.rmtree(d, ignore_errors=True)
     print(json.dumps(results, indent=2))
 
 if __name__ == "__main__":
