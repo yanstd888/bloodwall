@@ -16,11 +16,13 @@ session token spend get a brake, and MCP servers and skills are
 scanned and hash-pinned before you install them. No account, no
 telemetry, and this build makes no network calls at all.
 
-> Status: **v0.3.0, four platforms.** This release ships
-> the five full re-audit repetitions run after v0.2.0
-> (reports `REAUDIT-1.md` to `REAUDIT-5.md`); the
-> downloadable binaries include that hardening, and
-> `bloodwall version` reports `0.3.0`. Linux x86_64 is verified
+> Status: **v0.3.1, four platforms.** A small release:
+> verified install scripts, release provenance
+> attestation, a demo GIF, and the Claude Code harness
+> running weekly in CI, on top of the five re-audit
+> repetitions shipped in v0.3.0 (reports `REAUDIT-1.md`
+> to `REAUDIT-5.md`). `bloodwall version` reports
+> `0.3.1`. Linux x86_64 is verified
 > against real Claude Code 2.1.358 with a local mock Anthropic
 > server. Linux arm64, macOS arm64, and Windows x86_64 build,
 > test, and smoke-run green in CI, and the release binaries are
@@ -53,7 +55,7 @@ binary for your platform, verifies it against the release
 in `~/.local/bin/bloodwall`. Read it before piping it into a
 shell; that advice applies to every installer, this one
 included. It lives in this repo as `install.sh`, and the
-pinned-version form is `sh install.sh v0.3.0`. Add `--init`
+pinned-version form is `sh install.sh v0.3.1`. Add `--init`
 if you also want it to merge the hooks and run `doctor`.
 
 ```sh
@@ -87,10 +89,10 @@ the hook.
 Linux:
 
 ```sh
-grep 'bloodwall-v0.3.0-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.0-linux-x86_64
+grep 'bloodwall-v0.3.1-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.1-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.0-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.1-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init    # merges hooks into Claude Code settings, with backup
 bloodwall doctor  # read-only check that everything is wired up
 ```
@@ -98,21 +100,21 @@ bloodwall doctor  # read-only check that everything is wired up
 macOS (same flow, `shasum` instead of `sha256sum`):
 
 ```sh
-grep 'bloodwall-v0.3.0-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.0-macos-arm64
+grep 'bloodwall-v0.3.1-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.3.1-macos-arm64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.0-macos-arm64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.1-macos-arm64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
 Windows (PowerShell; compare the printed hash with the
-`bloodwall-v0.3.0-windows-x86_64.exe` line in `SHA256SUMS.txt`,
+`bloodwall-v0.3.1-windows-x86_64.exe` line in `SHA256SUMS.txt`,
 then rename the file to `bloodwall.exe` in a folder on your
 `PATH`):
 
 ```powershell
-(Get-FileHash .\bloodwall-v0.3.0-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.0-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+(Get-FileHash .\bloodwall-v0.3.1-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.3.1-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
 bloodwall init; bloodwall doctor
 ```
 

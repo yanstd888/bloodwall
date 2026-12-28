@@ -15,8 +15,9 @@ open once a fix exists; credit is given unless you ask otherwise.
 | Version | Supported |
 | --- | --- |
 | `main` | Yes — fixes land here first |
-| v0.3.0 (latest release) | Yes |
-| v0.2.0 and earlier | No — upgrade to v0.3.0 or build from main |
+| v0.3.1 (latest release) | Yes |
+| v0.3.0 | Yes — security fixes only |
+| v0.2.0 and earlier | No — upgrade to v0.3.1 or build from main |
 
 v0.3.0 ships the re-audit 1-5 hardening that v0.2.0
 predates, so a report against an older binary may already

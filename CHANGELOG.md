@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.3.1 — 2026-12-28
+
+Small release, no behaviour change in the hook itself.
+Everything here is about getting the binary onto a machine
+safely and proving it stays honest.
+
+- Verified install scripts: `install.sh` (Linux/macOS) and
+  `install.ps1` (Windows) download the release binary,
+  verify it against `SHA256SUMS.txt` (a mismatch installs
+  nothing), and put it on `PATH` as `bloodwall`. Tested
+  against the v0.3.0 release, including a tampered-asset
+  rejection.
+- Release provenance: each binary now carries a GitHub
+  build-provenance attestation, checkable with
+  `gh attestation verify --repo yanstd888/bloodwall`.
+- Demo GIF in the README and on the site, rendered from
+  the real `demo.sh` output.
+- The Claude Code harness (real Claude Code 2.1.358, local
+  mock server, five scenarios) now runs weekly in CI
+  instead of only by hand; first dispatched run passed.
+- `CONTRIBUTING.md`, issue and PR templates, and
+  Dependabot for GitHub Actions.
+
 ## v0.3.0 — 2026-12-28
 
 Five full re-audit repetitions after v0.2.0, critical/high
