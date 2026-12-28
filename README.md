@@ -13,11 +13,9 @@ session cost get a brake, and MCP servers and skills get scanned
 before you install them. No account, no telemetry, no network calls
 you did not ask for.
 
-> Status: **MVP steps 1-3 built, v0.1 in progress.** The CLI, the
-> PreToolUse guard, the PostToolUse redaction hook, `scan` with
-> hash-pins, and `report` work today (see below). `init`, `setup`,
-> and `doctor` are not implemented yet and say so when called.
-> Star/watch if you want the v0.1 announcement.
+> Status: **MVP steps 1-4 built, v0.1 in progress.** The full
+> command surface works today (see below); benchmark, demo, and
+> the v0.1.0 release are step 5. Star/watch for the announcement.
 
 ## Proven so far (gate 0, 2026-12-28)
 
@@ -34,7 +32,7 @@ you did not ask for.
 - `blood test` 5/5, `blood check` and `blood lint` clean, built
   with Blood 0.0.25.
 
-## What works today (step 1, 2026-12-28)
+## Step 1 additions (2026-12-28)
 
 - `bloodwall hook` redacts secrets from Claude Code PostToolUse
   payloads (shell, file-read, and MCP tool results), returning
@@ -61,7 +59,7 @@ you did not ask for.
   fixture yet, so they are not replaced), injection quarantine,
   and the commands below.
 
-## What works today (step 2, 2026-12-28)
+## Step 2 additions (2026-12-28)
 
 - PreToolUse guard: reading a clear credential file (`.env*` except
   `.env.example`, `~/.ssh/`, `~/.aws/credentials`, `*.pem`, `id_*`,
@@ -102,7 +100,7 @@ you did not ask for.
   budget reads the whole transcript each call until incremental
   offsets land with `report`.
 
-## What works today (step 3, 2026-12-28)
+## Step 3 additions (2026-12-28)
 
 - `bloodwall scan [PATH...]` checks MCP configs, `SKILL.md`,
   `AGENTS.md`, and agent settings before you install them: embedded
@@ -129,13 +127,33 @@ you did not ask for.
 - 34 package tests, binary 514,672 bytes. Day boundaries in
   `report --days` are UTC for now and labeled as such.
 
+## Step 4 additions (2026-12-28)
+
+- `bloodwall init [--project]` installs the Pre/PostToolUse hooks
+  into Claude Code settings, merging with your existing hooks,
+  backing the file up first, and staying idempotent across runs.
+  Invalid JSON settings are refused, never overwritten.
+  `init --remove` uninstalls only bloodwall's entries. A default
+  `~/.bloodwall/config.toml` is created if absent.
+- `bloodwall setup` generates agent config from equal-footing,
+  opt-in presets: 9RouterX local, SUPERTOKEN, another
+  OpenAI-compatible provider, or manual. OpenCode V1/V2 schemas
+  are detected and merged with backup; API keys are written only
+  as `{env:...}` references. For Claude Code it prints the env
+  lines for you to run yourself. No endpoint is changed silently,
+  and this build makes no network calls at all.
+- `bloodwall doctor` verifies the installed hooks, binary path,
+  config, events, and pins, and warns that old transcripts may
+  still hold pre-bloodwall tool output. It changes nothing.
+- Verified end to end: settings produced by `init` drove the real
+  Claude Code 2.1.358 mock harness (Bash/Read/MCP redaction,
+  `.env` denied, destructive `rm` asked), then `init --remove`
+  left the settings clean. 37 package tests, binary 609,328 bytes.
+
 ## What v0.1 will add
 
 ```text
-bloodwall init     install the Claude Code hook + config
-bloodwall setup    generate agent config (9RouterX local, SUPERTOKEN,
-                   other provider, or manual — equal footing, opt-in)
-bloodwall doctor   verify installation, hook, versions
+benchmark + demo + v0.1.0 release binaries with checksums
 ```
 
 Design rules that will not change:
