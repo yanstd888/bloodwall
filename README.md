@@ -226,8 +226,13 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
 
 - Output from a failed tool call cannot be rewritten through the
   hook. PreToolUse blocking is the main defense there.
-- Injection detection is heuristic, and hook quarantine is not
-  built yet. Nothing here blocks every injection.
+- Injection detection is heuristic and flag-only: tool output
+  scoring 5+ on weighted signals (instruction override,
+  credential request, exfiltration, role impersonation,
+  hidden unicode) gets an untrusted-content warning to the
+  model and a `quarantine` event. The content itself is not
+  wrapped or removed yet, and nothing here blocks every
+  injection. Disable with `hook.injection_mode = "off"`.
 - SUPERTOKEN `st-` keys have no dedicated pattern yet: the
   exact key shape is unverified, so none is guessed. A bare
   `st-...` token in output passes through; one sitting in a
@@ -276,6 +281,7 @@ get to un-deny your `.env`.
 | `budget.warn_at_percent` | `80` | Warn once at this percent of the cap |
 | `loop.max_identical_calls` | `4` | Identical tool calls without a changed result before the loop stop |
 | `hook.fail_closed` | `false` | Block malformed hook payloads instead of passing them |
+| `hook.injection_mode` | `"flag"` | `"flag"` warns on injection-like tool output; `"off"` disables the check |
 | `allow_paths` | `[]` | Paths you explicitly allow (your config only, never project config) |
 
 Provider-key (Tier A) redaction cannot be turned off; a

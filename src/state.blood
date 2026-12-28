@@ -717,9 +717,15 @@ fn handle_post(payload: str, home: str, session: str, tool: str) -> Option<str> 
         let result_hash = bloodwall.policy.fingerprint(response_raw)
         append_line(session_path(home, session), "result ${fp} ${result_hash}")
     }
-    let processed = bloodwall.hook.process_full(payload)
+    let cfg_post = load_config(home, field_or(payload, "cwd", ""))
+    let processed = bloodwall.hook.process_full(payload, cfg_post.injection_off == false)
+    if processed.inject_score >= bloodwall.inject.threshold() {
+        record_event(home, session, "quarantine", tool, std.text.join(processed.inject_signals, ","), "flag-only score ${processed.inject_score}; content unchanged")
+    }
     if processed.output is .Some(text) {
-        record_event(home, session, "redact", tool, std.text.join(processed.kinds, ","), "bytes ${processed.response_len} -> ${processed.redacted_len}")
+        if processed.kinds.len() > 0 {
+            record_event(home, session, "redact", tool, std.text.join(processed.kinds, ","), "bytes ${processed.response_len} -> ${processed.redacted_len}")
+        }
         return .Some(text)
     }
     if response_raw.len() > 0 && processed.shape_known == false {

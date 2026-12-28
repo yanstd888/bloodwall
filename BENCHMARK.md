@@ -206,8 +206,11 @@ not smoothed.
 - **Q4 task success** — needs repeated model runs with and
   without bloodwall (§24.5). Not run yet. The Claude Code mock
   harness proves the hook mechanism, not task outcomes.
-- **Injection recall** — hook quarantine is not built yet; `scan`
-  findings are heuristic and unbenchmarked.
+- **Injection flagging** — flag-only since Unreleased: synthetic
+  corpus 6/6 positive flagged, 8/8 negative clean. Whole-file
+  self-scan of this repo flags 10/52 files, all security docs or
+  source quoting attack phrases, which is the expected false-
+  positive class. Real-session FP rate is unmeasured.
 - **Competitors** — RTK, Headroom, and agent-warden were not run
   on this corpus. No comparative claim is made.
 - **macOS arm64 latency** — not benchmarked; the numbers above
