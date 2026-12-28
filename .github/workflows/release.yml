@@ -139,7 +139,25 @@ jobs:
           EXT=""
           [ "$RUNNER_OS" = "Windows" ] && EXT=".exe"
           blood build -o "dist/bloodwall-${TAG}-${{ matrix.label }}${EXT}"
-          "dist/bloodwall-${TAG}-${{ matrix.label }}${EXT}" version
+          # The binary's own reported version must equal the tag
+          # (re-audit 5, C1). Version lives in TWO places that
+          # must be bumped together: package.blood `version`
+          # (checked against the tag above) and src/main.blood
+          # `VERSION` (what `bloodwall version` prints; on main
+          # it carries a +main suffix). Bumping only
+          # package.blood would ship a binary that still calls
+          # itself e.g. 0.2.0+main under a newer tag; fail here
+          # instead of publishing that.
+          BIN="dist/bloodwall-${TAG}-${{ matrix.label }}${EXT}"
+          REPORTED="$("$BIN" version)"
+          echo "$REPORTED"
+          case "$REPORTED" in
+            "bloodwall ${TAG#v} (ruleset "*) ;;
+            *)
+              echo "binary reports '$REPORTED' but tag is $TAG;" >&2
+              echo "bump BOTH package.blood version and src/main.blood VERSION (drop the +main suffix) to ${TAG#v}" >&2
+              exit 1 ;;
+          esac
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

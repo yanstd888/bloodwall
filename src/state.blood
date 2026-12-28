@@ -6,18 +6,58 @@ namespace bloodwall.state
 // budget guard. Every failure here fails open: the hook returns no
 // output and exit 0 unless a valid deny/ask decision was reached.
 
-pub fn home_dir() -> str needs { std.sys.Env } {
-    let override = std.sys.Env.var("BLOODWALL_HOME")
-    if override is .Some(dir) {
-        if dir.len() > 0 {
-            return dir
+// Absolute home spellings only (re-audit 5): a relative HOME
+// would resolve state/settings against each session's cwd,
+// and an empty home used to produce "/.claude" (root) or a
+// cwd-relative ".bloodwall" an attacker repo could plant.
+// "" means "no home known"; CLI commands fail clearly on it
+// and the hook runs without state instead of writing there.
+pub fn is_absolute_home(path: str) -> bool {
+    if path.starts_with("/") || path.starts_with("\\\\") {
+        return path.len() > 1
+    }
+    // Windows drive: C:/... or C:\...
+    if path.len() > 2 && path.byte(1) == 58 &&
+        (path.byte(2) == 47 || path.byte(2) == 92) {
+        let drive = path.byte(0)
+        return (drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)
+    }
+    false
+}
+
+pub fn resolve_user_home(home: str, profile: str, drive: str, path: str) -> str {
+    if is_absolute_home(home) {
+        return home.clone()
+    }
+    if is_absolute_home(profile) {
+        return profile.clone()
+    }
+    if drive.len() > 0 && path.len() > 0 {
+        let joined = "${drive}${path}"
+        if is_absolute_home(joined) {
+            return joined
         }
     }
-    let home = user_home()
-    if home.len() > 0 {
-        return "${home}/.bloodwall"
+    ""
+}
+
+pub fn resolve_state_home(override: str, user: str) -> str {
+    if override.len() > 0 {
+        return override.clone()
     }
-    ".bloodwall"
+    if user.len() > 0 {
+        return "${user}/.bloodwall"
+    }
+    ""
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    let override = std.sys.Env.var("BLOODWALL_HOME")
+    let over = ""
+    if override is .Some(dir) {
+        over = dir
+    }
+    resolve_state_home(over, user_home())
 }
 
 // Home directory per platform: HOME on POSIX, USERPROFILE on
@@ -25,28 +65,27 @@ pub fn home_dir() -> str needs { std.sys.Env } {
 // as the older Windows fallback. Forward slashes are accepted by
 // Windows file APIs, so joined paths keep "/" everywhere.
 pub fn user_home() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME")
-    if home is .Some(dir) {
-        if dir.len() > 0 {
-            return dir
-        }
+    let home = ""
+    let home_var = std.sys.Env.var("HOME")
+    if home_var is .Some(dir) {
+        home = dir
     }
-    let profile = std.sys.Env.var("USERPROFILE")
-    if profile is .Some(dir) {
-        if dir.len() > 0 {
-            return dir
-        }
+    let profile = ""
+    let profile_var = std.sys.Env.var("USERPROFILE")
+    if profile_var is .Some(dir) {
+        profile = dir
     }
-    let drive = std.sys.Env.var("HOMEDRIVE")
-    let path = std.sys.Env.var("HOMEPATH")
-    if drive is .Some(d) {
-        if path is .Some(p) {
-            if d.len() > 0 && p.len() > 0 {
-                return "${d}${p}"
-            }
-        }
+    let drive = ""
+    let drive_var = std.sys.Env.var("HOMEDRIVE")
+    if drive_var is .Some(dir) {
+        drive = dir
     }
-    ""
+    let path = ""
+    let path_var = std.sys.Env.var("HOMEPATH")
+    if path_var is .Some(dir) {
+        path = dir
+    }
+    resolve_user_home(home, profile, drive, path)
 }
 
 // Missing vs unreadable must never merge (re-audit 1, C1): an
@@ -226,6 +265,9 @@ pub fn path_info(path: str) -> PathInfo needs { std.sys.Fs } {
 }
 
 fn append_line(path: str, line: str) needs { std.sys.Fs } {
+    if path.len() == 0 {
+        return
+    }
     // Planted symlinks/FIFOs in the state dir must not redirect
     // appends or get chmodded (re-audit 4).
     let existing = path_info(path)
@@ -280,6 +322,9 @@ fn tighten_dir(path: str) needs { std.sys.Fs } {
 }
 
 pub fn ensure_dirs(home: str) needs { std.sys.Fs } {
+    if home.len() == 0 {
+        return
+    }
     let made = try std.sys.Fs.make_dir_all(home)
     if made is .Ok(_) {
         tighten_dir(home)
@@ -315,6 +360,9 @@ fn redact_fully(text: str) -> str {
 }
 
 pub fn record_event(home: str, session: str, event: str, tool: str, kind: str, detail: str) needs { std.sys.Fs, std.sys.Clock } {
+    if home.len() == 0 {
+        return
+    }
     ensure_dirs(home)
     // Reasons can embed command fragments; never persist a secret
     // that happened to ride along in one (BW1-06).
@@ -344,9 +392,11 @@ fn rotate_if_large(path: str, limit: u64) needs { std.sys.Fs } {
 
 fn load_config(home: str, cwd: str) -> bloodwall.policy.Config needs { std.sys.Fs } {
     let cfg = bloodwall.policy.default_config()
-    let global = read_opt("${home}/config.toml")
-    if global is .Some(text) {
-        cfg = bloodwall.policy.parse_config(text, move cfg)
+    if home.len() > 0 {
+        let global = read_opt("${home}/config.toml")
+        if global is .Some(text) {
+            cfg = bloodwall.policy.parse_config(text, move cfg)
+        }
     }
     if cwd.len() > 0 {
         let project = read_opt("${cwd}/.bloodwall.toml")
@@ -602,12 +652,14 @@ fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> n
     // 2) loop guard
     let fp = bloodwall.policy.call_fingerprint(tool, input_raw)
     ensure_dirs(home)
-    let log_path = session_path(home, session)
-    rotate_if_large(log_path, 1048576)
+    let log_path = if home.len() > 0 { session_path(home, session) } else { "" }
     let log_text = ""
-    let existing = read_opt(log_path)
-    if existing is .Some(text) {
-        log_text = text
+    if log_path.len() > 0 {
+        rotate_if_large(log_path, 1048576)
+        let existing = read_opt(log_path)
+        if existing is .Some(text) {
+            log_text = text
+        }
     }
     if cfg.max_identical_calls > 0 && loop_count(log_text, fp) >= cfg.max_identical_calls {
         let loop_decision = bloodwall.policy.deny("loop", "bloodwall stopped a runaway loop: ${tool} was called with identical arguments ${cfg.max_identical_calls} times in this session without a changed result. Change the approach, or raise loop.max_identical_calls in ~/.bloodwall/config.toml.")
@@ -660,7 +712,7 @@ fn handle_post(payload: str, home: str, session: str, tool: str) -> Option<str> 
         response_missing = false
     }
     ensure_dirs(home)
-    if input_raw.len() > 0 && response_raw.len() > 0 {
+    if home.len() > 0 && input_raw.len() > 0 && response_raw.len() > 0 {
         let fp = bloodwall.policy.call_fingerprint(tool, input_raw)
         let result_hash = bloodwall.policy.fingerprint(response_raw)
         append_line(session_path(home, session), "result ${fp} ${result_hash}")
@@ -747,4 +799,21 @@ test "reaudit3 payload malformed classification" {
     assert payload_malformed("{\"hook_event_name\":\"PreToolUse\",\"hook_event_name\":\"PreToolUse\"}")
     assert payload_malformed("{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}") == false
     assert payload_malformed("{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_response\":{\"stdout\":\"ok\"}}") == false
+}
+
+test "reaudit5 home resolution never root or cwd relative" {
+    assert resolve_user_home("/home/u", "", "", "") == "/home/u"
+    assert resolve_user_home("", "C:\\Users\\u", "", "") == "C:\\Users\\u"
+    assert resolve_user_home("", "", "C:", "\\Users\\u") == "C:\\Users\\u"
+    assert resolve_user_home("", "", "", "") == ""
+    assert resolve_user_home("relative/home", "", "", "") == ""
+    assert resolve_user_home("/", "", "", "") == ""
+    assert resolve_user_home("", "\\\\server\\share\\u", "", "") == "\\\\server\\share\\u"
+    assert resolve_state_home("", "/home/u") == "/home/u/.bloodwall"
+    assert resolve_state_home("/tmp/state", "") == "/tmp/state"
+    assert resolve_state_home("", "") == ""
+    assert is_absolute_home("/home/u")
+    assert is_absolute_home("C:/Users/u")
+    assert is_absolute_home("home/u") == false
+    assert is_absolute_home("") == false
 }

@@ -476,8 +476,133 @@ pub fn obj_get(value: Value, key: str) -> Option<Value> {
 
 pub const MATCHER: str = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
 
+// Release binary names (re-audit 5, B1): the README install
+// flow downloads e.g. bloodwall-v0.2.0-linux-x86_64 and runs
+// ./bloodwall-v0.2.0-linux-x86_64 init, so that exact shape
+// must be recognized as ours. The pattern is deliberately
+// narrow so a foreign command cannot mimic it: numeric dotted
+// version (no leading zeros, no prerelease suffix), one known
+// platform, .exe only (and required) for windows-x86_64.
+pub fn is_release_binary_name(name: str) -> bool {
+    let base = name.clone()
+    let has_exe = base.ends_with(".exe")
+    if has_exe {
+        base = base[0..base.len() - 4].clone()
+    }
+    if base.starts_with("bloodwall-v") == false {
+        return false
+    }
+    let rest = base[11..base.len()].clone()
+    let platforms: Vec<str> = ["linux-x86_64", "linux-arm64", "macos-arm64", "windows-x86_64"]
+    let version = ""
+    let platform = ""
+    let i: u64 = 0
+    while (i < platforms.len()) {
+        let item = platforms.get_view(i)
+        if item is .Some(candidate) {
+            let suffix = "-${candidate}"
+            if rest.ends_with(suffix) && rest.len() > suffix.len() {
+                version = rest[0..rest.len() - suffix.len()].clone()
+                platform = candidate.to_owned()
+            }
+        }
+        i += 1
+    }
+    if version.len() == 0 {
+        return false
+    }
+    if platform == "windows-x86_64" {
+        if has_exe == false {
+            return false
+        }
+    } else if has_exe {
+        return false
+    }
+    let parts = version.split(".")
+    if parts.len() < 2 || parts.len() > 4 {
+        return false
+    }
+    let j: u64 = 0
+    while (j < parts.len()) {
+        let part = parts.get_view(j)
+        if part is .Some(seg) {
+            if seg.len() == 0 || seg.len() > 6 {
+                return false
+            }
+            if seg.len() > 1 && seg.starts_with("0") {
+                return false
+            }
+            let k: u64 = 0
+            while (k < seg.len()) {
+                let b = seg.byte(k)
+                if b < 48 || b > 57 {
+                    return false
+                }
+                k += 1
+            }
+        } else {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+// Sortable key for choosing the newest release binary when a
+// download directory holds several versions (re-audit 5).
+pub fn release_version_key(name: str) -> str {
+    if is_release_binary_name(name) == false {
+        return ""
+    }
+    let base = name.clone()
+    if base.ends_with(".exe") {
+        base = base[0..base.len() - 4].clone()
+    }
+    let rest = base[11..base.len()].clone()
+    let dash = rest.len()
+    let i: u64 = 0
+    while (i < rest.len()) {
+        if rest.byte(i) == 45 {
+            dash = i
+            break
+        }
+        i += 1
+    }
+    let version = rest[0..dash].clone()
+    let parts = version.split(".")
+    let out = std.bytes.Bytes.new()
+    let j: u64 = 0
+    while (j < 4) {
+        let seg = "0"
+        if j < parts.len() {
+            let part = parts.get_view(j)
+            if part is .Some(v) {
+                seg = v.to_owned()
+            }
+        }
+        let pad: u64 = 6 - seg.len()
+        while (pad > 0) {
+            out.push_byte(48)
+            pad -= 1
+        }
+        out.push_str(seg)
+        out.push_byte(46)
+        j += 1
+    }
+    let rendered = try out.to_str()
+    if rendered is .Ok(t) {
+        return t
+    }
+    ""
+}
+
+pub fn is_bloodwall_binary_name(name: str) -> bool {
+    name == "bloodwall" || name == "bloodwall.exe" || is_release_binary_name(name)
+}
+
 // Strict recognition (audit round 2, BW2-08/09): exactly
-// "bloodwall hook" or "<path>/bloodwall hook" with no shell
+// "bloodwall hook", "<path>/bloodwall hook", or the same with
+// a release binary name (re-audit 5, B1), with no shell
 // metacharacters. A foreign command that merely contains the
 // text (echo bloodwall hook, /x/bloodwall hook; rm ...) is not
 // ours: doctor must not count it and remove must not delete it.
@@ -485,39 +610,55 @@ pub const MATCHER: str = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
 // and a quoted path (C:\Program Files\...) with the quote closed
 // before " hook".
 pub fn is_bloodwall_command(command: str) -> bool {
-    if command == "bloodwall hook" || command == "bloodwall.exe hook" {
-        return true
-    }
-    let recognized = command.ends_with("/bloodwall hook") ||
-        command.ends_with("\\bloodwall hook") ||
-        command.ends_with("/bloodwall.exe hook") ||
-        command.ends_with("\\bloodwall.exe hook") ||
-        command.ends_with("/bloodwall.exe\" hook") ||
-        command.ends_with("\\bloodwall.exe\" hook") ||
-        command.ends_with("/bloodwall\" hook") ||
-        command.ends_with("\\bloodwall\" hook")
-    if recognized == false {
+    if command.ends_with(" hook") == false {
         return false
     }
-    if command.ends_with("\" hook") && command.starts_with("\"") == false {
+    let bin = command[0..command.len() - 5].clone()
+    let quoted = bin.starts_with("\"") && bin.ends_with("\"") && bin.len() > 2
+    if bin.contains("\"") && quoted == false {
         return false
     }
-    let quoted = command.starts_with("\"")
-    // Whitelist charset (re-audit 1, H2): tab, #, *, ?, parens,
-    // quotes and every other shell-significant byte reject. A
-    // space before the final " hook" splits the shell word; only
-    // a quoted path may contain one.
+    let inner = bin.clone()
+    if quoted {
+        inner = bin[1..bin.len() - 1].clone()
+        if inner.contains("\"") {
+            return false
+        }
+    }
+    // Basename after the last path separator.
+    let slash = inner.len()
     let i: u64 = 0
-    while (i < command.len()) {
-        let b = command.byte(i)
+    while (i < inner.len()) {
+        let b = inner.byte(i)
+        if b == 47 || b == 92 {
+            slash = i
+        }
+        i += 1
+    }
+    let base = inner.clone()
+    if slash < inner.len() {
+        if slash + 1 >= inner.len() {
+            return false
+        }
+        base = inner[slash + 1..inner.len()].clone()
+    }
+    if is_bloodwall_binary_name(base) == false {
+        return false
+    }
+    // Whitelist charset (re-audit 1, H2): tab, #, *, ?, parens
+    // and every other shell-significant byte reject. A space
+    // splits the shell word; only a quoted path may contain one.
+    let j: u64 = 0
+    while (j < inner.len()) {
+        let b = inner.byte(j)
         let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
             (b >= 48 && b <= 57) || b == 47 || b == 92 || b == 46 ||
-            b == 95 || b == 45 || b == 58 || b == 126 || b == 34 ||
-            (b == 32 && (quoted || i + 5 >= command.len()))
+            b == 95 || b == 45 || b == 58 || b == 126 ||
+            (b == 32 && quoted)
         if ok == false {
             return false
         }
-        i += 1
+        j += 1
     }
     true
 }
@@ -2248,4 +2389,48 @@ test "reaudit4 doctor if timeout setup ours" {
             }
         }
     }
+}
+
+test "reaudit5 release binary name recognition" {
+    assert is_release_binary_name("bloodwall-v0.2.0-linux-x86_64")
+    assert is_release_binary_name("bloodwall-v0.2.0-linux-arm64")
+    assert is_release_binary_name("bloodwall-v1.10.3-macos-arm64")
+    assert is_release_binary_name("bloodwall-v0.2.0-windows-x86_64.exe")
+    assert is_release_binary_name("bloodwall-v0.2-linux-x86_64")
+    // mimics and near-misses stay foreign
+    assert is_release_binary_name("bloodwall-v0.2.0-windows-x86_64") == false
+    assert is_release_binary_name("bloodwall-v0.2.0-linux-x86_64.exe") == false
+    assert is_release_binary_name("bloodwall-v0.2.0-linux-x86_64-malware") == false
+    assert is_release_binary_name("bloodwall-v0.2.0-evil-linux-x86_64") == false
+    assert is_release_binary_name("bloodwall-v0.02.0-linux-x86_64") == false
+    assert is_release_binary_name("bloodwall-vx-linux-x86_64") == false
+    assert is_release_binary_name("bloodwall-v0-linux-x86_64") == false
+    assert is_release_binary_name("bloodwall-v0.2.0-freebsd-x86_64") == false
+    assert is_release_binary_name("notbloodwall-v0.2.0-linux-x86_64") == false
+    assert is_release_binary_name("bloodwall") == false
+    // commands built from release names are ours, safely spelled
+    assert is_bloodwall_command("/home/u/Downloads/bloodwall-v0.2.0-linux-x86_64 hook")
+    assert is_bloodwall_command("bloodwall-v0.2.0-linux-x86_64 hook")
+    assert is_bloodwall_command("./bloodwall-v0.2.0-linux-x86_64 hook")
+    assert is_bloodwall_command("C:\\tools\\bloodwall-v0.2.0-windows-x86_64.exe hook")
+    assert is_bloodwall_command("\"/home/u/my tools/bloodwall-v0.2.0-linux-x86_64\" hook")
+    assert is_bloodwall_command("echo bloodwall-v0.2.0-linux-x86_64 hook") == false
+    assert is_bloodwall_command("/x/bloodwall-v0.2.0-linux-x86_64 hook; rm -rf /") == false
+    assert is_bloodwall_command("/x y/bloodwall-v0.2.0-linux-x86_64 hook") == false
+    assert is_bloodwall_command("/x/bloodwall-v0.2.0-linux-x86_64-malware hook") == false
+    // merge/remove/doctor counting recognize the release command
+    let merged = merge_hooks("", "/home/u/Downloads/bloodwall-v0.2.0-linux-x86_64 hook")
+    assert merged is .Some(_)
+    if merged is .Some(text) {
+        let st = hook_status(text)
+        assert st.pre == 1
+        assert st.post == 1
+        let removed = remove_hooks(text)
+        if removed is .Some(clean) {
+            assert clean.contains("bloodwall-v") == false
+        }
+    }
+    // newest version sorts last
+    assert release_version_key("bloodwall-v0.10.0-linux-x86_64") > release_version_key("bloodwall-v0.2.0-linux-x86_64")
+    assert release_version_key("bloodwall") == ""
 }

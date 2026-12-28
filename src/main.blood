@@ -6,7 +6,17 @@ namespace bloodwall
 pub const VERSION: str = "0.2.0+main"
 
 pub fn help_text() -> str {
-    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise;\n             with [hook] fail_closed = true in ~/.bloodwall/config.toml\n             a malformed or unclassifiable payload blocks instead\n             (exit 2, PreToolUse deny, or withheld PostToolUse output).\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings, 2 on usage errors.\n  report [--days N] [--json] [--compare]  (N up to 36500)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nLocal only. No account, no telemetry. Network: none in this build.\n"
+    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise;\n             with [hook] fail_closed = true in ~/.bloodwall/config.toml\n             a malformed or unclassifiable payload blocks instead\n             (exit 2, PreToolUse deny, or withheld PostToolUse output).\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings or when nothing was
+             scanned (an empty scan is not a clean result),
+             2 on usage errors. '--' ends flag parsing, so a
+             path starting with '-' can be scanned after it.\n  report [--days N] [--json] [--compare]  (N 0..36500;
+             --days 0, the default, means all recorded time)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  version    print version (supports --json)\n  help [command]  this text, or one command's help (also
+             --help/-h, and '<command> --help'; no arguments
+             prints help). Value flags accept --flag value and
+             --flag=value. With --json, errors are JSON too.
+             HOME (or USERPROFILE on Windows) must be set for
+             commands that use ~/.claude or ~/.bloodwall,
+             unless CLAUDE_CONFIG_DIR / BLOODWALL_HOME cover it.\n\nLocal only. No account, no telemetry. Network: none in this build.\n"
 }
 
 pub fn not_implemented(cmd: str) -> str {
@@ -17,8 +27,39 @@ pub fn unknown(cmd: str) -> str {
     "bloodwall: unknown command '${cmd}'. Run 'bloodwall help'.\n"
 }
 
+pub fn is_command_name(cmd: str) -> bool {
+    cmd == "hook" || cmd == "scan" || cmd == "report" || cmd == "init" ||
+        cmd == "setup" || cmd == "doctor" || cmd == "version" || cmd == "help"
+}
+
+pub fn command_help(cmd: str) -> str {
+    if cmd == "hook" {
+        return "bloodwall hook\n\nReads a Claude Code PreToolUse/PostToolUse payload on stdin.\nPreToolUse denies credential reads and runaway loops and asks\non destructive commands; PostToolUse redacts secrets from tool\noutput. Fail-open otherwise; with [hook] fail_closed = true in\n~/.bloodwall/config.toml a malformed payload blocks instead.\nState/events: ~/.bloodwall (BLOODWALL_HOME overrides). The hook\ntakes no arguments; 'bloodwall hook --help' prints this text.\n"
+    }
+    if cmd == "scan" {
+        return "bloodwall scan [PATH...] [--json] [--accept-pins] [-- PATH...]\n\nChecks MCP configs / SKILL.md / AGENTS.md / agent settings\nbefore install. No PATH scans .mcp.json, SKILL.md, AGENTS.md,\n.claude/settings.json and ~/.claude/settings.json. Clean items\nare hash-pinned; a changed pin is a high finding until\n--accept-pins approves the change. --accept-pins never pins a\nfirst-seen file that has high findings. Exit 1 on high/medium\nfindings or when nothing was scanned (not a clean result),\n2 on usage errors. '--' ends flag parsing.\n"
+    }
+    if cmd == "report" {
+        return "bloodwall report [--days N] [--json] [--compare]\n\nMeasured token classes per model from Claude Code transcripts\nplus guard events. --days N is 0..36500; --days 0 (the\ndefault) means all recorded time. Cost only from your dated\n~/.bloodwall/prices.toml; no price is invented.\n"
+    }
+    if cmd == "init" {
+        return "bloodwall init [--project] [--remove] [--json] [--command PATH]\n\nInstalls Pre/PostToolUse hooks into Claude Code settings\n(~/.claude/settings.json, or .claude/settings.json with\n--project; CLAUDE_CONFIG_DIR honored), merging safely with a\nbackup. Idempotent; --remove uninstalls only bloodwall\nentries and is idempotent too. The hook binary must exist and\nbe executable: a bloodwall or release-named binary\n(bloodwall-v<version>-<platform>) in the current directory is\npinned by absolute path, --command names one explicitly\n(validated, relative paths pinned to this directory), and a\nbare name must be found on PATH. Otherwise init fails without\nwriting. Creates ~/.bloodwall/config.toml if absent.\n"
+    }
+    if cmd == "setup" {
+        return "bloodwall setup --target opencode|claude-code --preset 9routerx|supertoken|other|manual [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2] [--env-var NAME] [--json]\n\nGenerates agent config from equal-footing, opt-in presets.\n--target is required with --preset; there is no default target.\n--config and --schema apply to OpenCode only, --model to\nOpenCode only, and manual writes nothing and takes no config\nflags. API keys are {env:...} references, never plaintext.\nNo arguments lists presets. No network in this build.\n"
+    }
+    if cmd == "doctor" {
+        return "bloodwall doctor [--json]\n\nRead-only check of the installed hooks (including that a bare\nhook command is actually found on PATH), config, and state.\nChanges nothing. Exit 1 when something is wrong.\n"
+    }
+    if cmd == "version" {
+        return "bloodwall version [--json]\n\nPrints the version. --json is the only supported flag.\n"
+    }
+    help_text()
+}
+
 pub enum Action {
     Help,
+    HelpTopic(str),
     Version,
     VersionJson,
     Hook,
@@ -29,6 +70,69 @@ pub enum Action {
     Doctor(Vec<str>),
     NotImplemented(str),
     Unknown(str),
+    Usage(str, str, bool),
+}
+
+fn rest_args(args: Vec<str>) -> Vec<str> {
+    let rest: Vec<str> = []
+    let i: u64 = 1
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(value) {
+            rest.push(value.to_owned())
+        }
+        i += 1
+    }
+    rest
+}
+
+pub fn wants_json(args: Vec<str>) -> bool {
+    let i: u64 = 0
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(arg) {
+            if arg == "--json" || arg.starts_with("--json=") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// --help/-h anywhere in a subcommand (re-audit 5), except as a
+// flag value or after the '--' terminator.
+fn args_contain_help(args: Vec<str>, value_flags: Vec<str>) -> bool {
+    let i: u64 = 0
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(arg) {
+            if arg == "--" {
+                return false
+            }
+            if arg == "--help" || arg == "-h" {
+                return true
+            }
+            if contains_str(value_flags, arg) {
+                i += 1
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn value_flags_for(cmd: str) -> Vec<str> {
+    if cmd == "report" {
+        return ["--days"]
+    }
+    if cmd == "init" {
+        return ["--command"]
+    }
+    if cmd == "setup" {
+        return ["--target", "--preset", "--base-url", "--model", "--config", "--schema", "--env-var"]
+    }
+    []
 }
 
 pub fn parse(args: Vec<str>) -> Action {
@@ -41,7 +145,16 @@ pub fn parse(args: Vec<str>) -> Action {
             if args.len() == 1 {
                 return .Help
             }
-            return .Unknown(cmd.to_owned())
+            if args.len() == 2 {
+                let second = args.get_view(1)
+                if second is .Some(topic) {
+                    if is_command_name(topic) {
+                        return .HelpTopic(topic.to_owned())
+                    }
+                    return .Usage("help", "unknown help topic '${topic}'. Topics: hook, scan, report, init, setup, doctor, version, help. Run 'bloodwall help'.", wants_json(args))
+                }
+            }
+            return .Usage("help", "help takes at most one command name. Run 'bloodwall help'.", wants_json(args))
         }
         if cmd == "version" || cmd == "--version" || cmd == "-V" {
             if args.len() == 1 {
@@ -53,25 +166,47 @@ pub fn parse(args: Vec<str>) -> Action {
                     if flag == "--json" {
                         return .VersionJson
                     }
+                    if flag == "--help" || flag == "-h" {
+                        return .HelpTopic("version")
+                    }
                 }
             }
-            return .Unknown(cmd.to_owned())
+            let extra = ""
+            let second = args.get_view(1)
+            if second is .Some(flag) {
+                extra = flag.to_owned()
+                if flag == "--json" && args.len() > 2 {
+                    let third = args.get_view(2)
+                    if third is .Some(value) {
+                        extra = value.to_owned()
+                    }
+                }
+            }
+            return .Usage("version", "version: unexpected argument '${extra}' (only --json is supported). Run 'bloodwall help version'.", wants_json(args))
         }
         if cmd == "hook" {
             if args.len() == 1 {
                 return .Hook
             }
-            return .Unknown(cmd.to_owned())
+            if args.len() == 2 {
+                let second = args.get_view(1)
+                if second is .Some(flag) {
+                    if flag == "--help" || flag == "-h" {
+                        return .HelpTopic("hook")
+                    }
+                }
+            }
+            let extra = ""
+            let second = args.get_view(1)
+            if second is .Some(flag) {
+                extra = flag.to_owned()
+            }
+            return .Usage("hook", "hook: unexpected argument '${extra}' (hook reads its payload on stdin and takes no arguments). Run 'bloodwall help hook'.", wants_json(args))
         }
         if cmd == "scan" || cmd == "report" || cmd == "init" || cmd == "setup" || cmd == "doctor" {
-            let rest: Vec<str> = []
-            let i: u64 = 1
-            while (i < args.len()) {
-                let item = args.get_view(i)
-                if item is .Some(value) {
-                    rest.push(value.to_owned())
-                }
-                i += 1
+            let rest = rest_args(args)
+            if args_contain_help(rest, value_flags_for(cmd)) {
+                return .HelpTopic(cmd.to_owned())
             }
             if cmd == "scan" {
                 return .Scan(rest)
@@ -86,6 +221,9 @@ pub fn parse(args: Vec<str>) -> Action {
                 return .Setup(rest)
             }
             return .Doctor(rest)
+        }
+        if wants_json(args) {
+            return .Usage(cmd.to_owned(), "unknown command '${cmd}'. Run 'bloodwall help'.", true)
         }
         return .Unknown(cmd.to_owned())
     }
@@ -244,6 +382,16 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
             return 0
         }
         return 1
+    }
+    if action is .HelpTopic(topic) {
+        let written = try std.sys.Stdio.write_out(command_help(topic))
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    if action is .Usage(cmd, message, json_out) {
+        return error_exit(cmd, message, json_out)
     }
     if action is .Version {
         let written = try std.sys.Stdio.write_out("bloodwall ${VERSION} (ruleset ${rules.RULESET_VERSION})\n")
@@ -450,6 +598,9 @@ fn existing_mode(path: str) -> u64 needs { std.sys.Fs } {
 // locked, the command still runs unlocked rather than failing.
 fn acquire_state_lock() -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Env } {
     let home = state.home_dir()
+    if home.len() == 0 {
+        return .None
+    }
     state.ensure_dirs(home)
     let opened = try std.sys.Fs.open("${home}/.lock", .Append)
     let .Ok(fd) = opened else {
@@ -475,41 +626,97 @@ fn release_state_lock(move fd_opt: Option<std.os.Fd>) needs { std.sys.Fs } {
 }
 
 // Strict flag validation (audit round 2, BW2-02): unknown flags,
-// positional arguments, duplicate value flags, and missing flag
-// values are usage errors BEFORE any side effect. Returns "" when
-// valid, else the offending token/message.
-pub fn validate_args(args: Vec<str>, bool_flags: Vec<str>, value_flags: Vec<str>) -> str {
-    let seen: Vec<str> = []
+// positional arguments, duplicate flags (bool and value alike,
+// re-audit 5), and missing flag values are usage errors BEFORE
+// any side effect. Value flags accept '--flag value' and
+// '--flag=value' (re-audit 5); bool flags reject '=value' with a
+// hint. A bare '--' terminator is allowed; anything after it is
+// a positional argument these commands do not take (scan is the
+// exception and parses paths itself).
+pub struct PreparedArgs {
+    pub args: Vec<str>
+    pub problem: str
+}
+
+pub fn prepare_args(args: Vec<str>, bool_flags: Vec<str>, value_flags: Vec<str>) -> PreparedArgs {
+    let normalized: Vec<str> = []
     let i: u64 = 0
     while (i < args.len()) {
         let item = args.get_view(i)
         if item is .Some(arg) {
+            if arg.starts_with("--") && arg.contains("=") {
+                let eq = try arg.find("=")
+                let at: u64 = 0
+                if eq is .Ok(pos) {
+                    at = pos
+                }
+                let name = arg[0..at].clone()
+                let value = arg[at + 1..arg.len()].clone()
+                if contains_str(bool_flags, name) {
+                    return PreparedArgs { args: normalized, problem: "${name} does not take a value; use ${name} on its own" }
+                }
+                if contains_str(value_flags, name) == false {
+                    return PreparedArgs { args: normalized, problem: "unknown argument '${arg}'" }
+                }
+                if value.len() == 0 {
+                    return PreparedArgs { args: normalized, problem: "${name} needs a value (got '${arg}')" }
+                }
+                normalized.push(name)
+                normalized.push(value)
+            } else {
+                normalized.push(arg.to_owned())
+            }
+        }
+        i += 1
+    }
+    let seen: Vec<str> = []
+    let j: u64 = 0
+    while (j < normalized.len()) {
+        let item = normalized.get_view(j)
+        if item is .Some(arg) {
+            if arg == "--" {
+                if j + 1 < normalized.len() {
+                    let next = normalized.get_view(j + 1)
+                    if next is .Some(value) {
+                        return PreparedArgs { args: normalized, problem: "unknown argument '${value}'" }
+                    }
+                }
+                return PreparedArgs { args: normalized, problem: "" }
+            }
             if contains_str(bool_flags, arg) {
-                i += 1
+                if contains_str(seen, arg) {
+                    return PreparedArgs { args: normalized, problem: "duplicate flag ${arg}" }
+                }
+                seen.push(arg.to_owned())
+                j += 1
                 continue
             }
             if contains_str(value_flags, arg) {
                 if contains_str(seen, arg) {
-                    return "duplicate flag ${arg}"
+                    return PreparedArgs { args: normalized, problem: "duplicate flag ${arg}" }
                 }
                 seen.push(arg.to_owned())
-                if i + 1 >= args.len() {
-                    return "${arg} needs a value"
+                if j + 1 >= normalized.len() {
+                    return PreparedArgs { args: normalized, problem: "${arg} needs a value" }
                 }
-                let next = args.get_view(i + 1)
+                let next = normalized.get_view(j + 1)
                 if next is .Some(value) {
                     if value.starts_with("--") {
-                        return "${arg} needs a value"
+                        return PreparedArgs { args: normalized, problem: "${arg} needs a value (use ${arg}=<value> if the value itself starts with --)" }
                     }
                 }
-                i += 2
+                j += 2
                 continue
             }
-            return "unknown argument '${arg}'"
+            return PreparedArgs { args: normalized, problem: "unknown argument '${arg}'" }
         }
-        i += 1
+        j += 1
     }
-    ""
+    PreparedArgs { args: normalized, problem: "" }
+}
+
+priv fn validate_args(args: Vec<str>, bool_flags: Vec<str>, value_flags: Vec<str>) -> str {
+    prepare_args(args, bool_flags, value_flags).problem
 }
 
 fn contains_str(list: Vec<str>, needle: str) -> bool {
@@ -526,45 +733,267 @@ fn contains_str(list: Vec<str>, needle: str) -> bool {
     false
 }
 
+// One error shape everywhere (re-audit 5, B2): with --json the
+// error is a valid JSON object on stdout, never plain text a
+// JSON consumer chokes on; without it, a clear line on stderr.
+fn error_exit_code(cmd: str, message: str, json_out: bool, code: u8) -> u8 needs { std.sys.Stdio } {
+    if json_out {
+        let out = "{\"ok\":false,\"command\":\"${hook.json_escape(cmd)}\",\"error\":\"${hook.json_escape(message)}\",\"exit_code\":${code}}\n"
+        let written = try std.sys.Stdio.write_out(out)
+        if written is .Ok(_) {
+            return code
+        }
+        return code
+    }
+    std.sys.Stdio.eprintln("bloodwall: ${message}")
+    code
+}
+
+fn error_exit(cmd: str, message: str, json_out: bool) -> u8 needs { std.sys.Stdio } {
+    error_exit_code(cmd, message, json_out, 2)
+}
+
 fn usage_error(cmd: str, problem: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bloodwall: ${cmd}: ${problem}. Run 'bloodwall help'.\n")
-    2
+    usage_error_json(cmd, problem, false)
 }
 
-pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let lock_fd = acquire_state_lock()
-    let rc = run_scan_inner(args)
-    release_state_lock(lock_fd)
-    rc
+fn usage_error_json(cmd: str, problem: str, json_out: bool) -> u8 needs { std.sys.Stdio } {
+    error_exit(cmd, "${cmd}: ${problem}. Run 'bloodwall help ${cmd}'.", json_out)
 }
 
-fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+// Broken state must never read as success (re-audit 5): no home
+// at all, a state path that is a file, or a config.toml that is
+// a directory/other node. "" means usable.
+fn state_dir_usable(home: str) -> bool needs { std.sys.Fs } {
+    let info = state.path_info(home)
+    if info.kind == "dir" {
+        return true
+    }
+    if info.kind == "symlink" {
+        let resolved = try std.sys.Fs.resolve(home)
+        if resolved is .Ok(target) {
+            return state.path_info(target).kind == "dir"
+        }
+    }
+    false
+}
+
+fn state_problem() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = state.home_dir()
+    if home.len() == 0 {
+        return "no home directory found: set HOME (or USERPROFILE on Windows) or BLOODWALL_HOME; refusing to use /.bloodwall or a cwd-relative state dir"
+    }
+    let info = state.path_info(home)
+    if info.kind != "missing" && info.kind != "dir" {
+        if state_dir_usable(home) == false {
+            return "state path ${home} exists but is not a directory (${info.kind}); move it aside or set BLOODWALL_HOME to a directory"
+        }
+    }
+    let config_path = "${home}/config.toml"
+    let config = state.read_state(config_path)
+    if config.status == "other" {
+        return "config ${config_path} is not a regular file (directory, device, or FIFO); refusing to ignore it"
+    }
+    if config.status == "unreadable" {
+        return "config ${config_path} exists but is not readable UTF-8 text; refusing to ignore it"
+    }
+    if config.status == "missing" && state.is_symlink(config_path) {
+        return "config ${config_path} is a dangling symlink; fix or remove it"
+    }
+    ""
+}
+
+fn has_exec_bit(mode: u64) -> bool {
+    // any of 0o100 / 0o010 / 0o001
+    let m = mode % 512
+    m / 64 % 2 == 1 || m / 8 % 2 == 1 || m % 2 == 1
+}
+
+// An existing regular file that can actually be executed
+// (symlinks followed to their target; .exe by extension).
+fn executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let info = state.path_info(path)
+    if info.kind == "file" {
+        return has_exec_bit(info.mode) || path.ends_with(".exe")
+    }
+    if info.kind == "symlink" {
+        let resolved = try std.sys.Fs.resolve(path)
+        if resolved is .Ok(target) {
+            let tinfo = state.path_info(target)
+            if tinfo.kind == "file" {
+                return has_exec_bit(tinfo.mode) || target.ends_with(".exe") || path.ends_with(".exe")
+            }
+        }
+    }
+    false
+}
+
+// PATH lookup for a bare hook command (re-audit 5, B1): doctor
+// used to warn-and-pass a command no shell could find. Empty
+// PATH entries (cwd) are not trusted. Returns the found path
+// or "".
+fn path_lookup(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let path_var = std.sys.Env.var("PATH")
+    let path_text = ""
+    if path_var is .Some(v) {
+        path_text = v
+    }
+    if path_text.len() == 0 {
+        return ""
+    }
+    let windows_style = path_text.contains(";")
+    let entries = if windows_style { path_text.split(";") } else { path_text.split(":") }
+    let i: u64 = 0
+    while (i < entries.len()) {
+        let entry = entries.get_view(i)
+        if entry is .Some(dir) {
+            if dir.len() > 0 {
+                let candidate = "${dir}/${name}"
+                if executable_file(candidate) {
+                    return candidate
+                }
+                if windows_style && name.ends_with(".exe") == false {
+                    let exe_candidate = "${dir}/${name}.exe"
+                    if executable_file(exe_candidate) {
+                        return exe_candidate
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+// Why a hook command would not run, or "" when it would
+// (re-audit 5): relative path, missing/not-a-file/not
+// executable binary, or a bare name absent from PATH.
+fn command_binary_problem(command: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let bin = command.clone()
+    if bin.ends_with(" hook") {
+        bin = bin[0..bin.len() - 5].clone()
+    }
+    if bin.starts_with("\"") && bin.ends_with("\"") && bin.len() > 2 {
+        bin = bin[1..bin.len() - 1].clone()
+    }
+    if bin.contains("/") || bin.contains("\\") {
+        if command_is_relative(command) {
+            return "hook command is a relative path (${command}); it would resolve against each session cwd"
+        }
+        let info = state.path_info(bin)
+        if info.kind == "missing" {
+            return "hook binary ${bin} does not exist"
+        }
+        if executable_file(bin) == false {
+            if info.kind == "dir" {
+                return "hook binary ${bin} is a directory, not an executable file"
+            }
+            if info.kind == "file" {
+                return "hook binary ${bin} is not executable (chmod +x it)"
+            }
+            return "hook binary ${bin} is not an executable regular file (${info.kind})"
+        }
+        return ""
+    }
+    if path_lookup(bin).len() == 0 {
+        return "hook command '${bin}' was not found on PATH (install bloodwall on PATH, run init from the download directory, or pass --command /path/to/bloodwall)"
+    }
+    ""
+}
+
+pub struct ScanArgs {
+    pub problem: str
+    pub json_out: bool
+    pub accept_pins: bool
+    pub paths: Vec<str>
+}
+
+pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
     let json_out = false
     let accept_pins = false
+    let pin_seen = false
     let paths: Vec<str> = []
+    let after_terminator = false
     let i: u64 = 0
     while (i < args.len()) {
         let arg_opt = args.get_view(i)
         if arg_opt is .Some(arg) {
-            if arg == "--json" {
+            if after_terminator {
+                paths.push(arg.to_owned())
+            } else if arg == "--" {
+                after_terminator = true
+            } else if arg == "--json" {
+                if json_out {
+                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, paths: paths }
+                }
                 json_out = true
             } else if arg == "--pin" || arg == "--accept-pins" {
+                if pin_seen {
+                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, paths: paths }
+                }
+                pin_seen = true
                 accept_pins = true
+            } else if arg.starts_with("--json=") || arg.starts_with("--accept-pins=") || arg.starts_with("--pin=") {
+                let eq = try arg.find("=")
+                let at: u64 = 0
+                if eq is .Ok(pos) {
+                    at = pos
+                }
+                let name = arg[0..at].clone()
+                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, paths: paths }
             } else if arg.starts_with("-") && arg != "-" {
-                std.sys.Stdio.eprintln("bloodwall: unknown scan flag '${arg}'. Run 'bloodwall help'.")
-                return 2
+                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, paths: paths }
             } else {
                 paths.push(arg.to_owned())
             }
         }
         i += 1
     }
+    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, paths: paths }
+}
+
+pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Usage, home/state, and missing-path errors are decided
+    // before the state lock so they create no .bloodwall state
+    // (re-audit 5).
+    let parsed = parse_scan_args(args)
+    if parsed.problem.len() > 0 {
+        return usage_error_json("scan", parsed.problem, parsed.json_out || wants_json(args))
+    }
+    let broken = state_problem()
+    if broken.len() > 0 {
+        return error_exit("scan", "scan: ${broken}", parsed.json_out)
+    }
+    let p: u64 = 0
+    while (p < parsed.paths.len()) {
+        let path_opt = parsed.paths.get_view(p)
+        if path_opt is .Some(path) {
+            let readable = is_dir(path.to_owned()) && state.is_symlink(path.to_owned()) == false
+            if readable == false && state.read_lossy(path.to_owned()) is .None {
+                return error_exit("scan", "scan: cannot read '${path}'", parsed.json_out)
+            }
+        }
+        p += 1
+    }
+    let lock_fd = acquire_state_lock()
+    let rc = run_scan_inner(parsed)
+    release_state_lock(lock_fd)
+    rc
+}
+
+fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let json_out = parsed.json_out
+    let accept_pins = parsed.accept_pins
+    let paths = parsed.paths
     let files: Vec<str> = []
     let missing: Vec<str> = []
     let scan_skipped: u64 = 0
     if paths.len() == 0 {
         let home = state.user_home()
-        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json", "${home}/.claude/settings.json"]
+        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json"]
+        if home.len() > 0 {
+            candidates.push("${home}/.claude/settings.json")
+        }
         let c: u64 = 0
         while (c < candidates.len()) {
             let cand = candidates.get_view(c)
@@ -594,15 +1023,12 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         }
     }
     if missing.len() > 0 {
-        let m: u64 = 0
-        while (m < missing.len()) {
-            let item = missing.get_view(m)
-            if item is .Some(path) {
-                std.sys.Stdio.eprintln("bloodwall: cannot read '${path}'")
-            }
-            m += 1
+        let first_missing = ""
+        let item = missing.get_view(0)
+        if item is .Some(path) {
+            first_missing = path.to_owned()
         }
-        return 2
+        return error_exit("scan", "scan: cannot read '${first_missing}' (${missing.len()} unreadable path(s))", json_out)
     }
     // Dedupe repeated paths: same device+inode, or a symlink
     // whose content matches an already-listed file (stat reads
@@ -651,10 +1077,10 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let home = state.home_dir()
     state.ensure_dirs(home)
     let pins: Vec<scan.Pin> = []
+    let pins_recovery_note = ""
     let pins_info = state.path_info("${home}/pins.json")
     if pins_info.kind != "missing" && pins_info.kind != "file" {
-        std.sys.Stdio.eprintln("bloodwall: ${home}/pins.json is not a regular file (${pins_info.kind}); refusing to read or replace it.\n")
-        return 2
+        return error_exit("scan", "scan: ${home}/pins.json is not a regular file (${pins_info.kind}); refusing to read or replace it", json_out)
     }
     let pins_text = state.read_opt("${home}/pins.json")
     if pins_text is .Some(text) {
@@ -667,22 +1093,29 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             let aside = "${home}/pins.json.corrupt-${state.now_iso()}"
             let moved = try std.sys.Fs.rename("${home}/pins.json", aside)
             if moved is .Err(_) {
-                std.sys.Stdio.eprintln("bloodwall: ${home}/pins.json is corrupt and could not be moved aside; refusing to overwrite it.\n")
-                return 2
+                return error_exit("scan", "scan: ${home}/pins.json is corrupt and could not be moved aside; refusing to overwrite it", json_out)
             }
-            std.sys.Stdio.eprintln("bloodwall: warning: corrupt pins.json moved to ${aside}; starting with empty pins because --accept-pins was given.")
+            pins_recovery_note = "warning: corrupt pins.json moved to ${aside}; starting with empty pins because --accept-pins was given"
+            if json_out == false {
+                std.sys.Stdio.eprintln("bloodwall: ${pins_recovery_note}.")
+            }
         } else {
-            std.sys.Stdio.eprintln("bloodwall: ${home}/pins.json is corrupt or has an unknown schema; refusing to reset rug-pull pins silently. Inspect it, or re-run with --accept-pins to move it aside and start fresh.\n")
-            return 2
+            return error_exit("scan", "scan: ${home}/pins.json is corrupt or has an unknown schema; refusing to reset rug-pull pins silently. Inspect it, or re-run with --accept-pins to move it aside and start fresh", json_out)
         }
     }
     let pins_changed = false
     let findings: Vec<scan.Finding> = []
     let notes: Vec<str> = []
+    if pins_recovery_note.len() > 0 {
+        notes.push(pins_recovery_note)
+    }
     if scan_skipped > 0 {
         notes.push("warning: ${scan_skipped} directorie(s) not descended (depth limit or symlinked directory); scan them explicitly to cover them")
     }
     notes.push("coverage: directory scans read .json/.md/.toml/.txt files (case-insensitive) to depth 3, skipping .git and node_modules; pass other files explicitly to scan them")
+    if files.len() == 0 {
+        notes.push("nothing scanned: no target files were found, so this is not a clean result")
+    }
     let f: u64 = 0
     while (f < files.len()) {
         let file_opt = files.get_view(f)
@@ -794,8 +1227,15 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                                         })
                                     }
                                 }
-                            } else if file_has_high && accept_pins == false {
-                                notes.push("not pinned (high findings present): ${id}")
+                            } else if file_has_high {
+                                // --accept-pins approves a changed
+                                // pin; it never blesses a first-seen
+                                // high finding into a pin (re-audit 5).
+                                if accept_pins {
+                                    notes.push("not pinned (high findings present; --accept-pins only approves changed pins, fix the high findings first): ${id}")
+                                } else {
+                                    notes.push("not pinned (high findings present): ${id}")
+                                }
                             } else {
                                 pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: state.now_iso() })
                                 if alt_id != id {
@@ -814,8 +1254,7 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     if pins_changed {
         if write_text_file("${home}/pins.json", scan.pins_render(pins)) == false {
-            std.sys.Stdio.eprintln("bloodwall: could not write ${home}/pins.json")
-            return 2
+            return error_exit("scan", "scan: could not write ${home}/pins.json", json_out)
         }
     }
     let high: u64 = 0
@@ -873,18 +1312,18 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             }
             n += 1
         }
-        out.push_str("],\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n")
+        out.push_str("],\"nothing_scanned\":${files.len() == 0},\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n")
         let rendered = try out.to_str()
         if rendered is .Ok(text) {
             let written = try std.sys.Stdio.write_out(text)
             if written is .Ok(_) {
-                if high + medium > 0 {
+                if high + medium > 0 || files.len() == 0 {
                     return 1
                 }
                 return 0
             }
         }
-        return 2
+        return error_exit("scan", "scan: could not write output", true)
     }
     let out = std.bytes.Bytes.new()
     out.push_str("bloodwall scan: ${files.len()} file(s) scanned\n")
@@ -897,7 +1336,11 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         sidx += 1
     }
     if files.len() == 0 {
-        out.push_str("  nothing found to scan (looked for .mcp.json, SKILL.md, AGENTS.md, .claude/settings.json, ~/.claude/settings.json)\n")
+        if paths.len() == 0 {
+            out.push_str("  nothing found to scan (looked for .mcp.json, SKILL.md, AGENTS.md, .claude/settings.json, ~/.claude/settings.json); this is not a clean result\n")
+        } else {
+            out.push_str("  nothing found to scan under the given path(s) (directory scans read .json/.md/.toml/.txt to depth 3); this is not a clean result\n")
+        }
     }
     let fj: u64 = 0
     while (fj < findings.len()) {
@@ -920,13 +1363,13 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     if rendered is .Ok(text) {
         let written = try std.sys.Stdio.write_out(text)
         if written is .Ok(_) {
-            if high + medium > 0 {
+            if high + medium > 0 || files.len() == 0 {
                 return 1
             }
             return 0
         }
     }
-    2
+    error_exit("scan", "scan: could not write output", false)
 }
 
 fn collect_transcripts(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
@@ -953,48 +1396,39 @@ fn collect_transcripts(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> nee
     out
 }
 
-pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let problem = validate_args(args, ["--json", "--compare"], ["--days"])
-    if problem.len() > 0 {
-        return usage_error("report", problem)
+// --days 0 is the documented "all recorded time" window
+// (re-audit 5), not an empty window.
+pub fn report_window_label(days: u64, cutoff: str) -> str {
+    if days == 0 {
+        return "all recorded time"
     }
-    let json_out = false
-    let compare = false
+    "last ${days} day(s), from ${cutoff} (UTC date boundary)"
+}
+
+pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let prep = prepare_args(args, ["--json", "--compare"], ["--days"])
+    if prep.problem.len() > 0 {
+        return usage_error_json("report", prep.problem, wants_json(args))
+    }
+    let report_args = prep.args
+    let json_out = has_flag(report_args, "--json")
+    let compare = has_flag(report_args, "--compare")
     let days: u64 = 0
-    let i: u64 = 0
-    while (i < args.len()) {
-        let arg_opt = args.get_view(i)
-        if arg_opt is .Some(arg) {
-            if arg == "--json" {
-                json_out = true
-            } else if arg == "--compare" {
-                compare = true
-            } else if arg == "--days" {
-                if i + 1 >= args.len() {
-                    std.sys.Stdio.eprintln("bloodwall: --days needs a number")
-                    return 2
-                }
-                let value_opt = args.get_view(i + 1)
-                if value_opt is .Some(value) {
-                    let parsed: Option<u64> = try std.num.parse_u64(value.to_owned())
-                    if parsed is .Some(n) {
-                        if n > report.MAX_REPORT_DAYS {
-                            std.sys.Stdio.eprintln("bloodwall: --days must be at most ${report.MAX_REPORT_DAYS} (100 years), got ${n}")
-                            return 2
-                        }
-                        days = n
-                    } else {
-                        std.sys.Stdio.eprintln("bloodwall: --days needs a number, got '${value}'")
-                        return 2
-                    }
-                }
-                i += 1
-            } else {
-                std.sys.Stdio.eprintln("bloodwall: unknown report flag '${arg}'. Run 'bloodwall help'.")
-                return 2
+    let days_flag = flag_value(report_args, "--days")
+    if days_flag is .Some(value) {
+        let parsed: Option<u64> = try std.num.parse_u64(value)
+        if parsed is .Some(n) {
+            if n > report.MAX_REPORT_DAYS {
+                return error_exit("report", "report: --days must be at most ${report.MAX_REPORT_DAYS} (100 years), got ${n}", json_out)
             }
+            days = n
+        } else {
+            return error_exit("report", "report: --days needs a number 0..${report.MAX_REPORT_DAYS} (0 = all recorded time), got '${value}'", json_out)
         }
-        i += 1
+    }
+    let broken = state_problem()
+    if broken.len() > 0 {
+        return error_exit("report", "report: ${broken}", json_out)
     }
     let home = state.home_dir()
     let today = state.now_iso()[0..10].clone()
@@ -1033,13 +1467,20 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     } else {
         let config_dir = std.sys.Env.var("CLAUDE_CONFIG_DIR")
         if config_dir is .Some(dir) {
-            transcript_root = "${dir}/projects"
-        } else {
+            if dir.len() > 0 {
+                transcript_root = "${dir}/projects"
+            }
+        }
+        if transcript_root.len() == 0 && state.user_home().len() > 0 {
             transcript_root = "${state.user_home()}/.claude/projects"
         }
     }
     let transcript_files: Vec<str> = []
-    transcript_files = collect_transcripts(transcript_root, 0, move transcript_files)
+    if transcript_root.len() == 0 {
+        file_warnings.push("no home directory or CLAUDE_CONFIG_DIR found; Claude Code transcripts were not searched")
+    } else {
+        transcript_files = collect_transcripts(transcript_root, 0, move transcript_files)
+    }
     // Same inode via symlink/hardlink alias counted once
     // (re-audit 4); id-less usage otherwise doubles.
     let deduped_files: Vec<str> = []
@@ -1115,7 +1556,7 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     } else if state.path_info("${home}/prices.toml").kind != "missing" {
         price_warnings.push("prices.toml exists but could not be read; cost is unknown, not zero")
     }
-    let window_label = if days == 0 { "all recorded time" } else { "last ${days} day(s), from ${cutoff} (UTC date boundary)" }
+    let window_label = report_window_label(days, cutoff)
     if json_out {
         let out = std.bytes.Bytes.new()
         out.push_str("{\"window\":\"${window_label}\",\"label\":\"measured\",\"transcript_files\":${transcript_files.len()},\"sessions_with_usage\":${sessions_with_usage},\"models\":[")
@@ -1303,8 +1744,10 @@ test "cli parse" {
     assert parse(["setup"]) is .Setup(_)
     assert parse(["doctor"]) is .Doctor(_)
     assert parse(["frobnicate"]) is .Unknown(_)
-    assert parse(["hook", "extra"]) is .Unknown(_)
-    assert parse(["version", "extra"]) is .Unknown(_)
+    // extra arguments get a real diagnosis, not "unknown
+    // command" (re-audit 5)
+    assert parse(["hook", "extra"]) is .Usage(_, _, _)
+    assert parse(["version", "extra"]) is .Usage(_, _, _)
 }
 
 test "cli texts are honest" {
@@ -1376,7 +1819,26 @@ fn settings_path(project: bool) -> str needs { std.sys.Env, std.sys.Fs } {
             return "${dir}/settings.json"
         }
     }
-    "${state.user_home()}/.claude/settings.json"
+    let home = state.user_home()
+    if home.len() == 0 {
+        return ""
+    }
+    "${home}/.claude/settings.json"
+}
+
+// "" when the global settings path is knowable, else why not
+// (re-audit 5: HOME unset used to mean /.claude/settings.json).
+fn global_settings_problem() -> str needs { std.sys.Env } {
+    let cfg_dir = std.sys.Env.var("CLAUDE_CONFIG_DIR")
+    if cfg_dir is .Some(dir) {
+        if dir.len() > 0 {
+            return ""
+        }
+    }
+    if state.user_home().len() > 0 {
+        return ""
+    }
+    "no home directory found: set HOME (or USERPROFILE on Windows) or CLAUDE_CONFIG_DIR; refusing to use /.claude/settings.json"
 }
 
 // Any symlinked ancestor directory (not just the immediate
@@ -1543,138 +2005,193 @@ fn resolve_command(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
         return absolutize_hook_command(with_hook, cwd_abs, state.user_home())
     }
     if cwd_abs.len() > 0 {
+        // The binary init was run from, by its download name
+        // (re-audit 5, B1): bloodwall, bloodwall.exe, or the
+        // newest release-named binary in this directory, pinned
+        // by absolute path. A directory with one of those names
+        // is not a binary and never counts.
         let local = "${cwd_abs}/bloodwall"
-        let exists = try std.sys.Fs.exists(local)
-        if exists is .Ok(yes) {
-            if yes {
-                return absolutize_hook_command("${local} hook", cwd_abs, state.user_home())
+        if state.path_info(local).kind == "file" || state.path_info(local).kind == "symlink" {
+            return absolutize_hook_command("${local} hook", cwd_abs, state.user_home())
+        }
+        let local_exe = "${cwd_abs}/bloodwall.exe"
+        if state.path_info(local_exe).kind == "file" || state.path_info(local_exe).kind == "symlink" {
+            return absolutize_hook_command("${local_exe} hook", cwd_abs, state.user_home())
+        }
+        let best = ""
+        let best_key = ""
+        let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(cwd_abs)
+        if listing is .Some(entries) {
+            let i: u64 = 0
+            while (i < entries.len()) {
+                let entry = entries.get_view(i)
+                if entry is .Some(e) {
+                    if install.is_release_binary_name(e.name) {
+                        let candidate = "${cwd_abs}/${e.name}"
+                        let kind = state.path_info(candidate).kind
+                        if kind == "file" || kind == "symlink" {
+                            let key = install.release_version_key(e.name)
+                            if key > best_key {
+                                best_key = key
+                                best = candidate
+                            }
+                        }
+                    }
+                }
+                i += 1
             }
         }
-        // Windows release binary name
-        let local_exe = "${cwd_abs}/bloodwall.exe"
-        let exists_exe = try std.sys.Fs.exists(local_exe)
-        if exists_exe is .Ok(yes) {
-            if yes {
-                return absolutize_hook_command("${local_exe} hook", cwd_abs, state.user_home())
-            }
+        if best.len() > 0 {
+            return absolutize_hook_command("${best} hook", cwd_abs, state.user_home())
         }
     }
     "bloodwall hook"
 }
 
 pub fn run_init(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Usage/home/state errors before the lock: they must not
+    // create ~/.bloodwall state (re-audit 5).
+    let prep = prepare_args(args, ["--project", "--remove", "--json"], ["--command"])
+    if prep.problem.len() > 0 {
+        return usage_error_json("init", prep.problem, wants_json(args))
+    }
+    let json_out = has_flag(prep.args, "--json")
+    if has_flag(prep.args, "--remove") && flag_value(prep.args, "--command") is .Some(_) {
+        return usage_error_json("init", "--command does not apply with --remove", json_out)
+    }
+    if has_flag(prep.args, "--project") == false {
+        let problem = global_settings_problem()
+        if problem.len() > 0 {
+            return error_exit("init", "init: ${problem}", json_out)
+        }
+    }
+    if has_flag(prep.args, "--remove") == false {
+        let broken = state_problem()
+        if broken.len() > 0 {
+            return error_exit("init", "init: ${broken}", json_out)
+        }
+    }
     let lock_fd = acquire_state_lock()
-    let rc = run_init_inner(args)
+    let rc = run_init_inner(prep.args)
     release_state_lock(lock_fd)
     rc
 }
 
 fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let problem = validate_args(args, ["--project", "--remove", "--json"], ["--command"])
-    if problem.len() > 0 {
-        return usage_error("init", problem)
-    }
     let project = has_flag(args, "--project")
     let remove = has_flag(args, "--remove")
     let json_out = has_flag(args, "--json")
     let path = settings_path(project)
+    if path.len() == 0 {
+        return error_exit("init", "init: ${global_settings_problem()}", json_out)
+    }
     if ancestor_symlink(path).len() > 0 {
-        std.sys.Stdio.eprintln("bloodwall: ${parent_dir(path)} is a symlink; refusing to write through it into another directory.\n")
-        return 2
+        return error_exit("init", "init: ${parent_dir(path)} is a symlink; refusing to write through it into another directory", json_out)
     }
     if state.is_symlink(path) {
-        std.sys.Stdio.eprintln("bloodwall: ${path} is a symlink; refusing to replace it with a regular file. Point init at the real file or replace the link yourself.\n")
-        return 2
+        return error_exit("init", "init: ${path} is a symlink; refusing to replace it with a regular file. Point init at the real file or replace the link yourself", json_out)
     }
     let existing = state.read_state(path)
     if existing.status == "other" {
-        std.sys.Stdio.eprintln("bloodwall: ${path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point init at a regular settings file.\n")
-        return 2
+        return error_exit("init", "init: ${path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point init at a regular settings file", json_out)
     }
     if existing.status == "unreadable" {
-        std.sys.Stdio.eprintln("bloodwall: ${path} exists but is not readable UTF-8 text; refusing to overwrite it. Fix or move it, then re-run init.\n")
-        return 2
+        return error_exit("init", "init: ${path} exists but is not readable UTF-8 text; refusing to overwrite it. Fix or move it, then re-run init", json_out)
     }
     let old_text = existing.text.clone()
     let had_file = existing.status == "ok"
     let command = resolve_command(args)
-    if command.len() == 0 {
-        std.sys.Stdio.eprintln("bloodwall: --command is a relative path and the current directory could not be resolved to an absolute path; pass an absolute --command path instead.\n")
-        return 2
-    }
-    if install.is_bloodwall_command(command) == false {
-        std.sys.Stdio.eprintln("bloodwall: --command must name a bloodwall binary (e.g. /opt/tools/bloodwall or 'bloodwall hook'); got '${command}'.\n")
-        return 2
+    if remove == false {
+        if command.len() == 0 {
+            return error_exit("init", "init: --command is a relative path and the current directory could not be resolved to an absolute path; pass an absolute --command path instead", json_out)
+        }
+        if install.is_bloodwall_command(command) == false {
+            return error_exit("init", "init: --command must name a bloodwall binary (e.g. /opt/tools/bloodwall, a release name like bloodwall-v0.2.0-linux-x86_64, or 'bloodwall hook'); got '${command}'", json_out)
+        }
+        // A hook that cannot run is not an install (re-audit 5):
+        // validate existence/executable/PATH before writing.
+        let binary_problem = command_binary_problem(command)
+        if binary_problem.len() > 0 {
+            if flag_value(args, "--command") is .Some(_) {
+                return error_exit("init", "init: --command is not usable: ${binary_problem}; nothing was written", json_out)
+            }
+            return error_exit("init", "init: ${binary_problem}; nothing was written", json_out)
+        }
+        let broken = state_problem()
+        if broken.len() > 0 {
+            return error_exit("init", "init: ${broken}; nothing was written", json_out)
+        }
     }
     let merged = install.merge_hooks(old_text, command)
     if remove {
         merged = install.remove_hooks(old_text)
     }
     if merged is .None {
-        std.sys.Stdio.eprintln("bloodwall: ${path} is not valid JSON settings (or has duplicate keys, which parsers read inconsistently); refusing to overwrite it. Fix or move it, then re-run init.\n")
-        return 2
+        return error_exit("init", "init: ${path} is not valid JSON settings (or has duplicate keys, which parsers read inconsistently); refusing to overwrite it. Fix or move it, then re-run init", json_out)
     }
     let new_text = ""
     if merged is .Some(text) {
         new_text = text
     }
     let existing_hooks = install.hook_status(old_text)
+    // --remove is idempotent (re-audit 5): absent hooks are the
+    // desired end state, exit 0, and no file is created or
+    // rewritten to say so.
     if remove && (had_file == false || existing_hooks.pre + existing_hooks.post == 0) {
-        std.sys.Stdio.eprintln("bloodwall: no bloodwall hooks found in ${path}; nothing removed.\n")
+        if json_out {
+            let out = "{\"ok\":true,\"action\":\"removed\",\"removed\":false,\"already_absent\":true,\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"\",\"command\":\"${hook.json_escape(command)}\",\"warnings\":[],\"warning_count\":0}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return error_exit_code("init", "init: could not write output", true, 1)
+        }
+        let written = try std.sys.Stdio.write_out("bloodwall hooks already absent from ${path}; nothing removed\n")
+        if written is .Ok(_) {
+            return 0
+        }
         return 1
     }
     let backup = ""
     if had_file && old_text != new_text {
         backup = backup_file(path, old_text)
         if backup.len() == 0 {
-            std.sys.Stdio.eprintln("bloodwall: backup of ${path} failed; refusing to overwrite without one.\n")
-            return 2
+            return error_exit("init", "init: backup of ${path} failed; refusing to overwrite without one", json_out)
         }
     }
     let made = try std.sys.Fs.make_dir_all(parent_dir(path))
     if made is .Err(_) {
-        std.sys.Stdio.eprintln("bloodwall: cannot create ${parent_dir(path)}\n")
-        return 2
+        return error_exit("init", "init: cannot create ${parent_dir(path)}", json_out)
     }
     if write_text_file_mode(path, new_text, existing_mode(path)) == false {
-        std.sys.Stdio.eprintln("bloodwall: cannot write ${path}\n")
-        return 2
+        return error_exit("init", "init: cannot write ${path}", json_out)
     }
     // Default config on install only (remove has no side
     // effects beyond the settings edit), never overwriting.
     let home = state.home_dir()
-    let config_path = "${home}/config.toml"
+    let config_path = if home.len() > 0 { "${home}/config.toml" } else { "" }
     let config_created = false
     if remove == false {
         state.ensure_dirs(home)
-    }
-    if remove == false && state.read_state(config_path).status == "missing" {
-        if write_text_file(config_path, install.default_config_toml()) {
-            config_created = true
+        if state_dir_usable(home) == false {
+            return error_exit("init", "init: hooks installed in ${path}, but state dir ${home} could not be created; fix the state path and re-run init", json_out)
+        }
+        if state.read_state(config_path).status == "missing" {
+            if write_text_file(config_path, install.default_config_toml()) {
+                config_created = true
+            } else {
+                return error_exit("init", "init: hooks installed in ${path}, but config ${config_path} could not be written; fix the state path and re-run init", json_out)
+            }
         }
     }
     // Success with dead hooks is a false claim (re-audit 4):
-    // warn when settings disable hooks or the binary is absent.
+    // warn when settings disable hooks. A missing/non-executable
+    // binary is now an error above, not a warning (re-audit 5).
     let init_warnings: Vec<str> = []
     if remove == false {
         let new_status = install.hook_status(new_text)
         if new_status.disabled_all {
             init_warnings.push("settings set disableAllHooks: true, so no hook will run until you remove that key")
-        }
-        let bin_path = command.clone()
-        if bin_path.ends_with(" hook") {
-            bin_path = bin_path[0..bin_path.len() - 5].clone()
-        }
-        if bin_path.starts_with("\"") && bin_path.ends_with("\"") && bin_path.len() > 2 {
-            bin_path = bin_path[1..bin_path.len() - 1].clone()
-        }
-        if bin_path.contains("/") || bin_path.contains("\\") {
-            let info = state.path_info(bin_path)
-            if info.kind != "file" && info.kind != "symlink" {
-                init_warnings.push("hook binary ${bin_path} does not exist yet; hooks will fail until it is installed there")
-            } else if info.kind == "file" && has_exec_bit(info.mode) == false && bin_path.ends_with(".exe") == false {
-                init_warnings.push("hook binary ${bin_path} is not executable; chmod +x it")
-            }
         }
     }
     let action = "installed"
@@ -1682,12 +2199,28 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         action = "removed"
     }
     if json_out {
-        let out = "{\"action\":\"${action}\",\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"command\":\"${hook.json_escape(command)}\",\"config\":\"${hook.json_escape(config_path)}\",\"config_created\":${config_created},\"warnings\":${init_warnings.len()}}\n"
-        let written = try std.sys.Stdio.write_out(out)
-        if written is .Ok(_) {
-            return 0
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"action\":\"${action}\",\"removed\":${remove},\"already_absent\":false,\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"command\":\"${hook.json_escape(command)}\",\"config\":\"${hook.json_escape(config_path)}\",\"config_created\":${config_created},\"warnings\":[")
+        let wi: u64 = 0
+        while (wi < init_warnings.len()) {
+            let warn = init_warnings.get_view(wi)
+            if warn is .Some(text) {
+                if wi > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(text)}\"")
+            }
+            wi += 1
         }
-        return 1
+        out.push_str("],\"warning_count\":${init_warnings.len()}}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                return 0
+            }
+        }
+        return error_exit_code("init", "init: could not write output", true, 1)
     }
     let out = std.bytes.Bytes.new()
     if remove {
@@ -1748,40 +2281,73 @@ pub fn run_setup(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.s
 }
 
 fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let problem = validate_args(args, ["--json", "--fetch-models"], ["--target", "--preset", "--base-url", "--model", "--config", "--schema", "--env-var"])
-    if problem.len() > 0 {
-        return usage_error("setup", problem)
+    let prep = prepare_args(args, ["--json", "--fetch-models"], ["--target", "--preset", "--base-url", "--model", "--config", "--schema", "--env-var"])
+    if prep.problem.len() > 0 {
+        return usage_error_json("setup", prep.problem, wants_json(args))
     }
-    let json_out = has_flag(args, "--json")
-    if has_flag(args, "--fetch-models") {
-        std.sys.Stdio.eprintln("bloodwall: --fetch-models is not available in this build (no network code ships yet). Pass --model with an ID you choose; nothing was fetched or written.\n")
-        return 2
+    let setup_args = prep.args
+    let json_out = has_flag(setup_args, "--json")
+    if has_flag(setup_args, "--fetch-models") {
+        return error_exit("setup", "setup: --fetch-models is not available in this build (no network code ships yet). Pass --model with an ID you choose; nothing was fetched or written", json_out)
     }
-    let preset_id = flag_value(args, "--preset")
+    let preset_id = flag_value(setup_args, "--preset")
     if preset_id is .None {
-        if args.len() > 0 {
-            return usage_error("setup", "--preset is required when other setup flags are given")
+        if setup_args.len() == 0 {
+            let written = try std.sys.Stdio.write_out(preset_menu())
+            if written is .Ok(_) {
+                return 0
+            }
+            return 1
         }
-        let written = try std.sys.Stdio.write_out(preset_menu())
-        if written is .Ok(_) {
-            return 0
+        if setup_args.len() == 1 && json_out {
+            let out = "{\"presets\":[{\"id\":\"9routerx\",\"base_url\":\"http://127.0.0.1:20128/v1\"},{\"id\":\"supertoken\",\"base_url\":\"https://std.ai.id/v1\"},{\"id\":\"other\",\"base_url\":\"\"},{\"id\":\"manual\",\"base_url\":\"\"}],\"targets\":[\"opencode\",\"claude-code\"],\"wrote\":false}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return 1
         }
-        return 1
+        return usage_error_json("setup", "--preset is required when other setup flags are given", json_out)
     }
     let pid = ""
     if preset_id is .Some(v) {
         pid = v
     }
-    let target = "opencode"
-    let target_flag = flag_value(args, "--target")
+    // No silent default target (re-audit 5): a preset without
+    // --target used to write OpenCode config unasked.
+    let target_flag = flag_value(setup_args, "--target")
+    if target_flag is .None {
+        return error_exit("setup", "setup: --target is required with --preset (opencode or claude-code); no default target is assumed and nothing was written.\n\n${preset_menu()}", json_out)
+    }
+    let target = ""
     if target_flag is .Some(v) {
         target = v
     }
     if target != "opencode" && target != "claude-code" {
-        std.sys.Stdio.eprintln("bloodwall: --target must be opencode or claude-code\n")
-        return 2
+        return error_exit("setup", "setup: --target must be opencode or claude-code, got '${target}'", json_out)
     }
+    // Flags that do not apply are rejected, never ignored
+    // (re-audit 5).
     if pid == "manual" {
+        let irrelevant: Vec<str> = ["--base-url", "--model", "--config", "--schema", "--env-var"]
+        let i: u64 = 0
+        while (i < irrelevant.len()) {
+            let item = irrelevant.get_view(i)
+            if item is .Some(flag) {
+                if flag_value(setup_args, flag) is .Some(_) {
+                    return usage_error_json("setup", "${flag} does not apply to the manual preset (manual writes nothing)", json_out)
+                }
+            }
+            i += 1
+        }
+        if json_out {
+            let out = "{\"ok\":true,\"target\":\"${target}\",\"preset\":\"manual\",\"wrote\":false,\"message\":\"Manual setup: point your agent at any OpenAI-compatible base URL, set the API key via an environment variable, and run 'bloodwall init' for the guard hook. No file was written.\"}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return error_exit_code("setup", "setup: could not write output", true, 1)
+        }
         let text = "Manual setup: point your agent at any OpenAI-compatible base URL,\nset the API key via an environment variable, and run\n'bloodwall init' for the guard hook. No file was written.\n"
         let written = try std.sys.Stdio.write_out(text)
         if written is .Ok(_) {
@@ -1789,45 +2355,59 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         }
         return 1
     }
+    if target == "claude-code" {
+        let irrelevant: Vec<str> = ["--config", "--schema", "--model"]
+        let i: u64 = 0
+        while (i < irrelevant.len()) {
+            let item = irrelevant.get_view(i)
+            if item is .Some(flag) {
+                if flag_value(setup_args, flag) is .Some(_) {
+                    return usage_error_json("setup", "${flag} does not apply to --target claude-code (it is an OpenCode config option)", json_out)
+                }
+            }
+            i += 1
+        }
+    }
+    let schema_flag = flag_value(setup_args, "--schema")
+    if schema_flag is .Some(v) {
+        if v != "v1" && v != "v2" {
+            return error_exit("setup", "setup: --schema must be v1 or v2, got '${v}'", json_out)
+        }
+    }
     let found = install.preset(pid)
     if found is .None {
-        std.sys.Stdio.eprintln("bloodwall: unknown preset '${pid}' (9routerx, supertoken, other, manual)\n")
-        return 2
+        return error_exit("setup", "setup: unknown preset '${pid}' (9routerx, supertoken, other, manual)", json_out)
     }
     let p = install.Preset { id: "", name: "", base_url: "", env_var: "", note: "" }
     if found is .Some(v) {
         p = v
     }
     let base_url = p.base_url.clone()
-    let base_flag = flag_value(args, "--base-url")
+    let base_flag = flag_value(setup_args, "--base-url")
     if base_flag is .Some(v) {
         base_url = v
     }
     if base_url.len() == 0 {
-        std.sys.Stdio.eprintln("bloodwall: preset 'other' needs --base-url https://...\n")
-        return 2
+        return error_exit("setup", "setup: preset 'other' needs --base-url https://...", json_out)
     }
     let env_var = p.env_var.clone()
-    let env_flag = flag_value(args, "--env-var")
+    let env_flag = flag_value(setup_args, "--env-var")
     if env_flag is .Some(v) {
         env_var = v
     }
     let model = ""
-    let model_flag = flag_value(args, "--model")
+    let model_flag = flag_value(setup_args, "--model")
     if model_flag is .Some(v) {
         model = v
     }
     if install.valid_base_url(base_url) == false {
-        std.sys.Stdio.eprintln("bloodwall: --base-url must be an http(s) URL with a host, no embedded credentials, no whitespace or shell characters, no query/fragment or path traversal, and not a cloud metadata or link-local endpoint.\n")
-        return 2
+        return error_exit("setup", "setup: --base-url must be an http(s) URL with a host, no embedded credentials, no whitespace or shell characters, no query/fragment or path traversal, and not a cloud metadata or link-local endpoint", json_out)
     }
     if install.env_var_denied(env_var) {
-        std.sys.Stdio.eprintln("bloodwall: --env-var '${env_var}' is a system variable or another provider's credential; setup would send its value to the base URL. Choose a dedicated name for this provider (e.g. SUPERTOKEN_API_KEY).\n")
-        return 2
+        return error_exit("setup", "setup: --env-var '${env_var}' is a system variable or another provider's credential; setup would send its value to the base URL. Choose a dedicated name for this provider (e.g. SUPERTOKEN_API_KEY)", json_out)
     }
     if install.valid_env_var(env_var) == false {
-        std.sys.Stdio.eprintln("bloodwall: --env-var must be a valid environment variable name ([A-Za-z_][A-Za-z0-9_]*).\n")
-        return 2
+        return error_exit("setup", "setup: --env-var must be a valid environment variable name ([A-Za-z_][A-Za-z0-9_]*)", json_out)
     }
     // A named preset with a foreign --base-url keeps the preset
     // name in the config; say so loudly instead of letting the
@@ -1837,8 +2417,7 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         base_warning = "warning: --base-url ${base_url} overrides the ${p.name} preset endpoint (${p.base_url}); the config entry is still named '${p.id}' but traffic goes to the --base-url host"
     }
     if model.len() > 0 && valid_model_id(model) == false {
-        std.sys.Stdio.eprintln("bloodwall: --model contains characters that are not valid in a model ID.\n")
-        return 2
+        return error_exit("setup", "setup: --model contains characters that are not valid in a model ID", json_out)
     }
     if target == "claude-code" {
         let anthropic_base = base_url.clone()
@@ -1851,12 +2430,12 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         }
         text = "${text}Run these yourself; bloodwall does not edit your shell profile:\n\n  export ANTHROPIC_BASE_URL=${install.shell_quote(anthropic_base)}\n  export ANTHROPIC_API_KEY=$${env_var}\n\nNote: ANTHROPIC_BASE_URL is shown without the /v1 suffix because\nClaude Code appends its own API path; verify against the\nprovider's current docs before relying on it (unverified for\nthis preset). Then run 'bloodwall init' for the guard hook.\n"
         if json_out {
-            let out = "{\"target\":\"claude-code\",\"preset\":\"${p.id}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"anthropic_base_url\":\"${hook.json_escape(anthropic_base)}\",\"env_var\":\"${env_var}\",\"verified\":false,\"wrote\":false,\"warning\":\"${hook.json_escape(base_warning)}\"\n"
+            let out = "{\"ok\":true,\"target\":\"claude-code\",\"preset\":\"${p.id}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"anthropic_base_url\":\"${hook.json_escape(anthropic_base)}\",\"env_var\":\"${env_var}\",\"verified\":false,\"wrote\":false,\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
             let written = try std.sys.Stdio.write_out(out)
             if written is .Ok(_) {
                 return 0
             }
-            return 1
+            return error_exit_code("setup", "setup: could not write output", true, 1)
         }
         let written = try std.sys.Stdio.write_out(text)
         if written is .Ok(_) {
@@ -1864,10 +2443,67 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         }
         return 1
     }
-    return run_setup_opencode(args, p, base_url, env_var, model, json_out, base_warning)
+    return run_setup_opencode(setup_args, p, base_url, env_var, model, json_out, base_warning)
+}
+
+fn opencode_config_path(args: Vec<str>) -> str needs { std.sys.Env } {
+    let config_flag = flag_value(args, "--config")
+    if config_flag is .Some(v) {
+        return v
+    }
+    "${state.user_home()}/.config/opencode/opencode.json"
+}
+
+// Read-only preflight mirroring the inner checks (re-audit 5).
+fn setup_opencode_problem(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let config_path = opencode_config_path(args)
+    if ancestor_symlink(config_path).len() > 0 {
+        return "setup: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory"
+    }
+    if state.is_symlink(config_path) {
+        return "setup: ${config_path} is a symlink; refusing to replace it with a regular file"
+    }
+    let existing = state.read_state(config_path)
+    if existing.status == "other" {
+        return "setup: ${config_path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point --config at a regular file"
+    }
+    if existing.status == "unreadable" {
+        return "setup: ${config_path} exists but is not readable UTF-8 text; refusing to overwrite it"
+    }
+    let old_text = existing.text.clone()
+    let schema = install.detect_opencode_schema(old_text)
+    let schema_flag = flag_value(args, "--schema")
+    if schema_flag is .Some(v) {
+        schema = v
+    }
+    let present_schema = install.opencode_schema_present(old_text)
+    if (present_schema == "v1" || present_schema == "v2") && present_schema != schema {
+        return "setup: ${config_path} already uses the ${present_schema} schema key; forcing ${schema} would leave both keys and setup would refuse the file it created. Re-run without --schema, or migrate the file yourself; nothing was written"
+    }
+    if install.opencode_schema_conflict(old_text) {
+        return "setup: ${config_path} has both 'provider' (v1) and 'providers' (v2) keys; which one OpenCode reads is ambiguous. Remove one schema key yourself, then re-run setup; nothing was written"
+    }
+    let entry_state = install.opencode_entry_state(old_text, schema, p, base_url, model, env_var)
+    if entry_state == "collision" {
+        return "setup: ${config_path} already has a '${p.id}' provider entry that bloodwall setup did not write (different name, plaintext apiKey, or extra keys); refusing to overwrite it. Rename or remove that entry yourself, then re-run setup; nothing was written"
+    }
+    if entry_state != "identical" && install.opencode_merge(old_text, schema, p, base_url, model, env_var) is .None {
+        return "setup: ${config_path} is not valid JSON; refusing to overwrite it"
+    }
+    ""
 }
 
 fn run_setup_opencode(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str, json_out: bool, base_warning: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Config/home errors are decided before the state lock so a
+    // usage error creates no .bloodwall state (re-audit 5); the
+    // inner function re-checks under the lock.
+    if flag_value(args, "--config") is .None && state.user_home().len() == 0 {
+        return error_exit("setup", "setup: no home directory found: set HOME (or USERPROFILE on Windows) or pass --config PATH; refusing to use /.config/opencode/opencode.json", json_out)
+    }
+    let preflight = setup_opencode_problem(args, p, base_url, env_var, model)
+    if preflight.len() > 0 {
+        return error_exit("setup", preflight, json_out)
+    }
     let lock_fd = acquire_state_lock()
     let rc = run_setup_opencode_inner(args, p, base_url, env_var, model, json_out, base_warning)
     release_state_lock(lock_fd)
@@ -1876,27 +2512,19 @@ fn run_setup_opencode(args: Vec<str>, p: install.Preset, base_url: str, env_var:
 
 fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str, json_out: bool, base_warning: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     // OpenCode target.
-    let config_path = "${state.user_home()}/.config/opencode/opencode.json"
-    let config_flag = flag_value(args, "--config")
-    if config_flag is .Some(v) {
-        config_path = v
-    }
+    let config_path = opencode_config_path(args)
     if ancestor_symlink(config_path).len() > 0 {
-        std.sys.Stdio.eprintln("bloodwall: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory.\n")
-        return 2
+        return error_exit("setup", "setup: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory", json_out)
     }
     if state.is_symlink(config_path) {
-        std.sys.Stdio.eprintln("bloodwall: ${config_path} is a symlink; refusing to replace it with a regular file.\n")
-        return 2
+        return error_exit("setup", "setup: ${config_path} is a symlink; refusing to replace it with a regular file", json_out)
     }
     let existing = state.read_state(config_path)
     if existing.status == "other" {
-        std.sys.Stdio.eprintln("bloodwall: ${config_path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point --config at a regular file.\n")
-        return 2
+        return error_exit("setup", "setup: ${config_path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point --config at a regular file", json_out)
     }
     if existing.status == "unreadable" {
-        std.sys.Stdio.eprintln("bloodwall: ${config_path} exists but is not readable UTF-8 text; refusing to overwrite it.\n")
-        return 2
+        return error_exit("setup", "setup: ${config_path} exists but is not readable UTF-8 text; refusing to overwrite it", json_out)
     }
     let old_text = existing.text.clone()
     let had_file = existing.status == "ok"
@@ -1904,28 +2532,24 @@ fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, en
     let schema_flag = flag_value(args, "--schema")
     if schema_flag is .Some(v) {
         if v != "v1" && v != "v2" {
-            std.sys.Stdio.eprintln("bloodwall: --schema must be v1 or v2\n")
-            return 2
+            return error_exit("setup", "setup: --schema must be v1 or v2, got '${v}'", json_out)
         }
         schema = v
     }
     let present_schema = install.opencode_schema_present(old_text)
     if (present_schema == "v1" || present_schema == "v2") && present_schema != schema {
-        std.sys.Stdio.eprintln("bloodwall: ${config_path} already uses the ${present_schema} schema key; forcing ${schema} would leave both keys and setup would refuse the file it created. Re-run without --schema, or migrate the file yourself; nothing was written.\n")
-        return 2
+        return error_exit("setup", "setup: ${config_path} already uses the ${present_schema} schema key; forcing ${schema} would leave both keys and setup would refuse the file it created. Re-run without --schema, or migrate the file yourself; nothing was written.", json_out)
     }
     if install.opencode_schema_conflict(old_text) {
-        std.sys.Stdio.eprintln("bloodwall: ${config_path} has both 'provider' (v1) and 'providers' (v2) keys; which one OpenCode reads is ambiguous. Remove one schema key yourself, then re-run setup; nothing was written.\n")
-        return 2
+        return error_exit("setup", "setup: ${config_path} has both 'provider' (v1) and 'providers' (v2) keys; which one OpenCode reads is ambiguous. Remove one schema key yourself, then re-run setup; nothing was written.", json_out)
     }
     let entry_state = install.opencode_entry_state(old_text, schema, p, base_url, model, env_var)
     if entry_state == "collision" {
-        std.sys.Stdio.eprintln("bloodwall: ${config_path} already has a '${p.id}' provider entry that bloodwall setup did not write (different name, plaintext apiKey, or extra keys); refusing to overwrite it. Rename or remove that entry yourself, then re-run setup; nothing was written.\n")
-        return 2
+        return error_exit("setup", "setup: ${config_path} already has a '${p.id}' provider entry that bloodwall setup did not write (different name, plaintext apiKey, or extra keys); refusing to overwrite it. Rename or remove that entry yourself, then re-run setup; nothing was written.", json_out)
     }
     if entry_state == "identical" {
         if json_out {
-            let out = "{\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"already_configured\":true,\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
+            let out = "{\"ok\":true,\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"already_configured\":true,\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
             let written = try std.sys.Stdio.write_out(out)
             if written is .Ok(_) {
                 return 0
@@ -1944,36 +2568,31 @@ fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, en
     }
     let merged = install.opencode_merge(old_text, schema, p, base_url, model, env_var)
     if merged is .None {
-        std.sys.Stdio.eprintln("bloodwall: ${config_path} is not valid JSON; refusing to overwrite it.\n")
-        return 2
+        return error_exit("setup", "setup: ${config_path} is not valid JSON; refusing to overwrite it.", json_out)
     }
     let new_text = ""
     if merged is .Some(text) {
         new_text = text
     }
     if install.parse_json(new_text) is .None {
-        std.sys.Stdio.eprintln("bloodwall: generated config failed validation; nothing written.\n")
-        return 2
+        return error_exit("setup", "setup: generated config failed validation; nothing written.", json_out)
     }
     let backup = ""
     if had_file && old_text != new_text {
         backup = backup_file(config_path, old_text)
         if backup.len() == 0 {
-            std.sys.Stdio.eprintln("bloodwall: backup of ${config_path} failed; refusing to overwrite without one.\n")
-            return 2
+            return error_exit("setup", "setup: backup of ${config_path} failed; refusing to overwrite without one.", json_out)
         }
     }
     let made = try std.sys.Fs.make_dir_all(parent_dir(config_path))
     if made is .Err(_) {
-        std.sys.Stdio.eprintln("bloodwall: cannot create ${parent_dir(config_path)}\n")
-        return 2
+        return error_exit("setup", "setup: cannot create ${parent_dir(config_path)}", json_out)
     }
     if write_text_file_mode(config_path, new_text, existing_mode(config_path)) == false {
-        std.sys.Stdio.eprintln("bloodwall: cannot write ${config_path}\n")
-        return 2
+        return error_exit("setup", "setup: cannot write ${config_path}", json_out)
     }
     if json_out {
-        let out = "{\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
+        let out = "{\"ok\":true,\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
         let written = try std.sys.Stdio.write_out(out)
         if written is .Ok(_) {
             return 0
@@ -1995,12 +2614,6 @@ fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, en
         return 0
     }
     1
-}
-
-fn has_exec_bit(mode: u64) -> bool {
-    // any of 0o100 / 0o010 / 0o001
-    let m = mode % 512
-    m / 64 % 2 == 1 || m / 8 % 2 == 1 || m % 2 == 1
 }
 
 // Config schema + weakening check for doctor (BW2-08,
@@ -2100,23 +2713,52 @@ fn allow_paths_broad(value: str) -> bool {
 }
 
 pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let problem = validate_args(args, ["--json"], [])
-    if problem.len() > 0 {
-        return usage_error("doctor", problem)
+    let prep = prepare_args(args, ["--json"], [])
+    if prep.problem.len() > 0 {
+        return usage_error_json("doctor", prep.problem, wants_json(args))
     }
-    let json_out = has_flag(args, "--json")
+    let doctor_args = prep.args
+    let json_out = has_flag(doctor_args, "--json")
     let problems: u64 = 0
     let lines: Vec<str> = []
     lines.push("bloodwall ${VERSION} (ruleset ${rules.RULESET_VERSION})")
-    // Hooks in global + project settings.
+    // Hooks in global + project settings. any_hook is known up
+    // front so first-run output stays short (re-audit 5): an
+    // absent scope, state dir, config, events, or pins file is
+    // only news once hooks exist; before that the single
+    // "not installed" problem below says it all.
     let scopes: Vec<str> = ["global", "project"]
     let any_hook = false
+    let home_known = state.home_dir().len() > 0
+    let global_problem = global_settings_problem()
+    let pre_i: u64 = 0
+    while (pre_i < scopes.len()) {
+        let scope = scopes.get_view(pre_i)
+        if scope is .Some(name) {
+            let path = settings_path(name == "project")
+            if path.len() > 0 {
+                let read = state.read_state(path)
+                if read.status == "ok" {
+                    let st = install.hook_status(read.text)
+                    if st.parse_ok && st.pre + st.post > 0 {
+                        any_hook = true
+                    }
+                }
+            }
+        }
+        pre_i += 1
+    }
+    if global_problem.len() > 0 {
+        problems += 1
+        lines.push("[problem] ${global_problem}")
+    }
     let i: u64 = 0
     while (i < scopes.len()) {
         let scope = scopes.get_view(i)
         if scope is .Some(name) {
             let path = settings_path(name == "project")
             let read = state.read_state(path)
+            if path.len() > 0 {
             if read.status == "unreadable" {
                 problems += 1
                 lines.push("[problem] ${name} settings ${path} exists but is not readable UTF-8 text")
@@ -2186,10 +2828,14 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                             lines.push("[problem] hook binary not found: ${bin_path} (re-run init from the installed binary)")
                         }
                     } else {
-                        lines.push("[warn] hook command relies on PATH: ${bin}")
+                        let found = path_lookup(bin_path)
+                        if found.len() > 0 {
+                            lines.push("[ok] hook command found on PATH: ${found}")
+                        } else {
+                            problems += 1
+                            lines.push("[problem] hook command '${bin_path}' was not found on PATH; Claude Code cannot run it (install bloodwall on PATH or re-run init from the download directory)")
+                        }
                     }
-                } else {
-                    lines.push("[warn] no bloodwall hooks in ${name} settings ${path}")
                 }
                 if st.bad_matcher {
                     problems += 1
@@ -2207,6 +2853,9 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     let bin2 = st.command2.clone()
                     if bin2.ends_with(" hook") {
                         bin2 = bin2[0..bin2.len() - 5].clone()
+                    }
+                    if bin2.starts_with("\"") && bin2.ends_with("\"") && bin2.len() > 2 {
+                        bin2 = bin2[1..bin2.len() - 1].clone()
                     }
                     if command_is_relative(st.command2) {
                         problems += 1
@@ -2232,10 +2881,12 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                             problems += 1
                             lines.push("[problem] PostToolUse hook binary missing, not a regular file, or not executable: ${bin2}")
                         }
+                    } else if path_lookup(bin2).len() == 0 {
+                        problems += 1
+                        lines.push("[problem] PostToolUse hook command '${bin2}' was not found on PATH; Claude Code cannot run it")
                     }
                 }
-            } else {
-                lines.push("[warn] no ${name} settings file at ${path}")
+            }
             }
         }
         i += 1
@@ -2246,22 +2897,35 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     // State + config.
     let home = state.home_dir()
+    if home_known == false {
+        if global_problem.len() == 0 {
+            problems += 1
+            lines.push("[problem] no home directory found: set HOME (or USERPROFILE on Windows) or BLOODWALL_HOME")
+        }
+    }
     let home_info = state.path_info(home)
-    if home_info.kind == "dir" {
-        if home_info.mode % 512 > 0 && (home_info.mode % 64) != 0 {
+    if home_known == false {
+        // state/config/events/pins checks need a home; the
+        // problem above already says so (re-audit 5).
+    } else if state_dir_usable(home) {
+        if home_info.kind == "dir" && home_info.mode % 512 > 0 && (home_info.mode % 64) != 0 {
             problems += 1
             lines.push("[problem] state dir ${home} is group/other-accessible; it should be owner-only 0700")
         } else {
             lines.push("[ok] state dir ${home}")
         }
     } else if home_info.kind == "missing" {
-        lines.push("[warn] state dir ${home} does not exist yet (init creates it)")
+        if any_hook {
+            lines.push("[warn] state dir ${home} does not exist yet (init creates it)")
+        }
     } else {
         problems += 1
         lines.push("[problem] state path ${home} exists but is not a directory")
     }
     let config_read = state.read_state("${home}/config.toml")
-    if config_read.status == "unreadable" || config_read.status == "other" {
+    if home_known == false {
+        // covered by the no-home problem above
+    } else if config_read.status == "unreadable" || config_read.status == "other" {
         problems += 1
         lines.push("[problem] config at ${home}/config.toml exists but is not readable UTF-8 text; defaults are NOT silently assumed")
     } else if config_read.status == "ok" {
@@ -2280,16 +2944,18 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 cp += 1
             }
         }
-    } else {
+    } else if any_hook {
         lines.push("[warn] no config at ${home}/config.toml (defaults apply)")
     }
     let events_info = state.path_info("${home}/events.jsonl")
-    if events_info.kind == "file" && events_info.mode % 512 > 0 && (events_info.mode % 64) != 0 {
+    if home_known && events_info.kind == "file" && events_info.mode % 512 > 0 && (events_info.mode % 64) != 0 {
         problems += 1
         lines.push("[problem] events.jsonl is group/other-accessible; it should be owner-only 0600")
     }
     let events_read = state.read_state("${home}/events.jsonl")
-    if events_read.status == "unreadable" || events_read.status == "other" {
+    if home_known == false {
+        // covered above
+    } else if events_read.status == "unreadable" || events_read.status == "other" {
         problems += 1
         lines.push("[problem] events.jsonl exists but is not readable UTF-8 text: ${home}/events.jsonl")
     } else if events_read.status == "ok" {
@@ -2337,11 +3003,13 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         } else {
             lines.push("[ok] events.jsonl readable (${count} events)")
         }
-    } else {
+    } else if any_hook {
         lines.push("[warn] no events yet at ${home}/events.jsonl")
     }
     let pins_read = state.read_state("${home}/pins.json")
-    if pins_read.status == "unreadable" || pins_read.status == "other" {
+    if home_known == false {
+        // covered above
+    } else if pins_read.status == "unreadable" || pins_read.status == "other" {
         problems += 1
         lines.push("[problem] pins.json exists but is not readable UTF-8 text: ${home}/pins.json (scan will refuse it)")
     } else if pins_read.status == "ok" {
@@ -2352,25 +3020,27 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             problems += 1
             lines.push("[problem] pins.json is corrupt or has an unknown schema: ${home}/pins.json (scan will refuse until fixed or --accept-pins recovers)")
         }
-    } else {
+    } else if any_hook {
         lines.push("[warn] no pins yet (scan creates them)")
     }
     let prices_read = state.read_state("${home}/prices.toml")
-    if prices_read.status == "unreadable" || prices_read.status == "other" {
+    if home_known && (prices_read.status == "unreadable" || prices_read.status == "other") {
         problems += 1
         lines.push("[problem] prices.toml exists but is not readable UTF-8 text: ${home}/prices.toml (report cost would silently be unknown)")
     }
     // Retention visibility (re-audit 4): session logs, pins and
     // backups accumulate; doctor names the counts.
     let session_count: u64 = 0
-    let session_listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("${home}/sessions")
+    let session_listing: Option<Vec<std.sys.DirEntry>> = if home_known { try std.sys.Fs.list("${home}/sessions") } else { .None }
     if session_listing is .Some(entries) {
         session_count = entries.len()
     }
     if session_count > 0 {
         lines.push("[warn] ${session_count} session log(s) in ${home}/sessions; bloodwall does not prune them yet, delete old logs manually if the count grows")
     }
-    lines.push("[warn] old Claude Code transcripts on disk may still contain tool output from before bloodwall was installed; bloodwall does not clean past transcripts")
+    if any_hook {
+        lines.push("[warn] old Claude Code transcripts on disk may still contain tool output from before bloodwall was installed; bloodwall does not clean past transcripts")
+    }
     let verdict = "healthy"
     if problems > 0 {
         verdict = "problems found"
@@ -2478,4 +3148,67 @@ test "reaudit3 command absolutize config weakening backup name" {
     assert config_problems("tier_a=false\n").len() == 1
     assert config_problems("tier_a = true\n").len() == 0
     assert config_problems("[loop]\nmax_identical_calls = 4\n[budget]\nwarn_at_percent = 80\n").len() == 0
+}
+
+test "reaudit5 cli help version diagnosis" {
+    assert parse(["scan", "--help"]) is .HelpTopic(_)
+    assert parse(["init", "-h"]) is .HelpTopic(_)
+    assert parse(["doctor", "--help"]) is .HelpTopic(_)
+    assert parse(["setup", "--preset", "manual", "--help"]) is .HelpTopic(_)
+    assert parse(["hook", "--help"]) is .HelpTopic(_)
+    assert parse(["help", "scan"]) is .HelpTopic(_)
+    assert parse(["--help", "init"]) is .HelpTopic(_)
+    assert parse(["help", "bogus"]) is .Usage(_, _, _)
+    assert parse(["help", "scan", "extra"]) is .Usage(_, _, _)
+    assert parse(["version", "extra"]) is .Usage(_, _, _)
+    assert parse(["version", "--json", "extra"]) is .Usage(_, _, true)
+    assert parse(["hook", "extra"]) is .Usage(_, _, _)
+    assert parse(["bogus", "--json"]) is .Usage(_, _, true)
+    // a path after -- is not a help flag; a flag value is not either
+    assert parse(["scan", "--", "--help"]) is .Scan(_)
+    assert parse(["init", "--command", "--help"]) is .Init(_)
+    assert command_help("scan").contains("--accept-pins")
+    assert command_help("setup").contains("--target is required")
+    assert command_help("report").contains("--days 0")
+    assert help_text().contains("nothing was")
+}
+
+test "reaudit5 flag equals duplicates terminator" {
+    // --flag=value supported for value flags, consistently
+    assert validate_args(["--days=7", "--json"], ["--json", "--compare"], ["--days"]) == ""
+    assert validate_args(["--command=/opt/bloodwall"], ["--json"], ["--command"]) == ""
+    assert validate_args(["--target=opencode", "--preset=manual"], ["--json"], ["--target", "--preset"]) == ""
+    let prep = prepare_args(["--days=7"], ["--json"], ["--days"])
+    assert prep.problem == ""
+    assert flag_value(prep.args, "--days") is .Some(_)
+    // bool flags reject =value with a hint
+    assert validate_args(["--json=true"], ["--json"], []).contains("does not take a value")
+    assert validate_args(["--days="], ["--json"], ["--days"]).contains("needs a value")
+    assert validate_args(["--bogus=1"], ["--json"], []).contains("unknown argument")
+    // duplicates consistent for bool and value flags, mixed forms too
+    assert validate_args(["--json", "--json"], ["--json"], []).contains("duplicate")
+    assert validate_args(["--project", "--project"], ["--project", "--json"], []).contains("duplicate")
+    assert validate_args(["--days", "1", "--days=2"], ["--json"], ["--days"]).contains("duplicate")
+    // bare -- terminator ok, positionals after it are not
+    assert validate_args(["--json", "--"], ["--json"], []) == ""
+    assert validate_args(["--", "--json"], ["--json"], []).contains("unknown argument")
+    assert wants_json(["--json=true"])
+    assert wants_json(["--days=7"]) == false
+}
+
+test "reaudit5 scan args and days zero" {
+    let plain = parse_scan_args(["--json", "x.md"])
+    assert plain.problem == ""
+    assert plain.json_out
+    assert plain.paths.len() == 1
+    let dashed = parse_scan_args(["--", "--weird.md", "--json"])
+    assert dashed.problem == ""
+    assert dashed.paths.len() == 2
+    assert dashed.json_out == false
+    assert parse_scan_args(["--json", "--json"]).problem.contains("duplicate")
+    assert parse_scan_args(["--pin", "--accept-pins"]).problem.contains("duplicate")
+    assert parse_scan_args(["--json=true"]).problem.contains("does not take a value")
+    assert parse_scan_args(["--bogus"]).problem.contains("unknown scan flag")
+    assert report_window_label(0, "2026-01-01") == "all recorded time"
+    assert report_window_label(7, "2026-01-01").contains("last 7")
 }
