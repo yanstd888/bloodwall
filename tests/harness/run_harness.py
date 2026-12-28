@@ -39,7 +39,7 @@ def run_scenario(name, port, extra_args):
         time.sleep(0.7)
         cenv = dict(os.environ)
         cenv.update(
-            CLAUDE_CONFIG_DIR=os.path.join(HARNESS, "config"),
+            CLAUDE_CONFIG_DIR=os.environ.get("BLOODWALL_HARNESS_CONFIG", os.path.join(HARNESS, "config")),
             ANTHROPIC_BASE_URL=f"http://127.0.0.1:{port}",
             ANTHROPIC_API_KEY="sk-ant-mock-local-only",
             ANTHROPIC_MODEL="claude-sonnet-4-5",
