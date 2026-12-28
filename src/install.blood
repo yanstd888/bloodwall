@@ -1,0 +1,877 @@
+namespace bloodwall.install
+
+// Step 4 pure core: generic JSON tree (order-preserving), Claude
+// Code hook merge/remove, OpenCode preset generation, doctor
+// findings. No IO here; main.blood owns files and flags. Merging
+// never drops unknown keys and never touches other tools' hooks.
+
+pub struct Pair {
+    pub key: str
+    pub value: Value
+}
+
+pub struct Value {
+    pub kind: str
+    pub text: str
+    pub items: Vec<Value>
+    pub pairs: Vec<Pair>
+}
+
+pub fn v_str(s: str) -> Value {
+    Value { kind: "string", text: s.clone(), items: [], pairs: [] }
+}
+
+pub fn v_raw(s: str) -> Value {
+    Value { kind: "raw", text: s.clone(), items: [], pairs: [] }
+}
+
+pub fn v_arr(move items: Vec<Value>) -> Value {
+    Value { kind: "array", text: "", items: move items, pairs: [] }
+}
+
+pub fn v_obj(move pairs: Vec<Pair>) -> Value {
+    Value { kind: "object", text: "", items: [], pairs: move pairs }
+}
+
+fn skip_ws(s: str, at: u64) -> u64 {
+    let i = at
+    while (i < s.len()) {
+        let b = s.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+struct Parsed {
+    value: Value
+    next: u64
+    ok: bool
+}
+
+fn bad() -> Parsed {
+    Parsed { value: v_raw("null"), next: 0, ok: false }
+}
+
+fn parse_string(s: str, at: u64) -> Parsed {
+    // at points at opening quote; value text is unescaped content.
+    let out = std.bytes.Bytes.new()
+    let i = at + 1
+    while (i < s.len()) {
+        let b = s.byte(i)
+        if b == 34 {
+            let text = try out.to_str()
+            if text is .Ok(t) {
+                return Parsed { value: v_str(t), next: i + 1, ok: true }
+            }
+            return bad()
+        }
+        if b == 92 {
+            if i + 1 >= s.len() {
+                return bad()
+            }
+            let e = s.byte(i + 1)
+            if e == 110 {
+                out.push_byte(10)
+                i += 2
+            } else if e == 116 {
+                out.push_byte(9)
+                i += 2
+            } else if e == 114 {
+                out.push_byte(13)
+                i += 2
+            } else if e == 98 {
+                out.push_byte(8)
+                i += 2
+            } else if e == 102 {
+                out.push_byte(12)
+                i += 2
+            } else if e == 117 {
+                if i + 5 >= s.len() {
+                    return bad()
+                }
+                let cp = hex4(s, i + 2)
+                if cp < 0 {
+                    return bad()
+                }
+                push_utf8(mut out, cp.to_u64())
+                i += 6
+            } else {
+                out.push_byte(e)
+                i += 2
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    bad()
+}
+
+fn hex4(s: str, at: u64) -> i64 {
+    let v: i64 = 0
+    let i: u64 = 0
+    while (i < 4) {
+        let b = s.byte(at + i)
+        let d: i64 = -1
+        if b >= 48 && b <= 57 {
+            d = (b - 48).to_i64()
+        } else if b >= 97 && b <= 102 {
+            d = (b - 87).to_i64()
+        } else if b >= 65 && b <= 70 {
+            d = (b - 55).to_i64()
+        }
+        if d < 0 {
+            return -1
+        }
+        v = v * 16 + d
+        i += 1
+    }
+    v
+}
+
+fn push_utf8(mut out: std.bytes.Bytes, cp: u64) {
+    if cp < 128 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 2048 {
+        out.push_byte((192 + cp / 64).to_u8())
+        out.push_byte((128 + cp % 64).to_u8())
+    } else {
+        out.push_byte((224 + cp / 4096).to_u8())
+        out.push_byte((128 + (cp / 64) % 64).to_u8())
+        out.push_byte((128 + cp % 64).to_u8())
+    }
+}
+
+fn parse_value(s: str, at: u64, depth: u64) -> Parsed {
+    if depth > 64 {
+        return bad()
+    }
+    let i = skip_ws(s, at)
+    if i >= s.len() {
+        return bad()
+    }
+    let b = s.byte(i)
+    if b == 34 {
+        return parse_string(s, i)
+    }
+    if b == 123 {
+        return parse_object(s, i, depth)
+    }
+    if b == 91 {
+        return parse_array(s, i, depth)
+    }
+    let j = i
+    while (j < s.len()) {
+        let c = s.byte(j)
+        if c == 44 || c == 125 || c == 93 || c == 32 || c == 9 || c == 10 || c == 13 {
+            break
+        }
+        j += 1
+    }
+    if j == i {
+        return bad()
+    }
+    let raw = s[i..j].clone()
+    if raw == "true" || raw == "false" || raw == "null" || is_number(raw) {
+        return Parsed { value: v_raw(raw), next: j, ok: true }
+    }
+    bad()
+}
+
+fn is_number(raw: str) -> bool {
+    let i: u64 = 0
+    let digits = false
+    while (i < raw.len()) {
+        let b = raw.byte(i)
+        if b >= 48 && b <= 57 {
+            digits = true
+        } else if b == 45 || b == 43 || b == 46 || b == 101 || b == 69 {
+            digits = digits
+        } else {
+            return false
+        }
+        i += 1
+    }
+    digits
+}
+
+fn parse_array(s: str, at: u64, depth: u64) -> Parsed {
+    let items: Vec<Value> = []
+    let i = skip_ws(s, at + 1)
+    if i < s.len() && s.byte(i) == 93 {
+        return Parsed { value: v_arr(items), next: i + 1, ok: true }
+    }
+    loop {
+        let p = parse_value(s, i, depth + 1)
+        if p.ok == false {
+            return bad()
+        }
+        items.push(move p.value)
+        i = skip_ws(s, p.next)
+        if i >= s.len() {
+            return bad()
+        }
+        if s.byte(i) == 44 {
+            i += 1
+        } else if s.byte(i) == 93 {
+            return Parsed { value: v_arr(items), next: i + 1, ok: true }
+        } else {
+            return bad()
+        }
+    }
+}
+
+fn parse_object(s: str, at: u64, depth: u64) -> Parsed {
+    let pairs: Vec<Pair> = []
+    let i = skip_ws(s, at + 1)
+    if i < s.len() && s.byte(i) == 125 {
+        return Parsed { value: v_obj(pairs), next: i + 1, ok: true }
+    }
+    loop {
+        i = skip_ws(s, i)
+        if i >= s.len() || s.byte(i) != 34 {
+            return bad()
+        }
+        let k = parse_string(s, i)
+        if k.ok == false {
+            return bad()
+        }
+        i = skip_ws(s, k.next)
+        if i >= s.len() || s.byte(i) != 58 {
+            return bad()
+        }
+        let p = parse_value(s, i + 1, depth + 1)
+        if p.ok == false {
+            return bad()
+        }
+        pairs.push(Pair { key: k.value.text.clone(), value: move p.value })
+        i = skip_ws(s, p.next)
+        if i >= s.len() {
+            return bad()
+        }
+        if s.byte(i) == 44 {
+            i += 1
+        } else if s.byte(i) == 125 {
+            return Parsed { value: v_obj(pairs), next: i + 1, ok: true }
+        } else {
+            return bad()
+        }
+    }
+}
+
+pub fn parse_json(text: str) -> Option<Value> {
+    let p = parse_value(text, 0, 0)
+    if p.ok == false {
+        return .None
+    }
+    if skip_ws(text, p.next) != text.len() {
+        return .None
+    }
+    .Some(p.value)
+}
+
+pub fn render(value: Value, indent: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    render_into(value, indent, mut out)
+    let text = try out.to_str()
+    if text is .Ok(t) {
+        return t
+    }
+    "null"
+}
+
+fn pad(mut out: std.bytes.Bytes, n: u64) {
+    let i: u64 = 0
+    while (i < n) {
+        out.push_byte(32)
+        i += 1
+    }
+}
+
+fn render_into(value: Value, indent: u64, mut out: std.bytes.Bytes) {
+    if value.kind == "string" {
+        out.push_str("\"")
+        out.push_str(bloodwall.hook.json_escape(value.text))
+        out.push_str("\"")
+        return
+    }
+    if value.kind == "raw" {
+        out.push_str(value.text)
+        return
+    }
+    if value.kind == "array" {
+        if value.items.len() == 0 {
+            out.push_str("[]")
+            return
+        }
+        out.push_str("[\n")
+        let i: u64 = 0
+        while (i < value.items.len()) {
+            let item = value.items.get_view(i)
+            if item is .Some(v) {
+                pad(mut out, indent + 2)
+                render_into(v, indent + 2, mut out)
+            }
+            if i + 1 < value.items.len() {
+                out.push_str(",")
+            }
+            out.push_str("\n")
+            i += 1
+        }
+        pad(mut out, indent)
+        out.push_str("]")
+        return
+    }
+    if value.pairs.len() == 0 {
+        out.push_str("{}")
+        return
+    }
+    out.push_str("{\n")
+    let i: u64 = 0
+    while (i < value.pairs.len()) {
+        let pair = value.pairs.get_view(i)
+        if pair is .Some(p) {
+            pad(mut out, indent + 2)
+            out.push_str("\"")
+            out.push_str(bloodwall.hook.json_escape(p.key))
+            out.push_str("\": ")
+            render_into(p.value, indent + 2, mut out)
+        }
+        if i + 1 < value.pairs.len() {
+            out.push_str(",")
+        }
+        out.push_str("\n")
+        i += 1
+    }
+    pad(mut out, indent)
+    out.push_str("}")
+}
+
+pub fn obj_index(value: Value, key: str) -> Option<u64> {
+    let i: u64 = 0
+    while (i < value.pairs.len()) {
+        let pair = value.pairs.get_view(i)
+        if pair is .Some(p) {
+            if p.key == key {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+// Return a copy of object with key set (order kept, new key appended).
+pub fn obj_set(value: Value, key: str, move new_value: Value) -> Value {
+    let pairs: Vec<Pair> = []
+    let replaced = false
+    let i: u64 = 0
+    while (i < value.pairs.len()) {
+        let pair = value.pairs.get_view(i)
+        if pair is .Some(p) {
+            if p.key == key && replaced == false {
+                pairs.push(Pair { key: key.clone(), value: clone_value(new_value) })
+                replaced = true
+            } else {
+                pairs.push(Pair { key: p.key.clone(), value: clone_value(p.value) })
+            }
+        }
+        i += 1
+    }
+    if replaced == false {
+        pairs.push(Pair { key: key.clone(), value: clone_value(new_value) })
+    }
+    v_obj(pairs)
+}
+
+pub fn clone_value(value: Value) -> Value {
+    let items: Vec<Value> = []
+    let i: u64 = 0
+    while (i < value.items.len()) {
+        let item = value.items.get_view(i)
+        if item is .Some(v) {
+            items.push(clone_value(v))
+        }
+        i += 1
+    }
+    let pairs: Vec<Pair> = []
+    let j: u64 = 0
+    while (j < value.pairs.len()) {
+        let pair = value.pairs.get_view(j)
+        if pair is .Some(p) {
+            pairs.push(Pair { key: p.key.clone(), value: clone_value(p.value) })
+        }
+        j += 1
+    }
+    Value { kind: value.kind.clone(), text: value.text.clone(), items: items, pairs: pairs }
+}
+
+pub fn obj_get(value: Value, key: str) -> Option<Value> {
+    let idx = obj_index(value, key)
+    if idx is .Some(i) {
+        let pair = value.pairs.get_view(i)
+        if pair is .Some(p) {
+            return .Some(clone_value(p.value))
+        }
+    }
+    .None
+}
+
+// ---- Claude Code hook merge ----
+
+pub const MATCHER: str = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
+
+fn is_bloodwall_command(command: str) -> bool {
+    command.ends_with("bloodwall hook") || command.contains("/bloodwall hook") || command == "bloodwall hook"
+}
+
+// Count bloodwall hook commands inside one event array value.
+pub fn count_bloodwall_hooks(event_value: Value) -> u64 {
+    let count: u64 = 0
+    if event_value.kind != "array" {
+        return 0
+    }
+    let i: u64 = 0
+    while (i < event_value.items.len()) {
+        let entry = event_value.items.get_view(i)
+        if entry is .Some(e) {
+            let hooks = obj_get(e, "hooks")
+            if hooks is .Some(h) {
+                if h.kind == "array" {
+                    let j: u64 = 0
+                    while (j < h.items.len()) {
+                        let item = h.items.get_view(j)
+                        if item is .Some(hi) {
+                            let cmd = obj_get(hi, "command")
+                            if cmd is .Some(c) {
+                                if c.kind == "string" && is_bloodwall_command(c.text) {
+                                    count += 1
+                                }
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    count
+}
+
+fn strip_bloodwall(event_value: Value) -> Value {
+    // Remove bloodwall commands; drop entries left with no hooks.
+    let kept: Vec<Value> = []
+    if event_value.kind != "array" {
+        return clone_value(event_value)
+    }
+    let i: u64 = 0
+    while (i < event_value.items.len()) {
+        let entry = event_value.items.get_view(i)
+        if entry is .Some(e) {
+            let hooks = obj_get(e, "hooks")
+            if hooks is .Some(h) {
+                if h.kind == "array" {
+                    let inner: Vec<Value> = []
+                    let j: u64 = 0
+                    while (j < h.items.len()) {
+                        let item = h.items.get_view(j)
+                        if item is .Some(hi) {
+                            let cmd = obj_get(hi, "command")
+                            let mine = false
+                            if cmd is .Some(c) {
+                                if c.kind == "string" && is_bloodwall_command(c.text) {
+                                    mine = true
+                                }
+                            }
+                            if mine == false {
+                                inner.push(clone_value(hi))
+                            }
+                        }
+                        j += 1
+                    }
+                    if inner.len() > 0 {
+                        kept.push(obj_set(e, "hooks", v_arr(inner)))
+                    }
+                } else {
+                    kept.push(clone_value(e))
+                }
+            } else {
+                kept.push(clone_value(e))
+            }
+        }
+        i += 1
+    }
+    v_arr(kept)
+}
+
+fn hook_entry(command: str) -> Value {
+    let inner = v_obj([
+        Pair { key: "type", value: v_str("command") },
+        Pair { key: "command", value: v_str(command) },
+    ])
+    v_obj([
+        Pair { key: "matcher", value: v_str(MATCHER) },
+        Pair { key: "hooks", value: v_arr([inner]) },
+    ])
+}
+
+// Merge bloodwall Pre/PostToolUse hooks into settings JSON text.
+// Empty text means a fresh settings object. None = unparseable or
+// not an object; caller must not overwrite in that case.
+pub fn merge_hooks(settings_text: str, command: str) -> Option<str> {
+    let root = v_obj([])
+    if settings_text.trim().len() > 0 {
+        let parsed = parse_json(settings_text)
+        if parsed is .Some(v) {
+            if v.kind != "object" {
+                return .None
+            }
+            root = v
+        } else {
+            return .None
+        }
+    }
+    let hooks = v_obj([])
+    let existing = obj_get(root, "hooks")
+    if existing is .Some(h) {
+        if h.kind == "object" {
+            hooks = h
+        } else {
+            return .None
+        }
+    }
+    let events: Vec<str> = ["PreToolUse", "PostToolUse"]
+    let i: u64 = 0
+    while (i < events.len()) {
+        let name = events.get_view(i)
+        if name is .Some(event_name) {
+            let current = v_arr([])
+            let found = obj_get(hooks, event_name)
+            if found is .Some(arr) {
+                if arr.kind == "array" {
+                    current = strip_bloodwall(arr)
+                } else {
+                    return .None
+                }
+            }
+            let items = current.items
+            items.push(hook_entry(command))
+            hooks = obj_set(hooks, event_name, v_arr(items))
+        }
+        i += 1
+    }
+    root = obj_set(root, "hooks", hooks)
+    .Some("${render(root, 0)}\n")
+}
+
+pub fn remove_hooks(settings_text: str) -> Option<str> {
+    if settings_text.trim().len() == 0 {
+        return .Some("{}\n")
+    }
+    let parsed = parse_json(settings_text)
+    if parsed is .None {
+        return .None
+    }
+    let root = v_obj([])
+    if parsed is .Some(v) {
+        if v.kind != "object" {
+            return .None
+        }
+        root = v
+    }
+    let existing = obj_get(root, "hooks")
+    if existing is .Some(h) {
+        if h.kind != "object" {
+            return .None
+        }
+        let hooks = h
+        let events: Vec<str> = ["PreToolUse", "PostToolUse"]
+        let i: u64 = 0
+        while (i < events.len()) {
+            let name = events.get_view(i)
+            if name is .Some(event_name) {
+                let found = obj_get(hooks, event_name)
+                if found is .Some(arr) {
+                    if arr.kind == "array" {
+                        hooks = obj_set(hooks, event_name, strip_bloodwall(arr))
+                    }
+                }
+            }
+            i += 1
+        }
+        root = obj_set(root, "hooks", hooks)
+    }
+    .Some("${render(root, 0)}\n")
+}
+
+// (pre_count, post_count, first_command) for doctor; None = bad JSON.
+pub struct HookStatus {
+    pub pre: u64
+    pub post: u64
+    pub command: str
+    pub parse_ok: bool
+}
+
+pub fn hook_status(settings_text: str) -> HookStatus {
+    let status = HookStatus { pre: 0, post: 0, command: "", parse_ok: true }
+    if settings_text.trim().len() == 0 {
+        return status
+    }
+    let parsed = parse_json(settings_text)
+    if parsed is .None {
+        status.parse_ok = false
+        return status
+    }
+    if parsed is .Some(root) {
+        let hooks = obj_get(root, "hooks")
+        if hooks is .Some(h) {
+            let pre = obj_get(h, "PreToolUse")
+            if pre is .Some(arr) {
+                status.pre = count_bloodwall_hooks(arr)
+                status.command = first_command(arr)
+            }
+            let post = obj_get(h, "PostToolUse")
+            if post is .Some(arr) {
+                status.post = count_bloodwall_hooks(arr)
+                if status.command.len() == 0 {
+                    status.command = first_command(arr)
+                }
+            }
+        }
+    }
+    status
+}
+
+fn first_command(event_value: Value) -> str {
+    if event_value.kind != "array" {
+        return ""
+    }
+    let i: u64 = 0
+    while (i < event_value.items.len()) {
+        let entry = event_value.items.get_view(i)
+        if entry is .Some(e) {
+            let hooks = obj_get(e, "hooks")
+            if hooks is .Some(h) {
+                let j: u64 = 0
+                while (j < h.items.len()) {
+                    let item = h.items.get_view(j)
+                    if item is .Some(hi) {
+                        let cmd = obj_get(hi, "command")
+                        if cmd is .Some(c) {
+                            if c.kind == "string" && is_bloodwall_command(c.text) {
+                                return c.text.clone()
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+// ---- setup presets ----
+
+pub struct Preset {
+    pub id: str
+    pub name: str
+    pub base_url: str
+    pub env_var: str
+    pub note: str
+}
+
+pub fn preset(id: str) -> Option<Preset> {
+    if id == "9routerx" {
+        return .Some(Preset {
+            id: "9routerx",
+            name: "9RouterX (local)",
+            base_url: "http://127.0.0.1:20128/v1",
+            env_var: "ROUTERX_API_KEY",
+            note: "local gateway by the bloodwall maintainer; runs on your machine, no account",
+        })
+    }
+    if id == "supertoken" {
+        return .Some(Preset {
+            id: "supertoken",
+            name: "SUPERTOKEN",
+            base_url: "https://std.ai.id/v1",
+            env_var: "SUPERTOKEN_API_KEY",
+            note: "prepaid API marketplace by the bloodwall maintainer (supertoken.id); std.ai.id is its current functional API endpoint while migration is postponed",
+        })
+    }
+    if id == "other" {
+        return .Some(Preset {
+            id: "custom",
+            name: "Custom provider",
+            base_url: "",
+            env_var: "PROVIDER_API_KEY",
+            note: "any OpenAI-compatible provider; you supply the base URL",
+        })
+    }
+    .None
+}
+
+pub fn detect_opencode_schema(config_text: str) -> str {
+    let parsed = parse_json(config_text)
+    if parsed is .Some(root) {
+        if obj_index(root, "providers") is .Some(_) {
+            return "v2"
+        }
+        if obj_index(root, "provider") is .Some(_) {
+            return "v1"
+        }
+    }
+    "v1"
+}
+
+fn models_obj(model: str) -> Value {
+    if model.len() == 0 {
+        return v_obj([])
+    }
+    v_obj([Pair { key: model.clone(), value: v_obj([Pair { key: "name", value: v_str(model) }]) }])
+}
+
+// Merge one preset into OpenCode config text. None = bad existing
+// JSON. API key is always an {env:...} reference, never a value.
+pub fn opencode_merge(config_text: str, schema: str, p: Preset, base_url: str, model: str, env_var: str) -> Option<str> {
+    let root = v_obj([])
+    if config_text.trim().len() > 0 {
+        let parsed = parse_json(config_text)
+        if parsed is .Some(v) {
+            if v.kind != "object" {
+                return .None
+            }
+            root = v
+        } else {
+            return .None
+        }
+    }
+    let key_ref = "{env:${env_var}}"
+    if schema == "v2" {
+        let providers = v_obj([])
+        let existing = obj_get(root, "providers")
+        if existing is .Some(v) {
+            if v.kind == "object" {
+                providers = v
+            } else {
+                return .None
+            }
+        }
+        let entry = v_obj([
+            Pair { key: "package", value: v_str("@ai-sdk/openai-compatible") },
+            Pair { key: "name", value: v_str(p.name) },
+            Pair { key: "settings", value: v_obj([
+                Pair { key: "baseURL", value: v_str(base_url) },
+                Pair { key: "apiKey", value: v_str(key_ref) },
+            ]) },
+            Pair { key: "models", value: models_obj(model) },
+        ])
+        providers = obj_set(providers, p.id, entry)
+        root = obj_set(root, "providers", providers)
+    } else {
+        let providers = v_obj([])
+        let existing = obj_get(root, "provider")
+        if existing is .Some(v) {
+            if v.kind == "object" {
+                providers = v
+            } else {
+                return .None
+            }
+        }
+        let entry = v_obj([
+            Pair { key: "npm", value: v_str("@ai-sdk/openai-compatible") },
+            Pair { key: "name", value: v_str(p.name) },
+            Pair { key: "options", value: v_obj([
+                Pair { key: "baseURL", value: v_str(base_url) },
+                Pair { key: "apiKey", value: v_str(key_ref) },
+            ]) },
+            Pair { key: "models", value: models_obj(model) },
+        ])
+        providers = obj_set(providers, p.id, entry)
+        root = obj_set(root, "provider", providers)
+    }
+    .Some("${render(root, 0)}\n")
+}
+
+pub fn default_config_toml() -> str {
+    "# bloodwall config. All keys optional; defaults are safe.\n# Docs: https://github.com/yanstd888/bloodwall\n\n[budget]\n# session_cap_tokens = 0   # 0 or absent = no hard cap; warn at 80%\n\n[loop]\nmax_identical_calls = 4\n\n[hook]\nfail_closed = false\n"
+}
+
+test "json roundtrip keeps order and unknown keys" {
+    let text = "{\"z\":1,\"a\":{\"nested\":[true,null,\"x\\ny\"]},\"m\":\"keep\"}"
+    let parsed = parse_json(text)
+    assert parsed is .Some(_)
+    if parsed is .Some(v) {
+        let out = render(v, 0)
+        assert out.contains("\"z\": 1")
+        assert out.contains("\"m\": \"keep\"")
+        let again = parse_json(out)
+        assert again is .Some(_)
+    }
+    assert parse_json("{broken") is .None
+    assert parse_json("[1,2] trailing") is .None
+}
+
+test "merge hooks idempotent and preserves foreign hooks" {
+    let foreign = "{\"model\":\"x\",\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"other-tool check\"}]}]}}"
+    let once = merge_hooks(foreign, "/opt/bloodwall hook")
+    assert once is .Some(_)
+    if once is .Some(text) {
+        assert text.contains("other-tool check")
+        assert text.contains("\"model\": \"x\"")
+        let st = hook_status(text)
+        assert st.pre == 1
+        assert st.post == 1
+        let twice = merge_hooks(text, "/opt/bloodwall hook")
+        assert twice is .Some(_)
+        if twice is .Some(text2) {
+            let st2 = hook_status(text2)
+            assert st2.pre == 1
+            assert st2.post == 1
+            let removed = remove_hooks(text2)
+            assert removed is .Some(_)
+            if removed is .Some(clean) {
+                assert clean.contains("other-tool check")
+                assert clean.contains("bloodwall") == false
+                let st3 = hook_status(clean)
+                assert st3.pre == 0
+                assert st3.post == 0
+            }
+        }
+    }
+    assert merge_hooks("{not json", "/opt/bloodwall hook") is .None
+    assert merge_hooks("[1]", "/opt/bloodwall hook") is .None
+    let fresh = merge_hooks("", "/opt/bloodwall hook")
+    assert fresh is .Some(_)
+}
+
+test "opencode presets v1 v2 env key only" {
+    let p = preset("supertoken")
+    assert p is .Some(_)
+    if p is .Some(pr) {
+        let v1 = opencode_merge("{\"theme\":\"dark\"}", "v1", pr, pr.base_url.clone(), "some-model", pr.env_var.clone())
+        assert v1 is .Some(_)
+        if v1 is .Some(text) {
+            assert text.contains("\"theme\": \"dark\"")
+            assert text.contains("{env:SUPERTOKEN_API_KEY}")
+            assert text.contains("\"npm\": \"@ai-sdk/openai-compatible\"")
+            assert detect_opencode_schema(text) == "v1"
+        }
+        let v2 = opencode_merge("", "v2", pr, pr.base_url.clone(), "", pr.env_var.clone())
+        assert v2 is .Some(_)
+        if v2 is .Some(text) {
+            assert text.contains("\"providers\"")
+            assert text.contains("\"package\"")
+            assert detect_opencode_schema(text) == "v2"
+        }
+    }
+    assert preset("manual") is .None
+    assert opencode_merge("{bad", "v1", Preset { id: "x", name: "x", base_url: "https://e.example/v1", env_var: "K", note: "" }, "https://e.example/v1", "", "K") is .None
+}
