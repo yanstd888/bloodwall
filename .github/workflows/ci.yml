@@ -10,6 +10,10 @@ name: CI
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
@@ -23,6 +27,7 @@ jobs:
   build:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
@@ -41,7 +46,7 @@ jobs:
             label: windows-x86_64
             experimental: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Blood sources and fixtures assume LF endings
           autocrlf: false
@@ -57,31 +62,56 @@ jobs:
       - name: Install Blood (macOS/Linux)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          LABEL: ${{ matrix.label }}
         run: |
+          # Pinned release archive + official SHA-256 from the
+          # anomalyco/blood v0.0.25 release notes (re-audit 2):
+          # no installer script is fetched or executed.
+          case "$LABEL" in
+            linux-x86_64) SHA=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
+            linux-arm64) SHA=68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249 ;;
+            macos-arm64) SHA=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 ;;
+            *) echo "no pinned Blood archive for $LABEL" >&2; exit 1 ;;
+          esac
+          ASSET="blood-${BLOOD_VERSION}-${LABEL}.tar.gz"
+          ok=""
           for attempt in 1 2 3; do
-            curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION" && break
-            echo "installer fetch failed (attempt $attempt), retrying"
+            if curl -fsSL -o "$RUNNER_TEMP/$ASSET" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/$ASSET"; then
+              ok=1; break
+            fi
+            echo "archive fetch failed (attempt $attempt), retrying"
             sleep 10
           done
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          [ -n "$ok" ] || { echo "could not fetch Blood archive" >&2; exit 1; }
+          if command -v sha256sum >/dev/null; then
+            echo "$SHA  $RUNNER_TEMP/$ASSET" | sha256sum -c -
+          else
+            echo "$SHA  $RUNNER_TEMP/$ASSET" | shasum -a 256 -c -
+          fi
+          mkdir -p "$HOME/.blood-dist"
+          tar -xzf "$RUNNER_TEMP/$ASSET" -C "$HOME/.blood-dist"
+          echo "$HOME/.blood-dist" >> "$GITHUB_PATH"
+          "$HOME/.blood-dist/blood" --version | grep -F "$BLOOD_VERSION"
 
-      - name: Install Blood (Windows, experimental)
+      - name: Install Blood (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install.ps1
-          Get-Content install.ps1 -TotalCount 40
-          pwsh -File install.ps1 -Version $env:BLOOD_VERSION
-          Write-Host "installer exit: $LASTEXITCODE"
-          # The installer drops blood.exe under the user profile
-          # but does not extend PATH for later steps.
-          foreach ($candidate in @("$env:LOCALAPPDATA\Programs\Blood\bin", "$env:USERPROFILE\.blood\bin", "$env:LOCALAPPDATA\blood\bin", "$env:USERPROFILE\.local\bin")) {
-            if (Test-Path (Join-Path $candidate 'blood.exe')) {
-              $candidate | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-              Write-Host "blood found in $candidate"
-            }
+          # Pinned release archive + official SHA-256 from the
+          # anomalyco/blood v0.0.25 release notes (re-audit 2):
+          # no installer script is fetched or executed.
+          $asset = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $asset
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$asset" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914') {
+            throw "Blood archive checksum mismatch: $hash"
           }
-          Get-ChildItem -Path $env:USERPROFILE -Filter blood.exe -Recurse -Depth 4 -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty FullName
+          $dest = Join-Path $env:USERPROFILE '.blood-dist'
+          Expand-Archive $zip -DestinationPath $dest -Force
+          $dest | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & (Join-Path $dest 'blood.exe') --version
           # Blood on Windows links with clang.exe + lld-link.exe;
           # the runner image ships LLVM under Program Files.
           if (Test-Path 'C:\Program Files\LLVM\bin\clang.exe') {
@@ -144,7 +174,7 @@ jobs:
           PYEOF
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bloodwall-${{ matrix.label }}
           path: dist/
