@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE)
 
-Website: [yanstd888.github.io/bloodwall](https://yanstd888.github.io/bloodwall/)
+Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 
 The firewall between your coding agent and the model. Written in
 [Blood](https://github.com/anomalyco/blood).
@@ -119,9 +119,11 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
   fixture exists. `report --days` boundaries are UTC.
 - Old transcripts on disk may still hold pre-bloodwall tool
   output; `doctor` warns, bloodwall does not rewrite history.
-- Large output is slow: PostToolUse at 256 KiB measured p50
-  about 58–73 ms, missing the 50 ms p95 target. Numbers and
-  method in [BENCHMARK.md](BENCHMARK.md).
+- Large output at 256 KiB measured p50 about 58–73 ms in
+  v0.1.0, missing the 50 ms p95 target; audit round 1 cut the
+  median to about 16 ms on the same corpus, with p95 still
+  noisy on a shared VM. Numbers and method in
+  [BENCHMARK.md](BENCHMARK.md).
 
 ## Setup presets
 
@@ -146,9 +148,12 @@ sit next to the other options; bloodwall works with any provider.
 runs normally. A guard that breaks your session gets uninstalled,
 so it is built to disappear on error.
 
-**Relaxing a path.** Per project in `.bloodwall.toml`
-(`allow_paths`). Turning off provider-key redaction requires an
-explicit config line that `doctor` flags as a warning.
+**Relaxing a path.** In your own `~/.bloodwall/config.toml`
+(`allow_paths`). A project `.bloodwall.toml` can only tighten
+policy (lower loop/budget limits, fail-closed); it cannot relax
+credential denial, because a cloned repository could ship that
+file. Turning off provider-key redaction requires an explicit
+config line that `doctor` flags as a warning.
 
 **Supported agents.** Claude Code hooks first, because that is where the hook contract is proven; OpenCode gets config generation today, and wiring its hook surface waits until it can be verified the same way rather than promised from a spec sheet.
 

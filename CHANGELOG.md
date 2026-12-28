@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased — audit round 1 (2026-12-28)
+
+Adversarial self-audit of v0.1.0; every item below was reproduced
+against the release binary first, then fixed with a regression
+test. Full report: `AUDIT-ROUND1.md` in the repository root
+(local audit record).
+
+### Security fixes
+
+- Hook payload fields are now read from the top level of the JSON
+  object only, last duplicate wins. A nested object inside
+  `tool_input` could previously shadow the real `command` or
+  `tool_response` and hide it from policy/redaction.
+- Secrets split by JSON escaping (`\u0061` inside a key) are
+  decoded before scanning, so they no longer reach the model
+  intact.
+- Project `.bloodwall.toml` can only tighten policy. It can no
+  longer relax credential denial via `allow_paths` or raise
+  loop/budget limits, so a cloned repo cannot ship a config that
+  un-denies `.env` reads.
+- Shell guard sees through wrappers and nesting: `bash -c`,
+  `env FOO=1`, `sudo -u root`, `xargs`, `--file=.env`, `dd if=`,
+  `curl -F file=@.env`, glob spelling (bracket expressions), and case variants (`.ENV`) are judged like the plain
+  read. Inline interpreter code naming a credential path asks.
+- Destructive variants ask: `git clean -f`, force refspec
+  (`git push origin +main`), `chmod -R 0777`, lowercase SQL
+  `drop table`, `find -delete/-exec`, `sh <(curl ...)`.
+- `.envrc`, `.git-credentials`, `*.p12`/`*.pfx` are denied;
+  public keys (`id_*.pub`) are no longer false-denied.
+- Event details and decision reasons are redacted before they
+  are stored or shown, so a secret riding in a command fragment
+  is not persisted.
+
+### Performance
+
+- PostToolUse at 256 KiB: p50 about 16 ms on corpus-v1, down
+  from about 58–73 ms in v0.1.0 (p95 still noisy on a shared
+  VM; the 50 ms p95 target is not claimed as met). The response
+  is scanned once instead of twice, matchers dispatch on the
+  first byte, and PreToolUse skips path normalization for tokens
+  that cannot be credential paths.
+
+### Docs
+
+- Site canonical/OG/sitemap/llms URLs now point at
+  `https://yanstd.dev/bloodwall/`, where the site actually
+  lives.
+
 ## v0.1.0 — 2026-12-28
 
 First release. Ruleset version 1. Built with Blood 0.0.25;
