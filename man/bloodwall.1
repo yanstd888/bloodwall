@@ -52,13 +52,20 @@ Exit 1 on high/medium findings or when nothing was scanned,
 .B --
 ends flag parsing.
 .TP
-.BI report " [--days N] [--json] [--compare]"
+.BI report " [--days N] [--tz +H] [--json] [--compare]"
 Measured token classes per model from Claude Code transcripts
 plus guard events.
 .I N
 is 0..36500;
 .B --days 0
-(the default) means all recorded time. Cost only from your dated
+(the default) means all recorded time.
+.B --tz +H
+sets the day-boundary offset in whole hours (-12..+14, e.g.
+.BR "--tz +7" );
+without it,
+.B report.tz_offset_hours
+from config applies, else UTC. The boundary is labeled in the
+output. Cost only from your dated
 .I ~/.bloodwall/prices.toml\fR;
 no price is invented.
 .TP
@@ -115,8 +122,22 @@ can only tighten, never relax credential denial.
 Default 0 (no cap). Measured-token cap per session; past it,
 calls are denied.
 .TP
+.B budget.session_cap_usd
+Default 0 (no cap). USD cap per session at rates from your
+dated
+.I ~/.bloodwall/prices.toml\fR.
+Enforced only when every model in the session has a usable
+price row; otherwise doctor and report state it is not
+enforced. No price is invented.
+.TP
 .B budget.warn_at_percent
 Default 80. Warn once at this percent of the cap.
+.TP
+.B report.tz_offset_hours
+Unset by default (UTC). Report day-boundary offset in whole
+hours, -12..+14. The
+.B --tz
+flag overrides it. Project config cannot set it.
 .TP
 .B loop.max_identical_calls
 Default 4. Identical tool calls without a changed result before
