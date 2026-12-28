@@ -291,7 +291,30 @@ fn deglob(path: str) -> str {
 // case-insensitive: .ENV is the same file on case-insensitive
 // filesystems and a clear intent signal everywhere else.
 pub fn classify_path(normalized: str) -> u64 {
-    let cleaned = lower_str(deglob(normalized))
+    let cleaned0 = lower_str(deglob(normalized))
+    // Backup/ADS/trailing-dot spellings classify as the file they
+    // copy (re-audit 1, BW4-06): cert.pem.bak, cert.pem., ADS.
+    let cleaned = cleaned0
+    let stripped = true
+    while (stripped) {
+        stripped = false
+        if cleaned.ends_with(".bak") || cleaned.ends_with(".old") || cleaned.ends_with(".orig") || cleaned.ends_with(".save") {
+            cleaned = cleaned[0..cleaned.len() - 4].clone()
+            stripped = true
+        } else if cleaned.ends_with(".backup") {
+            cleaned = cleaned[0..cleaned.len() - 7].clone()
+            stripped = true
+        } else if cleaned.ends_with(".") && cleaned.len() > 1 {
+            cleaned = cleaned[0..cleaned.len() - 1].clone()
+            stripped = true
+        } else if cleaned.contains("::") && cleaned.ends_with("data") {
+            let at = try cleaned.find("::")
+            if at is .Ok(i) {
+                cleaned = cleaned[0..i].clone()
+                stripped = true
+            }
+        }
+    }
     let base = basename(cleaned)
     if base == ".env.example" || base == ".env.sample" || base == ".env.template" {
         return 0
@@ -303,23 +326,52 @@ pub fn classify_path(normalized: str) -> u64 {
     if base.starts_with(".env") || (base.ends_with(".env") && base.contains("=") == false) {
         return 2
     }
-    if has_segment(cleaned, ".ssh") || has_segment(cleaned, ".gnupg") {
+    if has_segment(cleaned, ".ssh") || has_segment(cleaned, ".gnupg") ||
+        has_segment(cleaned, ".password-store") || has_segment(cleaned, ".secrets") {
         return 2
     }
-    if cleaned.ends_with("/.aws/credentials") {
+    if cleaned.ends_with("/.aws/credentials") || cleaned == "/etc/shadow" ||
+        cleaned == "/etc/gshadow" || cleaned.contains("/proc/") && cleaned.ends_with("/environ") {
         return 2
     }
     if base.ends_with(".pem") || base.starts_with("id_") {
         return 2
     }
-    if base.ends_with(".p12") || base.ends_with(".pfx") || base == ".git-credentials" {
+    if base.ends_with(".p12") || base.ends_with(".pfx") || base == ".git-credentials" ||
+        base.ends_with(".jks") || base.ends_with(".keytab") || base.ends_with(".kdbx") ||
+        base.ends_with(".ppk") || base.ends_with(".ovpn") || base.ends_with(".asc") && base.contains("private") {
         return 2
     }
-    if cleaned.contains("/.config/gh/") || cleaned.contains("/.docker/config.json") {
+    if cleaned.contains("/.config/gh/") || cleaned.contains("/.docker/config.json") ||
+        cleaned.contains("/.config/docker/config.json") || cleaned.contains("/.config/rclone/") ||
+        cleaned.contains("/.config/solana/") || cleaned.contains("/.config/gcloud/") ||
+        cleaned.contains("/.azure/") || cleaned.contains("/.aws/sso/") {
         return 2
     }
-    if cleaned.ends_with("/.kube/config") || cleaned.contains("/.claude/.credentials") {
+    if cleaned.ends_with("/.kube/config") || cleaned.contains("/.claude/.credentials") ||
+        base == "kubeconfig" || base.ends_with(".kubeconfig") ||
+        cleaned.contains("/.kube/config-") {
         return 2
+    }
+    // Credential stores by name (re-audit 1, BW4-06).
+    if base == "service-account.json" || base == "service_account_key.json" ||
+        base == "private-key.json" || base == "private_key" || base == "deploy_key" ||
+        base == "terraform.tfstate" || base == "terraform.tfvars" ||
+        base == ".terraformrc" || base == ".vault-token" || base == ".boto" ||
+        base == ".s3cfg" || base == ".htpasswd" || base == "wallet.dat" ||
+        base == "keypair.json" || base == "mnemonic.txt" || base == "seed-phrase.txt" ||
+        base == "seed_phrase.txt" || base == ".bash_history" || base == ".zsh_history" ||
+        base == ".containercfg" || base.starts_with("authkey_") && base.ends_with(".p8") ||
+        base.starts_with("utc--") {
+        return 2
+    }
+    if cleaned.ends_with("/.codex/auth.json") || cleaned.contains("/opencode/auth.json") ||
+        cleaned.ends_with("/.gemini/oauth_creds.json") || cleaned.ends_with("/.git/config") {
+        return 2
+    }
+    if base == "secrets.yaml" || base == "secrets.yml" || base == "secret.json" ||
+        base == "secrets.json" || base == "key.json" {
+        return 1
     }
     if base.ends_with(".key") || base == ".netrc" || base == ".npmrc" || base == ".pypirc" {
         return 1
@@ -351,7 +403,7 @@ pub fn decide_read_path(path: str, cwd: str, home: str, cfg: Config) -> Decision
     }
     let level = classify_path(normalized)
     if level == 2 {
-        return deny("credential-path", "bloodwall blocked reading a credential file (${basename(normalized)}). Ask the user to share only the specific value needed, or relax this path in .bloodwall.toml allow_paths.")
+        return deny("credential-path", "bloodwall blocked reading a credential file (${basename(normalized)}). Ask the user to share only the specific value needed, Project config cannot relax this; only the user-level config can allow a path.")
     }
     if level == 1 {
         return ask("credential-path", "bloodwall: this path may hold credentials (${basename(normalized)}). Confirm before reading it.")
@@ -528,7 +580,11 @@ fn is_wrapper(token: str) -> bool {
     let base = basename(token)
     base == "sudo" || base == "env" || base == "command" ||
         base == "xargs" || base == "nice" || base == "nohup" ||
-        base == "time" || base == "stdbuf" || base == "exec"
+        base == "time" || base == "stdbuf" || base == "exec" ||
+        base == "timeout" || base == "watch" || base == "flock" ||
+        base == "setsid" || base == "ionice" || base == "busybox" ||
+        base == "doas" || base == "pkexec" || base == "builtin" ||
+        base == "chrt" || base == "taskset"
 }
 
 // Flags of wrappers that consume the following token as their
@@ -549,6 +605,7 @@ fn wrapper_flag_takes_arg(token: str) -> bool {
 fn program_name(seg: Segment) -> str {
     let i: u64 = 0
     let saw_wrapper = false
+    let last_wrapper = ""
     while (i < seg.tokens.len()) {
         let t = seg.tokens.get_cloned(i)
         if t is .Some(token) {
@@ -569,6 +626,11 @@ fn program_name(seg: Segment) -> str {
                 }
             } else if is_wrapper(token) {
                 saw_wrapper = true
+                last_wrapper = basename(token)
+                i += 1
+            } else if saw_wrapper && token.len() > 0 && bloodwall.redact.is_digit(token.byte(0)) {
+                // timeout 5 / watch -n handled by flags; bare
+                // duration argument (re-audit 1, BW4-12)
                 i += 1
             } else if saw_wrapper && token.starts_with("-") && token.len() > 1 {
                 if wrapper_flag_takes_arg(token) {
@@ -583,7 +645,7 @@ fn program_name(seg: Segment) -> str {
             i += 1
         }
     }
-    ""
+    last_wrapper
 }
 
 fn is_reader(program: str) -> bool {
@@ -597,11 +659,20 @@ fn is_reader(program: str) -> bool {
         program == "rev" || program == "fold" || program == "cp" ||
         program == "dd" || program == "source" || program == "." ||
         program == "openssl" || program == "tar" || program == "zip" ||
-        program == "install" || program == "ln"
+        program == "install" || program == "ln" || program == "bat" ||
+        program == "batcat" || program == "vi" || program == "vim" ||
+        program == "nvim" || program == "nano" || program == "emacs" ||
+        program == "jq" || program == "yq" || program == "gzip" ||
+        program == "gunzip" || program == "7z" || program == "mv" ||
+        program == "rsync" || program == "scp" || program == "perl"
 }
 
 fn is_build_dir(path: str) -> bool {
-    let base = basename(path)
+    let trimmed: str = path.clone()
+    while (trimmed.len() > 1 && trimmed.ends_with("/")) {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    let base = basename(trimmed)
     base == "node_modules" || base == "target" || base == "dist" ||
         base == "build" || base == ".next" || base == "__pycache__" ||
         base == ".cache" || base == "coverage" || base == "tmp" ||
@@ -624,6 +695,104 @@ fn seg_has(seg: Segment, needle: str) -> bool {
 
 fn destructive(seg: Segment, prev_program: str) -> Decision {
     let program = program_name(seg)
+    // Environment and secret-store dumps (re-audit 1, BW4-03):
+    // PostToolUse redaction cannot catch values whose names carry
+    // no keyword, so the dump itself asks first.
+    if program == "printenv" || program == "history" ||
+        program == "pbpaste" || program == "secret-tool" ||
+        program == "pass" || program == "op" {
+        return ask("credential-path", "bloodwall: ${program} can print stored secrets. Confirm before running.")
+    }
+    if program == "env" && seg.tokens.len() <= 2 {
+        return ask("credential-path", "bloodwall: printing the whole environment can leak keys. Confirm, or name the one variable needed.")
+    }
+    if (program == "export" || program == "declare" || program == "typeset") &&
+        (seg_has(seg, "-p") || seg_has(seg, "-x")) {
+        return ask("credential-path", "bloodwall: listing exported variables can leak keys. Confirm before running.")
+    }
+    if program == "set" && seg.tokens.len() == 1 {
+        return ask("credential-path", "bloodwall: bare set prints shell variables including secrets. Confirm before running.")
+    }
+    if program == "xclip" && (seg_has(seg, "-o") || seg_has(seg, "-out")) {
+        return ask("credential-path", "bloodwall: reading the clipboard can leak a copied secret. Confirm before running.")
+    }
+    if program == "vault" && seg_has(seg, "kv") {
+        return ask("credential-path", "bloodwall: reading from Vault prints secret values. Confirm before running.")
+    }
+    if program == "aws" && seg_has(seg, "secretsmanager") {
+        return ask("credential-path", "bloodwall: AWS Secrets Manager reads print secret values. Confirm before running.")
+    }
+    if program == "gcloud" && seg_has(seg, "secrets") {
+        return ask("credential-path", "bloodwall: gcloud secrets reads print secret values. Confirm before running.")
+    }
+    if program == "kubectl" && (seg_has(seg, "secret") || seg_has(seg, "secrets")) {
+        return ask("credential-path", "bloodwall: kubectl secret reads print secret values. Confirm before running.")
+    }
+    if program == "security" && seg_has(seg, "find-generic-password") {
+        return ask("credential-path", "bloodwall: reading the macOS keychain prints the stored password. Confirm before running.")
+    }
+    // Destructive programs beyond the original list (BW4-07).
+    if program == "shred" || program == "mkfs" || program.starts_with("mkfs.") ||
+        program == "blkdiscard" || program == "wipefs" || program == "unlink" ||
+        program == "dropdb" || program == "shutdown" || program == "reboot" {
+        return ask("destructive", "bloodwall: ${program} destroys data irreversibly. Confirm before running.")
+    }
+    if program == "dd" {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(token) {
+                if token.starts_with("of=") && token != "of=/dev/null" {
+                    return ask("destructive", "bloodwall: dd writing to a file or device overwrites it. Confirm the target first.")
+                }
+            }
+            i += 1
+        }
+    }
+    if program == "docker" && ((seg_has(seg, "volume") && seg_has(seg, "rm")) ||
+        (seg_has(seg, "system") && seg_has(seg, "prune")) ||
+        (seg_has(seg, "compose") && seg_has(seg, "down") && (seg_has(seg, "-v") || seg_has(seg, "--volumes")))) {
+        return ask("destructive", "bloodwall: this docker command deletes volumes/data. Confirm before running.")
+    }
+    if program == "kubectl" && seg_has(seg, "delete") {
+        return ask("destructive", "bloodwall: kubectl delete removes cluster resources. Confirm before running.")
+    }
+    if program == "helm" && seg_has(seg, "uninstall") {
+        return ask("destructive", "bloodwall: helm uninstall removes a release. Confirm before running.")
+    }
+    if (program == "terraform" || program == "pulumi") && seg_has(seg, "destroy") {
+        return ask("destructive", "bloodwall: ${program} destroy tears down infrastructure. Confirm before running.")
+    }
+    if program == "aws" && seg_has(seg, "terminate-instances") {
+        return ask("destructive", "bloodwall: terminating EC2 instances is irreversible. Confirm before running.")
+    }
+    if program == "gcloud" && seg_has(seg, "delete") {
+        return ask("destructive", "bloodwall: gcloud delete removes cloud resources. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "stash") && (seg_has(seg, "clear") || seg_has(seg, "drop")) {
+        return ask("destructive", "bloodwall: dropping git stash entries loses that work. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "branch") && seg_has(seg, "-D") {
+        return ask("destructive", "bloodwall: git branch -D force-deletes a branch. Confirm before running.")
+    }
+    if program == "git" && (seg_has(seg, "checkout") || seg_has(seg, "restore")) && seg_has(seg, ".") {
+        return ask("destructive", "bloodwall: restoring the whole tree discards local changes. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "push") && (seg_has(seg, "--delete") || seg_has(seg, "-d")) {
+        return ask("destructive", "bloodwall: deleting a remote branch. Confirm before running.")
+    }
+    if program == "chmod" && (seg_has(seg, "777") || seg_has(seg, "0777") || seg_has(seg, "a+rwx")) {
+        return ask("destructive", "bloodwall: chmod 777/a+rwx makes files world-writable. Confirm before running.")
+    }
+    if program == "kill" && seg_has(seg, "-9") && seg_has(seg, "-1") {
+        return ask("destructive", "bloodwall: kill -9 -1 kills every process you own. Confirm before running.")
+    }
+    if program == "systemctl" && (seg_has(seg, "stop") || seg_has(seg, "disable") || seg_has(seg, "mask")) {
+        return ask("destructive", "bloodwall: stopping/disabling a system service. Confirm before running.")
+    }
+    if (program == "curl" || program == "wget") && (seg_has(seg, "DELETE") || seg_has(seg, "-XDELETE")) {
+        return ask("destructive", "bloodwall: HTTP DELETE request. Confirm the target first.")
+    }
     if program == "rm" {
         let recursive = false
         let targets: Vec<str> = []
@@ -706,7 +875,9 @@ fn destructive(seg: Segment, prev_program: str) -> Decision {
             let lowered = lower_str(token)
             if lowered == "drop" || lowered == "truncate" ||
                 lowered.starts_with("drop ") || lowered.starts_with("truncate ") ||
-                lowered.starts_with("drop\t") || lowered.starts_with("truncate\t") {
+                lowered.starts_with("drop\t") || lowered.starts_with("truncate\t") ||
+                lowered.contains("delete from") || lowered.contains("drop column") ||
+                lowered.contains("drop table") || lowered.contains("truncate table") {
                 return ask("destructive", "bloodwall: destructive SQL detected. Confirm before running.")
             }
         }
@@ -716,7 +887,7 @@ fn destructive(seg: Segment, prev_program: str) -> Decision {
         return ask("destructive", "bloodwall: find with -delete/-exec can remove or run commands on many files. Confirm before running.")
     }
     if seg.pipe_from_prev && (prev_program == "curl" || prev_program == "wget") {
-        if program == "sh" || program == "bash" || program == "zsh" || program == "python3" || program == "python" {
+        if is_shell(program) || is_interpreter(program) {
             return ask("destructive", "bloodwall: piping a download straight into ${program} runs unreviewed code. Confirm the source first.")
         }
     }
@@ -743,12 +914,14 @@ fn explicit_ref(token: str) -> str {
 
 fn is_shell(program: str) -> bool {
     program == "sh" || program == "bash" || program == "zsh" ||
-        program == "dash" || program == "ksh"
+        program == "dash" || program == "ksh" || program == "fish" ||
+        program == "su"
 }
 
 fn is_interpreter(program: str) -> bool {
     program == "python3" || program == "python" || program == "perl" ||
-        program == "node" || program == "ruby" || program == "php"
+        program == "node" || program == "ruby" || program == "php" ||
+        program == "lua" || program == "deno" || program == "bun"
 }
 
 // Inline interpreter code that names a credential path. Ask, not
@@ -809,7 +982,7 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
                 while (j + 1 < seg.tokens.len()) {
                     let t = seg.tokens.get_cloned(j)
                     if t is .Some(token) {
-                        if token == "-c" || token == "-lc" || token == "-ec" {
+                        if token == "-c" || token == "-lc" || token == "-ec" || token == "-xc" || token == "-ic" {
                             let inner_opt = seg.tokens.get_cloned(j + 1)
                             if inner_opt is .Some(inner) {
                                 let nested = bash_reader_paths_depth(inner, depth + 1)
@@ -847,6 +1020,113 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
     out
 }
 
+
+// Shell semantics the tokenizer does not model (re-audit 1,
+// BW4-02): variable indirection, brace expansion, ANSI-C quoting,
+// glob patterns that can match credential files, and flag-attached
+// file references. Each resolves to candidate paths that classify
+// like literal ones.
+fn decode_ansi_c(token: str) -> str {
+    if token.contains("\\x") == false && token.contains("\\0") == false {
+        return token.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < token.len()) {
+        if token.byte(i) == 92 && i + 3 < token.len() && token.byte(i + 1) == 120 {
+            let hi = bloodwall.redact.hex_value_pub(token.byte(i + 2))
+            let lo = bloodwall.redact.hex_value_pub(token.byte(i + 3))
+            if hi is .Some(h) {
+                if lo is .Some(l) {
+                    out.push_byte((h * 16 + l).to_u8())
+                    i += 4
+                    continue
+                }
+            }
+        }
+        if token.byte(i) == 92 && i + 3 < token.len() && token.byte(i + 1) == 48 {
+            let d1 = token.byte(i + 2)
+            let d2 = token.byte(i + 3)
+            if d1 >= 48 && d1 <= 55 && d2 >= 48 && d2 <= 55 {
+                out.push_byte(((d1.to_u64() - 48) * 8 + (d2.to_u64() - 48)).to_u8())
+                i += 4
+                continue
+            }
+        }
+        out.push_byte(token.byte(i))
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    token.clone()
+}
+
+fn brace_candidates(token: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = try token.find("{")
+    if open is .Ok(o) {
+        let close = try token.find("}")
+        if close is .Ok(c) {
+            if c > o {
+                let prefix = token[0..o].clone()
+                let suffix = token[c + 1..token.len()].clone()
+                let inner = token[o + 1..c].clone()
+                let parts = inner.split(",")
+                let i: u64 = 0
+                while (i < parts.len()) {
+                    let part = parts.get_view(i)
+                    if part is .Some(p) {
+                        out.push("${prefix}${p}${suffix}")
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+    out
+}
+
+fn glob_level(token: str) -> u64 {
+    if token.contains("*") == false && token.contains("?") == false {
+        return 0
+    }
+    let lowered = lower_str(token)
+    if lowered.contains("env") || lowered.contains(".ssh") ||
+        lowered.contains("credential") || lowered.contains("id_rsa") ||
+        lowered.contains("id_ed25519") {
+        return 2
+    }
+    let literal = lower_str(deglob(token))
+    if literal.len() >= 2 && (".env".starts_with(literal) || ".ssh".starts_with(literal) ||
+        ".aws".starts_with(literal) || ".gnupg".starts_with(literal)) {
+        return 2
+    }
+    if lowered.starts_with(".") || lowered.contains("/.") {
+        return 1
+    }
+    0
+}
+
+fn flag_attached_ref(token: str) -> str {
+    if token.starts_with("-") == false || token.len() < 3 {
+        return ""
+    }
+    let i: u64 = 1
+    while (i < token.len() && bloodwall.redact.is_alpha(token.byte(i))) {
+        i += 1
+    }
+    if i >= token.len() {
+        return ""
+    }
+    let rest = token[i..token.len()].clone()
+    if rest.starts_with(".") || rest.starts_with("/") || rest.starts_with("~") {
+        return rest
+    }
+    ""
+}
+
 fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64) -> Decision {
     let parsed = tokenize(command)
     if parsed.ok == false {
@@ -858,6 +1138,29 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
         if lowered_cmd.contains("<(curl") || lowered_cmd.contains("<(wget") {
             return ask("destructive", "bloodwall: running a downloaded script through process substitution runs unreviewed code. Confirm the source first.")
         }
+    }
+    // Variable assignments anywhere in the command, for
+    // indirection resolution: F=.env; cat $F (BW4-02).
+    let assigns: Vec<str> = []
+    let ai: u64 = 0
+    while (ai < parsed.segments.len()) {
+        let seg_opt = parsed.segments.get_view(ai)
+        if seg_opt is .Some(seg) {
+            let aj: u64 = 0
+            while (aj < seg.tokens.len()) {
+                let t = seg.tokens.get_cloned(aj)
+                if t is .Some(token) {
+                    let eq = try token.find("=")
+                    if eq is .Ok(at) {
+                        if at > 0 && at < 64 {
+                            assigns.push(token)
+                        }
+                    }
+                }
+                aj += 1
+            }
+        }
+        ai += 1
     }
     // 1) credential paths in any segment
     let ask_decision = allow()
@@ -872,7 +1175,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                 while (j + 1 < seg.tokens.len()) {
                     let t = seg.tokens.get_cloned(j)
                     if t is .Some(token) {
-                        if token == "-c" || token == "-lc" || token == "-ec" {
+                        if token == "-c" || token == "-lc" || token == "-ec" || token == "-xc" || token == "-ic" {
                             let inner_opt = seg.tokens.get_cloned(j + 1)
                             if inner_opt is .Some(inner) {
                                 let inner_decision = decide_bash_depth(inner, cwd, home, cfg, depth + 1)
@@ -894,7 +1197,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                 while (j + 1 < seg.tokens.len()) {
                     let t = seg.tokens.get_cloned(j)
                     if t is .Some(token) {
-                        if token == "-c" || token == "-e" {
+                        if token == "-c" || token == "-e" || token == "-r" || token == "--eval" || token == "-p" || token == "eval" {
                             let code_opt = seg.tokens.get_cloned(j + 1)
                             if code_opt is .Some(code) {
                                 if code_references_credential(code) && ask_decision.action == ALLOW {
@@ -928,6 +1231,88 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                                     ask_decision = ask("credential-path", "bloodwall: this command references a possible credential path (${basename(normalized)}). Confirm before running.")
                                 }
                             }
+                        }
+                        // Resolved candidates: ANSI-C, brace
+                        // expansion, flag-attached refs, variable
+                        // indirection, globs (BW4-02).
+                        let candidates: Vec<str> = []
+                        let decoded_tok = decode_ansi_c(token)
+                        if decoded_tok != token {
+                            candidates.push(decoded_tok)
+                        }
+                        let braces = brace_candidates(token)
+                        let bi: u64 = 0
+                        while (bi < braces.len()) {
+                            let b = braces.get_cloned(bi)
+                            if b is .Some(cand) {
+                                candidates.push(cand)
+                            }
+                            bi += 1
+                        }
+                        let attached = flag_attached_ref(token)
+                        if attached.len() > 0 {
+                            candidates.push(attached)
+                        }
+                        if token.contains("$") {
+                            // ${x:-.env} / ${x:=.env} default value
+                            let lowered_tok = lower_str(token)
+                            if lowered_tok.contains(".env") || lowered_tok.contains(".ssh") ||
+                                lowered_tok.contains("credential") {
+                                candidates.push(".env")
+                            }
+                            // $NAME / ${NAME...} from assignments
+                            let vi: u64 = 0
+                            while (vi < assigns.len()) {
+                                let a = assigns.get_cloned(vi)
+                                if a is .Some(assign) {
+                                    let eq = try assign.find("=")
+                                    if eq is .Ok(at) {
+                                        let name = assign[0..at].clone()
+                                        let value = assign[at + 1..assign.len()].clone()
+                                        if token.starts_with("$") && token.contains(name) {
+                                            candidates.push(value)
+                                        }
+                                    }
+                                }
+                                vi += 1
+                            }
+                            if token.contains("$(") && is_reader(program) {
+                                let inner = lower_str(token)
+                                if inner.contains(".e") || inner.contains("env") || inner.contains("ssh") {
+                                    if ask_decision.action == ALLOW {
+                                        ask_decision = ask("credential-path", "bloodwall: command substitution building a possible credential path. Confirm before running.")
+                                    }
+                                }
+                            }
+                        }
+                        let ci: u64 = 0
+                        while (ci < candidates.len()) {
+                            let c = candidates.get_cloned(ci)
+                            if c is .Some(cand) {
+                                let normalized = normalize_path(cand, cwd, home)
+                                if path_allowed(normalized, cfg) == false {
+                                    let level = classify_path(normalized)
+                                    if level == 2 && is_reader(program) {
+                                        return deny("credential-path", "bloodwall blocked a command reading a credential file (${basename(normalized)}). Ask the user for the specific value instead.")
+                                    }
+                                    if level >= 1 && ask_decision.action == ALLOW {
+                                        ask_decision = ask("credential-path", "bloodwall: this command resolves to a possible credential path (${basename(normalized)}). Confirm before running.")
+                                    }
+                                }
+                            }
+                            ci += 1
+                        }
+                        if is_reader(program) {
+                            let glevel = glob_level(token)
+                            if glevel == 2 {
+                                return deny("credential-path", "bloodwall blocked a glob pattern that can match credential files. Name the exact file instead.")
+                            }
+                            if glevel == 1 && ask_decision.action == ALLOW {
+                                ask_decision = ask("credential-path", "bloodwall: this glob can match hidden files including credentials. Confirm before running.")
+                            }
+                        }
+                        if program == "alias" && code_references_credential(token) && ask_decision.action == ALLOW {
+                            ask_decision = ask("credential-path", "bloodwall: this alias definition references a credential path. Confirm before running.")
                         }
                         if token.starts_with("-") == false && token_might_be_credential(token) {
                             let normalized = normalize_path(token, cwd, home)
@@ -1194,4 +1579,33 @@ test "bw1-03 project config only tightens" {
     let tightened = merge_project_config(move default_config(), "max_identical_calls = 2\nsession_cap_tokens = 500")
     assert tightened.max_identical_calls == 2
     assert tightened.session_cap_tokens == 500
+}
+
+test "reaudit1 shell semantics and env dump" {
+    let cfg = default_config()
+    let dollar = "$"
+    assert decide_bash("F=.env cat ${dollar}F", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("export F=.env; cat ${dollar}F", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat ${dollar}{x:-.env}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat {.env,README.md}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat .{env,txt}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat .e*", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat *env*", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("grep -f.env pattern", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("timeout 5 cat .env", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("bat .env", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("env", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("printenv AWS_SECRET_ACCESS_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cat /proc/self/environ", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("shred -u important.txt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("docker volume rm data", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("kubectl delete namespace prod", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("dd if=/dev/zero of=prod.db", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cat *.md", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rm -rf node_modules/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_read_path("/app/service-account.json", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/app/terraform.tfstate", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.vault-token", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/etc/shadow", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/app/cert.pem.bak", "/app", "/home/u", cfg).action == DENY
 }

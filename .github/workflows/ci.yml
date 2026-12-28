@@ -7,6 +7,9 @@ name: CI
 # Windows went green 2026-12-28 and is a full matrix member;
 # Blood still calls the target experimental upstream.
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -42,6 +45,7 @@ jobs:
         with:
           # Blood sources and fixtures assume LF endings
           autocrlf: false
+          persist-credentials: false
 
       - name: Install Clang (Linux)
         if: runner.os == 'Linux'

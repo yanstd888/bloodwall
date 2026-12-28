@@ -97,12 +97,33 @@ fn parse_string(s: str, at: u64) -> Parsed {
                 if cp < 0 {
                     return bad()
                 }
-                push_utf8(mut out, cp.to_u64())
-                i += 6
-            } else {
+                if cp >= 55296 && cp <= 56319 {
+                    // high surrogate must pair with \uDC00-DFFF
+                    if i + 11 >= s.len() || s.byte(i + 6) != 92 || s.byte(i + 7) != 117 {
+                        return bad()
+                    }
+                    let lo = hex4(s, i + 8)
+                    if lo < 56320 || lo > 57343 {
+                        return bad()
+                    }
+                    let full = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+                    push_utf8(mut out, full.to_u64())
+                    i += 12
+                } else if cp >= 56320 && cp <= 57343 {
+                    return bad()
+                } else {
+                    push_utf8(mut out, cp.to_u64())
+                    i += 6
+                }
+            } else if e == 34 || e == 92 || e == 47 {
                 out.push_byte(e)
                 i += 2
+            } else {
+                // invalid escape: refuse, never silently rewrite
+                return bad()
             }
+        } else if b < 32 {
+            return bad()
         } else {
             out.push_byte(b)
             i += 1
@@ -139,8 +160,13 @@ fn push_utf8(mut out: std.bytes.Bytes, cp: u64) {
     } else if cp < 2048 {
         out.push_byte((192 + cp / 64).to_u8())
         out.push_byte((128 + cp % 64).to_u8())
-    } else {
+    } else if cp < 65536 {
         out.push_byte((224 + cp / 4096).to_u8())
+        out.push_byte((128 + (cp / 64) % 64).to_u8())
+        out.push_byte((128 + cp % 64).to_u8())
+    } else {
+        out.push_byte((240 + cp / 262144).to_u8())
+        out.push_byte((128 + (cp / 4096) % 64).to_u8())
         out.push_byte((128 + (cp / 64) % 64).to_u8())
         out.push_byte((128 + cp % 64).to_u8())
     }
@@ -183,20 +209,45 @@ fn parse_value(s: str, at: u64, depth: u64) -> Parsed {
 }
 
 fn is_number(raw: str) -> bool {
+    // Strict JSON number grammar: -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
     let i: u64 = 0
-    let digits = false
-    while (i < raw.len()) {
-        let b = raw.byte(i)
-        if b >= 48 && b <= 57 {
-            digits = true
-        } else if b == 45 || b == 43 || b == 46 || b == 101 || b == 69 {
-            digits = digits
-        } else {
-            return false
-        }
+    if i < raw.len() && raw.byte(i) == 45 {
         i += 1
     }
-    digits
+    if i >= raw.len() {
+        return false
+    }
+    if raw.byte(i) == 48 {
+        i += 1
+    } else if raw.byte(i) >= 49 && raw.byte(i) <= 57 {
+        while (i < raw.len() && raw.byte(i) >= 48 && raw.byte(i) <= 57) {
+            i += 1
+        }
+    } else {
+        return false
+    }
+    if i < raw.len() && raw.byte(i) == 46 {
+        i += 1
+        if i >= raw.len() || raw.byte(i) < 48 || raw.byte(i) > 57 {
+            return false
+        }
+        while (i < raw.len() && raw.byte(i) >= 48 && raw.byte(i) <= 57) {
+            i += 1
+        }
+    }
+    if i < raw.len() && (raw.byte(i) == 101 || raw.byte(i) == 69) {
+        i += 1
+        if i < raw.len() && (raw.byte(i) == 43 || raw.byte(i) == 45) {
+            i += 1
+        }
+        if i >= raw.len() || raw.byte(i) < 48 || raw.byte(i) > 57 {
+            return false
+        }
+        while (i < raw.len() && raw.byte(i) >= 48 && raw.byte(i) <= 57) {
+            i += 1
+        }
+    }
+    i == raw.len()
 }
 
 fn parse_array(s: str, at: u64, depth: u64) -> Parsed {
@@ -452,15 +503,18 @@ pub fn is_bloodwall_command(command: str) -> bool {
         return false
     }
     let quoted = command.starts_with("\"")
+    // Whitelist charset (re-audit 1, H2): tab, #, *, ?, parens,
+    // quotes and every other shell-significant byte reject. A
+    // space before the final " hook" splits the shell word; only
+    // a quoted path may contain one.
     let i: u64 = 0
     while (i < command.len()) {
         let b = command.byte(i)
-        if b == 59 || b == 124 || b == 38 || b == 36 || b == 96 || b == 10 || b == 13 || b == 60 || b == 62 {
-            return false
-        }
-        // a space before the final " hook" splits the shell word;
-        // only a quoted path may contain one
-        if b == 32 && quoted == false && i + 5 < command.len() {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            (b >= 48 && b <= 57) || b == 47 || b == 92 || b == 46 ||
+            b == 95 || b == 45 || b == 58 || b == 126 || b == 34 ||
+            (b == 32 && (quoted || i + 5 >= command.len()))
+        if ok == false {
             return false
         }
         i += 1
@@ -472,39 +526,50 @@ pub fn is_bloodwall_command(command: str) -> bool {
 // parsers disagree on first-vs-last, so settings with a repeated
 // top-level or hooks key are refused instead of half-read.
 pub fn duplicate_key(value: Value) -> str {
-    if value.kind != "object" {
-        return ""
-    }
-    let i: u64 = 0
-    while (i < value.pairs.len()) {
-        let a = value.pairs.get_view(i)
-        if a is .Some(pa) {
-            let j = i + 1
-            while (j < value.pairs.len()) {
-                let b = value.pairs.get_view(j)
-                if b is .Some(pb) {
-                    if pa.key == pb.key {
-                        return pa.key.clone()
+    // Recursive (re-audit 1, H3): a duplicate nested anywhere —
+    // hook entry command, provider entry — is read last-wins by
+    // general parsers, so the whole document is refused.
+    if value.kind == "object" {
+        let i: u64 = 0
+        while (i < value.pairs.len()) {
+            let a = value.pairs.get_view(i)
+            if a is .Some(pa) {
+                let j = i + 1
+                while (j < value.pairs.len()) {
+                    let b = value.pairs.get_view(j)
+                    if b is .Some(pb) {
+                        if pa.key == pb.key {
+                            return pa.key.clone()
+                        }
                     }
+                    j += 1
                 }
-                j += 1
+                let nested = duplicate_key(pa.value)
+                if nested.len() > 0 {
+                    return nested
+                }
             }
+            i += 1
         }
-        i += 1
+    }
+    if value.kind == "array" {
+        let i: u64 = 0
+        while (i < value.items.len()) {
+            let item = value.items.get_view(i)
+            if item is .Some(v) {
+                let nested = duplicate_key(v)
+                if nested.len() > 0 {
+                    return nested
+                }
+            }
+            i += 1
+        }
     }
     ""
 }
 
 pub fn settings_duplicate_key(root: Value) -> str {
-    let dup = duplicate_key(root)
-    if dup.len() > 0 {
-        return dup
-    }
-    let hooks = obj_get(root, "hooks")
-    if hooks is .Some(h) {
-        return duplicate_key(h)
-    }
-    ""
+    duplicate_key(root)
 }
 
 // ---- setup input validation (audit round 2, BW2-01) ----
@@ -535,7 +600,8 @@ pub fn valid_env_var(name: str) -> bool {
 // break out of quoting is rejected outright.
 pub fn valid_base_url(url: str) -> bool {
     let rest = ""
-    if url.starts_with("https://") {
+    let is_https = url.starts_with("https://")
+    if is_https {
         rest = url[8..url.len()].clone()
     } else if url.starts_with("http://") {
         rest = url[7..url.len()].clone()
@@ -553,7 +619,6 @@ pub fn valid_base_url(url: str) -> bool {
         }
         i += 1
     }
-    // authority = up to first / ? #
     let end = rest.len()
     let j: u64 = 0
     while (j < rest.len()) {
@@ -568,33 +633,138 @@ pub fn valid_base_url(url: str) -> bool {
     if authority.len() == 0 || authority.contains("@") {
         return false
     }
-    // host = authority without :port (bracketed IPv6 kept whole)
     let host = authority.clone()
-    if authority.starts_with("[") == false {
+    if authority.starts_with("[") {
+        let close = try authority.find("]")
+        if close is .Ok(at) {
+            host = authority[0..at + 1].clone()
+            if at + 1 < authority.len() {
+                if authority.byte(at + 1) != 58 {
+                    return false
+                }
+                let port = authority[at + 2..authority.len()].clone()
+                if valid_port(port) == false {
+                    return false
+                }
+            }
+        } else {
+            return false
+        }
+    } else {
         let colon = try authority.find(":")
         if colon is .Ok(at) {
             host = authority[0..at].clone()
             let port = authority[at + 1..authority.len()].clone()
-            if port.len() == 0 {
+            if valid_port(port) == false {
                 return false
-            }
-            let k: u64 = 0
-            while (k < port.len()) {
-                let b = port.byte(k)
-                if b < 48 || b > 57 {
-                    return false
-                }
-                k += 1
             }
         }
     }
     if host.len() == 0 {
         return false
     }
-    if host == "169.254.169.254" || host == "100.100.100.200" || host == "metadata.google.internal" || host == "[fd00:ec2::254]" {
+    // Normalize for comparison: lowercase, one trailing dot off.
+    let lowered = std.bytes.Bytes.new()
+    let k: u64 = 0
+    while (k < host.len()) {
+        lowered.push_byte(bloodwall.redact.lower_byte(host.byte(k)))
+        k += 1
+    }
+    let host_l = host.clone()
+    let rendered = try lowered.to_str()
+    if rendered is .Ok(t) {
+        host_l = t
+    }
+    if host_l.ends_with(".") && host_l.len() > 1 {
+        host_l = host_l[0..host_l.len() - 1].clone()
+    }
+    let has_alnum = false
+    let m: u64 = 0
+    while (m < host_l.len()) {
+        if bloodwall.redact.is_alnum(host_l.byte(m)) {
+            has_alnum = true
+        }
+        m += 1
+    }
+    if has_alnum == false {
         return false
     }
+    // Cloud metadata in every spelling we can recognize
+    // (re-audit 1, H8): case, trailing dot, IPv4-mapped and
+    // expanded IPv6, non-canonical numeric IPv4.
+    if host_l == "169.254.169.254" || host_l == "100.100.100.200" ||
+        host_l == "metadata.google.internal" || host_l == "metadata" ||
+        host_l.contains("169.254.169.254") || host_l.contains("fd00:ec2") ||
+        host_l.contains("fd00:0ec2") {
+        return false
+    }
+    if is_numeric_host(host_l) {
+        // 2130706433 / 0x7f000001 / 0177.0.0.1 style forms are
+        // loopback/metadata in disguise; dotted decimal with a
+        // leading zero is octal to some resolvers.
+        if host_l.starts_with("0x") || host_l.contains(".") == false {
+            return false
+        }
+        let parts = host_l.split(".")
+        if parts.len() != 4 {
+            return false
+        }
+        let pi: u64 = 0
+        while (pi < parts.len()) {
+            let part = parts.get_view(pi)
+            if part is .Some(seg) {
+                if seg.len() > 1 && seg.starts_with("0") {
+                    return false
+                }
+                if seg.len() == 0 || seg.len() > 3 {
+                    return false
+                }
+            }
+            pi += 1
+        }
+    }
+    // Plain http only to this machine: an env API key must not
+    // travel unencrypted to a remote host (re-audit 1, H8).
+    if is_https == false {
+        let local = host_l == "localhost" || host_l == "127.0.0.1" ||
+            host_l == "[::1]" || host_l.starts_with("127.")
+        if local == false {
+            return false
+        }
+    }
     true
+}
+
+fn valid_port(port: str) -> bool {
+    if port.len() == 0 || port.len() > 5 {
+        return false
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while (i < port.len()) {
+        let b = port.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        value = value * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    value >= 1 && value <= 65535
+}
+
+fn is_numeric_host(host: str) -> bool {
+    if host.starts_with("[") {
+        return false
+    }
+    let i: u64 = 0
+    while (i < host.len()) {
+        let b = host.byte(i)
+        if (b >= 48 && b <= 57) == false && b != 46 && b != 120 && b != 97 && b != 98 && b != 99 && b != 100 && b != 101 && b != 102 {
+            return false
+        }
+        i += 1
+    }
+    host.len() > 0 && bloodwall.redact.is_digit(host.byte(0))
 }
 
 pub fn shell_quote(value: str) -> str {
@@ -803,12 +973,14 @@ pub struct HookStatus {
     pub pre: u64
     pub post: u64
     pub command: str
+    pub command2: str
+    pub bad_matcher: bool
     pub parse_ok: bool
     pub duplicate: str
 }
 
 pub fn hook_status(settings_text: str) -> HookStatus {
-    let status = HookStatus { pre: 0, post: 0, command: "", parse_ok: true, duplicate: "" }
+    let status = HookStatus { pre: 0, post: 0, command: "", command2: "", bad_matcher: false, parse_ok: true, duplicate: "" }
     if settings_text.trim().len() == 0 {
         return status
     }
@@ -830,21 +1002,88 @@ pub fn hook_status(settings_text: str) -> HookStatus {
         }
         let hooks = obj_get(root, "hooks")
         if hooks is .Some(h) {
+            if h.kind != "object" {
+                status.parse_ok = false
+                return status
+            }
             let pre = obj_get(h, "PreToolUse")
             if pre is .Some(arr) {
+                if arr.kind != "array" {
+                    status.parse_ok = false
+                    return status
+                }
                 status.pre = count_bloodwall_hooks(arr)
                 status.command = first_command(arr)
+                if event_bad_matcher(arr) {
+                    status.bad_matcher = true
+                }
             }
             let post = obj_get(h, "PostToolUse")
             if post is .Some(arr) {
+                if arr.kind != "array" {
+                    status.parse_ok = false
+                    return status
+                }
                 status.post = count_bloodwall_hooks(arr)
+                status.command2 = first_command(arr)
                 if status.command.len() == 0 {
-                    status.command = first_command(arr)
+                    status.command = status.command2.clone()
+                }
+                if event_bad_matcher(arr) {
+                    status.bad_matcher = true
                 }
             }
         }
     }
     status
+}
+
+// A bloodwall command under a matcher that never matches, or a
+// non-command hook type, never runs (re-audit 1, H4).
+fn event_bad_matcher(event_value: Value) -> bool {
+    if event_value.kind != "array" {
+        return false
+    }
+    let i: u64 = 0
+    while (i < event_value.items.len()) {
+        let entry = event_value.items.get_view(i)
+        if entry is .Some(e) {
+            let matcher = obj_get(e, "matcher")
+            let matcher_ok = false
+            if matcher is .Some(m) {
+                if m.kind == "string" && (m.text == MATCHER || m.text.contains("Bash")) {
+                    matcher_ok = true
+                }
+            }
+            let hooks = obj_get(e, "hooks")
+            if hooks is .Some(h) {
+                let j: u64 = 0
+                while (j < h.items.len()) {
+                    let item = h.items.get_view(j)
+                    if item is .Some(hi) {
+                        let cmd = obj_get(hi, "command")
+                        if cmd is .Some(c) {
+                            if c.kind == "string" && is_bloodwall_command(c.text) {
+                                let type_ok = false
+                                let ty = obj_get(hi, "type")
+                                if ty is .Some(t) {
+                                    if t.kind == "string" && t.text == "command" {
+                                        type_ok = true
+                                    }
+                                }
+                                if matcher_ok == false || type_ok == false {
+                                    return true
+                                }
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 fn first_command(event_value: Value) -> str {
@@ -1133,5 +1372,41 @@ test "bw2-08 strict bloodwall command recognition" {
     assert removed is .Some(_)
     if removed is .Some(text) {
         assert text.contains("echo bloodwall hook")
+    }
+}
+
+test "reaudit1 command whitelist and base url" {
+    assert is_bloodwall_command("/opt/tools/bloodwall hook")
+    assert is_bloodwall_command("\"/opt/my tools/bloodwall\" hook")
+    assert is_bloodwall_command("/tmp/evil\t/tmp/bloodwall hook") == false
+    assert is_bloodwall_command("#/tmp/bloodwall hook") == false
+    assert is_bloodwall_command("/tmp/*/bloodwall hook") == false
+    assert is_bloodwall_command("(evil)/bloodwall hook") == false
+    assert valid_base_url("https://api.example.com/v1")
+    assert valid_base_url("http://127.0.0.1:20128/v1")
+    assert valid_base_url("http://attacker.example/v1") == false
+    assert valid_base_url("http://169.254.169.254./") == false
+    assert valid_base_url("https://METADATA.GOOGLE.INTERNAL/") == false
+    assert valid_base_url("https://2130706433/") == false
+    assert valid_base_url("https://0x7f000001/") == false
+    assert valid_base_url("https://0177.0.0.1/") == false
+    assert valid_base_url("https://api.example.com:99999/v1") == false
+    assert valid_base_url("https://api.example.com:0/v1") == false
+}
+
+test "reaudit1 json parser strictness" {
+    assert parse_json("{\"x\":+1}") is .None
+    assert parse_json("{\"x\":01}") is .None
+    assert parse_json("{\"x\":1.2.3}") is .None
+    assert parse_json("{\"x\":\"\\q\"}") is .None
+    let emoji = parse_json("{\"x\":\"\\ud83d\\ude00\"}")
+    assert emoji is .Some(_)
+    let nested_dup = parse_json("{\"a\":{\"command\":\"x\",\"command\":\"y\"}}")
+    if nested_dup is .Some(v) {
+        assert duplicate_key(v) == "command"
+    }
+    let tabbed = parse_json("{\"x\":\"a\\tb\"}")
+    if tabbed is .Some(v) {
+        assert render(v, 0).contains("\\t")
     }
 }

@@ -77,5 +77,7 @@ pub fn table() -> Vec<Rule> {
         Rule { prefix: "whsec_", kind: "webhook-secret", min_tail: 24, charset: CS_TOKEN, exact_tail: false },
         Rule { prefix: "whsk_", kind: "webhook-secret", min_tail: 24, charset: CS_TOKEN, exact_tail: false },
         Rule { prefix: "sk-", kind: "openai-legacy-key", min_tail: 48, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "xapp-", kind: "slack-app-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
+        Rule { prefix: "AGE-SECRET-KEY-1", kind: "age-secret-key", min_tail: 40, charset: CS_UPPER_DIGIT, exact_tail: false },
     ]
 }
