@@ -71,7 +71,7 @@ jobs:
           Write-Host "installer exit: $LASTEXITCODE"
           # The installer drops blood.exe under the user profile
           # but does not extend PATH for later steps.
-          foreach ($candidate in @("$env:USERPROFILE\.blood\bin", "$env:LOCALAPPDATA\blood\bin", "$env:USERPROFILE\.local\bin")) {
+          foreach ($candidate in @("$env:LOCALAPPDATA\Programs\Blood\bin", "$env:USERPROFILE\.blood\bin", "$env:LOCALAPPDATA\blood\bin", "$env:USERPROFILE\.local\bin")) {
             if (Test-Path (Join-Path $candidate 'blood.exe')) {
               $candidate | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
               Write-Host "blood found in $candidate"
