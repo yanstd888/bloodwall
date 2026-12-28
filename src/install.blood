@@ -425,8 +425,177 @@ pub fn obj_get(value: Value, key: str) -> Option<Value> {
 
 pub const MATCHER: str = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
 
-fn is_bloodwall_command(command: str) -> bool {
-    command.ends_with("bloodwall hook") || command.contains("/bloodwall hook") || command == "bloodwall hook"
+// Strict recognition (audit round 2, BW2-08/09): exactly
+// "bloodwall hook" or "<path>/bloodwall hook" with no shell
+// metacharacters. A foreign command that merely contains the
+// text (echo bloodwall hook, /x/bloodwall hook; rm ...) is not
+// ours: doctor must not count it and remove must not delete it.
+pub fn is_bloodwall_command(command: str) -> bool {
+    if command == "bloodwall hook" {
+        return true
+    }
+    if command.ends_with("/bloodwall hook") == false {
+        return false
+    }
+    let i: u64 = 0
+    while (i < command.len()) {
+        let b = command.byte(i)
+        if b == 59 || b == 124 || b == 38 || b == 36 || b == 96 || b == 10 || b == 13 || b == 60 || b == 62 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// Duplicate keys in one JSON object (audit round 2, BW2-03):
+// parsers disagree on first-vs-last, so settings with a repeated
+// top-level or hooks key are refused instead of half-read.
+pub fn duplicate_key(value: Value) -> str {
+    if value.kind != "object" {
+        return ""
+    }
+    let i: u64 = 0
+    while (i < value.pairs.len()) {
+        let a = value.pairs.get_view(i)
+        if a is .Some(pa) {
+            let j = i + 1
+            while (j < value.pairs.len()) {
+                let b = value.pairs.get_view(j)
+                if b is .Some(pb) {
+                    if pa.key == pb.key {
+                        return pa.key.clone()
+                    }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn settings_duplicate_key(root: Value) -> str {
+    let dup = duplicate_key(root)
+    if dup.len() > 0 {
+        return dup
+    }
+    let hooks = obj_get(root, "hooks")
+    if hooks is .Some(h) {
+        return duplicate_key(h)
+    }
+    ""
+}
+
+// ---- setup input validation (audit round 2, BW2-01) ----
+
+pub fn valid_env_var(name: str) -> bool {
+    if name.len() == 0 || name.len() > 128 {
+        return false
+    }
+    let first = name.byte(0)
+    if (first >= 65 && first <= 90) == false && (first >= 97 && first <= 122) == false && first != 95 {
+        return false
+    }
+    let i: u64 = 1
+    while (i < name.len()) {
+        let b = name.byte(i)
+        if (b >= 65 && b <= 90) == false && (b >= 97 && b <= 122) == false && (b >= 48 && b <= 57) == false && b != 95 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// Only http/https base URLs with a real host, no embedded
+// credentials, no whitespace/control/shell metacharacters, and
+// never a cloud metadata endpoint. The value is printed into
+// shell export lines and config files, so anything that could
+// break out of quoting is rejected outright.
+pub fn valid_base_url(url: str) -> bool {
+    let rest = ""
+    if url.starts_with("https://") {
+        rest = url[8..url.len()].clone()
+    } else if url.starts_with("http://") {
+        rest = url[7..url.len()].clone()
+    } else {
+        return false
+    }
+    if rest.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < url.len()) {
+        let b = url.byte(i)
+        if b <= 32 || b == 127 || b == 34 || b == 39 || b == 96 || b == 36 || b == 92 || b == 59 || b == 124 || b == 38 || b == 60 || b == 62 || b == 40 || b == 41 || b == 123 || b == 125 {
+            return false
+        }
+        i += 1
+    }
+    // authority = up to first / ? #
+    let end = rest.len()
+    let j: u64 = 0
+    while (j < rest.len()) {
+        let b = rest.byte(j)
+        if b == 47 || b == 63 || b == 35 {
+            end = j
+            break
+        }
+        j += 1
+    }
+    let authority = rest[0..end].clone()
+    if authority.len() == 0 || authority.contains("@") {
+        return false
+    }
+    // host = authority without :port (bracketed IPv6 kept whole)
+    let host = authority.clone()
+    if authority.starts_with("[") == false {
+        let colon = try authority.find(":")
+        if colon is .Ok(at) {
+            host = authority[0..at].clone()
+            let port = authority[at + 1..authority.len()].clone()
+            if port.len() == 0 {
+                return false
+            }
+            let k: u64 = 0
+            while (k < port.len()) {
+                let b = port.byte(k)
+                if b < 48 || b > 57 {
+                    return false
+                }
+                k += 1
+            }
+        }
+    }
+    if host.len() == 0 {
+        return false
+    }
+    if host == "169.254.169.254" || host == "100.100.100.200" || host == "metadata.google.internal" || host == "[fd00:ec2::254]" {
+        return false
+    }
+    true
+}
+
+pub fn shell_quote(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(39)
+    let i: u64 = 0
+    while (i < value.len()) {
+        let b = value.byte(i)
+        if b == 39 {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.push_byte(39)
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    "''"
 }
 
 // Count bloodwall hook commands inside one event array value.
@@ -528,7 +697,7 @@ pub fn merge_hooks(settings_text: str, command: str) -> Option<str> {
     if settings_text.trim().len() > 0 {
         let parsed = parse_json(settings_text)
         if parsed is .Some(v) {
-            if v.kind != "object" {
+            if v.kind != "object" || settings_duplicate_key(v).len() > 0 {
                 return .None
             }
             root = v
@@ -579,7 +748,7 @@ pub fn remove_hooks(settings_text: str) -> Option<str> {
     }
     let root = v_obj([])
     if parsed is .Some(v) {
-        if v.kind != "object" {
+        if v.kind != "object" || settings_duplicate_key(v).len() > 0 {
             return .None
         }
         root = v
@@ -615,10 +784,11 @@ pub struct HookStatus {
     pub post: u64
     pub command: str
     pub parse_ok: bool
+    pub duplicate: str
 }
 
 pub fn hook_status(settings_text: str) -> HookStatus {
-    let status = HookStatus { pre: 0, post: 0, command: "", parse_ok: true }
+    let status = HookStatus { pre: 0, post: 0, command: "", parse_ok: true, duplicate: "" }
     if settings_text.trim().len() == 0 {
         return status
     }
@@ -628,6 +798,16 @@ pub fn hook_status(settings_text: str) -> HookStatus {
         return status
     }
     if parsed is .Some(root) {
+        if root.kind != "object" {
+            status.parse_ok = false
+            return status
+        }
+        let dup = settings_duplicate_key(root)
+        if dup.len() > 0 {
+            status.parse_ok = false
+            status.duplicate = dup
+            return status
+        }
         let hooks = obj_get(root, "hooks")
         if hooks is .Some(h) {
             let pre = obj_get(h, "PreToolUse")
@@ -745,7 +925,7 @@ pub fn opencode_merge(config_text: str, schema: str, p: Preset, base_url: str, m
     if config_text.trim().len() > 0 {
         let parsed = parse_json(config_text)
         if parsed is .Some(v) {
-            if v.kind != "object" {
+            if v.kind != "object" || duplicate_key(v).len() > 0 {
                 return .None
             }
             root = v
@@ -874,4 +1054,57 @@ test "opencode presets v1 v2 env key only" {
     }
     assert preset("manual") is .None
     assert opencode_merge("{bad", "v1", Preset { id: "x", name: "x", base_url: "https://e.example/v1", env_var: "K", note: "" }, "https://e.example/v1", "", "K") is .None
+}
+
+test "bw2-01 setup input validation" {
+    assert valid_base_url("https://api.example.com/v1")
+    assert valid_base_url("http://127.0.0.1:20128/v1")
+    assert valid_base_url("https://std.ai.id/v1")
+    assert valid_base_url("javascript:alert(1)") == false
+    assert valid_base_url("file:///etc/passwd") == false
+    assert valid_base_url("ftp://example.com/v1") == false
+    assert valid_base_url("https://user:pass@example.com/v1") == false
+    assert valid_base_url("https://example.com/v1\nrm -rf /") == false
+    assert valid_base_url("https://example.com/v1;id") == false
+    assert valid_base_url("https://example.com/$(id)") == false
+    assert valid_base_url("http://169.254.169.254/latest/meta-data") == false
+    assert valid_base_url("http://metadata.google.internal/") == false
+    assert valid_base_url("https:///v1") == false
+    assert valid_base_url("https://example.com:abc/v1") == false
+    assert valid_env_var("SUPERTOKEN_API_KEY")
+    assert valid_env_var("_X1")
+    assert valid_env_var("1BAD") == false
+    assert valid_env_var("BAD-NAME") == false
+    assert valid_env_var("BAD NAME") == false
+    assert valid_env_var("") == false
+    assert shell_quote("https://e.example/v1") == "'https://e.example/v1'"
+}
+
+test "bw2-03 duplicate settings keys refused" {
+    let dup_hooks = "{\"hooks\":{\"PreToolUse\":[]},\"hooks\":{}}"
+    assert merge_hooks(dup_hooks, "/opt/bloodwall hook") is .None
+    assert remove_hooks(dup_hooks) is .None
+    let st = hook_status(dup_hooks)
+    assert st.parse_ok == false
+    assert st.duplicate == "hooks"
+    let dup_event = "{\"hooks\":{\"PreToolUse\":[],\"PreToolUse\":[]}}"
+    assert hook_status(dup_event).parse_ok == false
+    assert merge_hooks("{\"model\":\"x\"}", "/opt/bloodwall hook") is .Some(_)
+}
+
+test "bw2-08 strict bloodwall command recognition" {
+    assert is_bloodwall_command("bloodwall hook")
+    assert is_bloodwall_command("/opt/tools/bloodwall hook")
+    assert is_bloodwall_command("echo bloodwall hook") == false
+    assert is_bloodwall_command("/x/bloodwall hook; rm -rf /") == false
+    assert is_bloodwall_command("notbloodwall hook") == false
+    assert is_bloodwall_command("/x/bloodwall hook --extra") == false
+    assert is_bloodwall_command("other-tool check") == false
+    // foreign entry containing the text survives remove
+    let foreign = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo bloodwall hook\"}]}]}}"
+    let removed = remove_hooks(foreign)
+    assert removed is .Some(_)
+    if removed is .Some(text) {
+        assert text.contains("echo bloodwall hook")
+    }
 }

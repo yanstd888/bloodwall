@@ -33,40 +33,124 @@ pub fn empty_totals() -> Totals {
     Totals { models: [], seen_ids: [], broken_lines: 0, cache_split_warnings: 0, synthetic_skipped: 0 }
 }
 
-fn int_after(line: str, needle: str) -> u64 {
-    let found = try line.find(needle)
-    if found is .Ok(at) {
-        let i = at + needle.len()
-        while (i < line.len() && (line.byte(i) == 32 || line.byte(i) == 58)) {
-            i += 1
-        }
-        let value: u64 = 0
-        let digits = false
-        while (i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57) {
-            value = value * 10 + (line.byte(i) - 48).to_u64()
-            digits = true
-            i += 1
-        }
-        if digits {
-            return value
-        }
+// Saturating arithmetic (audit round 2, BW2-05): a transcript or
+// price table with absurd numbers must clamp, never crash the
+// report with an overflow panic.
+pub fn sat_add(a: u64, b: u64) -> u64 {
+    if std.u64.MAX - a < b {
+        return std.u64.MAX
     }
-    0
+    a + b
 }
 
-fn string_after(line: str, needle: str) -> str {
-    let found = try line.find(needle)
-    if found is .Ok(at) {
-        let i = at + needle.len()
-        let j = i
-        while (j < line.len() && line.byte(j) != 34) {
-            j += 1
+pub fn sat_mul(a: u64, b: u64) -> u64 {
+    if a != 0 && b > std.u64.MAX / a {
+        return std.u64.MAX
+    }
+    a * b
+}
+
+pub struct IntField {
+    pub value: u64
+    pub ok: bool
+    pub present: bool
+}
+
+// Strict non-negative integer JSON field inside one object.
+// Negative, float, exponent, or string values are rejected
+// (ok=false) instead of silently truncated (BW2-05/07).
+pub fn int_field(obj: str, field: str) -> IntField {
+    let raw_opt = bloodwall.hook.extract_field(obj, field)
+    if raw_opt is .None {
+        return IntField { value: 0, ok: true, present: false }
+    }
+    let raw = ""
+    if raw_opt is .Some(r) {
+        raw = r.trim()
+    }
+    if raw.len() == 0 {
+        return IntField { value: 0, ok: false, present: true }
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while (i < raw.len()) {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 {
+            return IntField { value: 0, ok: false, present: true }
         }
-        if j > i {
-            return line[i..j].clone()
+        let digit = (b - 48).to_u64()
+        if value > (std.u64.MAX - digit) / 10 {
+            value = std.u64.MAX
+        } else {
+            value = value * 10 + digit
         }
+        i += 1
+    }
+    IntField { value: value, ok: true, present: true }
+}
+
+fn string_field(obj: str, field: str) -> str {
+    let value = bloodwall.hook.extract_string_field_unescaped(obj, field)
+    if value is .Some(v) {
+        return v
     }
     ""
+}
+
+// Valid YYYY-MM-DD calendar date (leap years honored).
+pub fn valid_date(text: str) -> bool {
+    if text.len() != 10 || text.byte(4) != 45 || text.byte(7) != 45 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < 10) {
+        if i != 4 && i != 7 {
+            let b = text.byte(i)
+            if b < 48 || b > 57 {
+                return false
+            }
+        }
+        i += 1
+    }
+    let year = parse_date_part(text, 0, 4)
+    let month = parse_date_part(text, 5, 2)
+    let day = parse_date_part(text, 8, 2)
+    if month < 1 || month > 12 || day < 1 {
+        return false
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    let max_day: i64 = 31
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        max_day = 30
+    } else if month == 2 {
+        max_day = if leap { 29 } else { 28 }
+    }
+    day <= max_day
+}
+
+// Timestamp gate: present timestamps must be valid dates, not in
+// the future (when today is known), and inside the cutoff window.
+// A usage line with a broken/missing stamp under a cutoff is
+// excluded and counted broken, not silently included (BW2-07).
+fn stamp_in_range(stamp: str, cutoff_date: str, today: str) -> u64 {
+    // 0 = in range, 1 = out of range, 2 = broken
+    if stamp.len() < 10 {
+        if cutoff_date.len() > 0 {
+            return 2
+        }
+        return 0
+    }
+    let date = stamp[0..10].clone()
+    if valid_date(date) == false {
+        return 2
+    }
+    if today.len() == 10 && date > today {
+        return 2
+    }
+    if cutoff_date.len() > 0 && date < cutoff_date {
+        return 1
+    }
+    0
 }
 
 fn id_seen(totals: Totals, id: str) -> bool {
@@ -100,7 +184,11 @@ fn model_index(totals: Totals, model: str) -> Option<u64> {
 // Add one transcript file's text. cutoff_date is "YYYY-MM-DD" or ""
 // for no filter; lines carry an ISO timestamp, compared lexically
 // by date prefix (day boundary label is the caller's to state).
-pub fn add_transcript(move totals: Totals, text: str, cutoff_date: str) -> Totals {
+priv fn add_transcript(move totals: Totals, text: str, cutoff_date: str) -> Totals {
+    add_transcript_until(totals, text, cutoff_date, "")
+}
+
+pub fn add_transcript_until(move totals: Totals, text: str, cutoff_date: str, today: str) -> Totals {
     let lines = text.lines()
     let i: u64 = 0
     while (i < lines.len()) {
@@ -111,53 +199,81 @@ pub fn add_transcript(move totals: Totals, text: str, cutoff_date: str) -> Total
             if trimmed.len() > 0 {
                 if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
                     totals.broken_lines += 1
-                } else if line.contains("\"usage\"") {
-                    let stamp = string_after(line, "\"timestamp\":\"")
-                    let in_range = cutoff_date.len() == 0 || stamp.len() < 10 || stamp[0..10] >= cutoff_date
-                    if in_range {
-                        let model = string_after(line, "\"model\":\"")
-                        if model == "<synthetic>" {
-                            totals.synthetic_skipped += 1
-                        } else {
-                            let id = string_after(line, "\"id\":\"")
-                            let duplicate = id.len() > 0 && id_seen(totals, id)
-                            if duplicate == false {
-                                if id.len() > 0 {
-                                    totals.seen_ids.push(id)
+                } else {
+                    // Fields come from the message object only; a
+                    // nested decoy elsewhere cannot shadow model,
+                    // id, or usage, and whitespace is irrelevant
+                    // (BW2-07).
+                    let message = line.clone()
+                    let message_opt = bloodwall.hook.extract_field(line, "message")
+                    if message_opt is .Some(m) {
+                        message = m
+                    }
+                    let usage_opt = bloodwall.hook.extract_field(message, "usage")
+                    if usage_opt is .Some(usage) {
+                        let stamp = string_field(line, "timestamp")
+                        let range = stamp_in_range(stamp, cutoff_date, today)
+                        if range == 2 {
+                            totals.broken_lines += 1
+                        } else if range == 0 {
+                            let model = string_field(message, "model")
+                            if model == "<synthetic>" {
+                                totals.synthetic_skipped += 1
+                            } else {
+                                let id = string_field(message, "id")
+                                let duplicate = id.len() > 0 && id_seen(totals, id)
+                                if duplicate == false {
+                                    let input_f = int_field(usage, "input_tokens")
+                                    let cache_total_f = int_field(usage, "cache_creation_input_tokens")
+                                    let cache_read_f = int_field(usage, "cache_read_input_tokens")
+                                    let output_f = int_field(usage, "output_tokens")
+                                    let creation = ""
+                                    let creation_opt = bloodwall.hook.extract_field(usage, "cache_creation")
+                                    if creation_opt is .Some(c) {
+                                        creation = c
+                                    }
+                                    let write_5m_f = int_field(creation, "ephemeral_5m_input_tokens")
+                                    let write_1h_f = int_field(creation, "ephemeral_1h_input_tokens")
+                                    if input_f.ok == false || cache_total_f.ok == false || cache_read_f.ok == false || output_f.ok == false || write_5m_f.ok == false || write_1h_f.ok == false {
+                                        totals.broken_lines += 1
+                                    } else {
+                                        if id.len() > 0 {
+                                            totals.seen_ids.push(id)
+                                        }
+                                        let name = if model.len() > 0 { model } else { "unknown" }
+                                        let cache_total = cache_total_f.value
+                                        let write_5m = write_5m_f.value
+                                        let write_1h = write_1h_f.value
+                                        let split = sat_add(write_5m, write_1h)
+                                        let unsplit: u64 = 0
+                                        if split == 0 {
+                                            unsplit = cache_total
+                                        } else if split < cache_total {
+                                            unsplit = cache_total - split
+                                        } else if split > cache_total && cache_total > 0 {
+                                            totals.cache_split_warnings += 1
+                                        }
+                                        let idx_opt = model_index(totals, name)
+                                        let idx: u64 = 0
+                                        if idx_opt is .Some(found) {
+                                            idx = found
+                                        } else {
+                                            totals.models.push(Usage {
+                                                model: name.clone(), input: 0, cache_write_5m: 0,
+                                                cache_write_1h: 0, cache_write_unsplit: 0,
+                                                cache_read: 0, output: 0, responses: 0,
+                                            })
+                                            idx = totals.models.len() - 1
+                                        }
+                                        totals.models[idx].input = sat_add(totals.models[idx].input, input_f.value)
+                                        totals.models[idx].cache_write_5m = sat_add(totals.models[idx].cache_write_5m, write_5m)
+                                        totals.models[idx].cache_write_1h = sat_add(totals.models[idx].cache_write_1h, write_1h)
+                                        totals.models[idx].cache_write_unsplit = sat_add(totals.models[idx].cache_write_unsplit, unsplit)
+                                        totals.models[idx].cache_read = sat_add(totals.models[idx].cache_read, cache_read_f.value)
+                                        totals.models[idx].output = sat_add(totals.models[idx].output, output_f.value)
+                                        totals.models[idx].responses += 1
+                                    }
                                 }
-                                let name = if model.len() > 0 { model } else { "unknown" }
-                                let cache_total = int_after(line, "\"cache_creation_input_tokens\"")
-                                let write_5m = int_after(line, "\"ephemeral_5m_input_tokens\"")
-                                let write_1h = int_after(line, "\"ephemeral_1h_input_tokens\"")
-                                let unsplit: u64 = 0
-                                if write_5m + write_1h == 0 {
-                                    unsplit = cache_total
-                                } else if write_5m + write_1h < cache_total {
-                                    unsplit = cache_total - write_5m - write_1h
-                                } else if write_5m + write_1h > cache_total && cache_total > 0 {
-                                    // old transcripts: split can exceed total;
-                                    // keep the split, warn, do not double count
-                                    totals.cache_split_warnings += 1
-                                }
-                                let idx_opt = model_index(totals, name)
-                                let idx: u64 = 0
-                                if idx_opt is .Some(found) {
-                                    idx = found
-                                } else {
-                                    totals.models.push(Usage {
-                                        model: name.clone(), input: 0, cache_write_5m: 0,
-                                        cache_write_1h: 0, cache_write_unsplit: 0,
-                                        cache_read: 0, output: 0, responses: 0,
-                                    })
-                                    idx = totals.models.len() - 1
-                                }
-                                totals.models[idx].input += int_after(line, "\"input_tokens\"")
-                                totals.models[idx].cache_write_5m += write_5m
-                                totals.models[idx].cache_write_1h += write_1h
-                                totals.models[idx].cache_write_unsplit += unsplit
-                                totals.models[idx].cache_read += int_after(line, "\"cache_read_input_tokens\"")
-                                totals.models[idx].output += int_after(line, "\"output_tokens\"")
-                                totals.models[idx].responses += 1
                             }
                         }
                     }
@@ -170,7 +286,7 @@ pub fn add_transcript(move totals: Totals, text: str, cutoff_date: str) -> Total
 }
 
 pub fn usage_total(u: Usage) -> u64 {
-    u.input + u.cache_write_5m + u.cache_write_1h + u.cache_write_unsplit + u.cache_read + u.output
+    sat_add(sat_add(sat_add(u.input, u.cache_write_5m), sat_add(u.cache_write_1h, u.cache_write_unsplit)), sat_add(u.cache_read, u.output))
 }
 
 // ---- events summary ----
@@ -189,7 +305,11 @@ pub struct EventSummary {
     pub total_events: u64
 }
 
-pub fn summarize_events(text: str, cutoff_date: str) -> EventSummary {
+priv fn summarize_events(text: str, cutoff_date: str) -> EventSummary {
+    summarize_events_until(text, cutoff_date, "")
+}
+
+pub fn summarize_events_until(text: str, cutoff_date: str, today: str) -> EventSummary {
     let summary = EventSummary {
         redact_total: 0, redact_kinds: [], redact_kind_counts: [],
         deny: 0, ask: 0, loop_stop: 0, budget_warn: 0, budget_stop: 0,
@@ -206,14 +326,16 @@ pub fn summarize_events(text: str, cutoff_date: str) -> EventSummary {
                 if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
                     summary.broken_lines += 1
                 } else {
-                    let stamp = string_after(line, "\"ts\":\"")
-                    let in_range = cutoff_date.len() == 0 || stamp.len() < 10 || stamp[0..10] >= cutoff_date
-                    if in_range {
-                        let event = string_after(line, "\"event\":\"")
+                    let stamp = string_field(line, "ts")
+                    let range = stamp_in_range(stamp, cutoff_date, today)
+                    if range == 2 {
+                        summary.broken_lines += 1
+                    } else if range == 0 {
+                        let event = string_field(line, "event")
                         if event.len() > 0 {
                             summary.total_events += 1
                             if event == "redact" {
-                                let kind_field = string_after(line, "\"kind\":\"")
+                                let kind_field = string_field(line, "kind")
                                 let kinds = kind_field.split(",")
                                 let k: u64 = 0
                                 while (k < kinds.len()) {
@@ -301,11 +423,42 @@ fn toml_int(line: str) -> u64 {
     0
 }
 
+pub struct PriceTable {
+    pub prices: Vec<Price>
+    pub warnings: Vec<str>
+}
+
+fn price_row_warning(row: Price, seen: Vec<Price>) -> str {
+    if row.model.len() == 0 {
+        return "price row without model ignored"
+    }
+    if valid_date(row.effective_from) == false {
+        return "price row for ${row.model} has no valid effective_from date; row ignored (a price without a date is not used)"
+    }
+    let i: u64 = 0
+    while (i < seen.len()) {
+        let prev = seen.get_view(i)
+        if prev is .Some(p) {
+            if p.model == row.model && p.effective_from == row.effective_from {
+                return "duplicate price row for ${row.model} effective ${row.effective_from}; first row kept"
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
 // Parse prices.toml blocks ([[price]] ...). Schema: spec 25.4.
-pub fn parse_prices(text: str) -> Vec<Price> {
+// Validation (BW2-06): rows need a model and a valid
+// effective_from; negative/float/non-numeric amounts and
+// duplicate model+date rows are rejected with warnings, never
+// silently zeroed or overwritten.
+pub fn parse_prices_checked(text: str) -> PriceTable {
     let prices: Vec<Price> = []
+    let warnings: Vec<str> = []
     let current = Price { model: "", effective_from: "", source: "", input: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0, output: 0 }
     let in_block = false
+    let row_bad = false
     let lines = text.lines()
     let i: u64 = 0
     while (i < lines.len()) {
@@ -313,37 +466,83 @@ pub fn parse_prices(text: str) -> Vec<Price> {
         if line_opt is .Some(raw) {
             let line = raw.to_owned().trim()
             if line == "[[price]]" {
-                if in_block && current.model.len() > 0 {
-                    prices.push(current)
+                if in_block && row_bad == false {
+                    let warning = price_row_warning(current, prices)
+                    if warning.len() > 0 {
+                        warnings.push(warning)
+                    } else {
+                        prices.push(current)
+                    }
                 }
                 current = Price { model: "", effective_from: "", source: "", input: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0, output: 0 }
                 in_block = true
-            } else if in_block {
+                row_bad = false
+            } else if in_block && line.len() > 0 && line.byte(0) != 35 {
                 if line.starts_with("model") {
                     current.model = toml_string(line)
                 } else if line.starts_with("effective_from") {
                     current.effective_from = toml_string(line)
                 } else if line.starts_with("source") {
                     current.source = toml_string(line)
-                } else if line.starts_with("input_micro_usd_per_1m") {
-                    current.input = toml_int(line)
-                } else if line.starts_with("cache_write_5m_micro_usd_per_1m") {
-                    current.cache_write_5m = toml_int(line)
-                } else if line.starts_with("cache_write_1h_micro_usd_per_1m") {
-                    current.cache_write_1h = toml_int(line)
-                } else if line.starts_with("cache_read_micro_usd_per_1m") {
-                    current.cache_read = toml_int(line)
-                } else if line.starts_with("output_micro_usd_per_1m") {
-                    current.output = toml_int(line)
+                } else if line.starts_with("input_micro_usd_per_1m") || line.starts_with("cache_write_5m_micro_usd_per_1m") || line.starts_with("cache_write_1h_micro_usd_per_1m") || line.starts_with("cache_read_micro_usd_per_1m") || line.starts_with("output_micro_usd_per_1m") {
+                    let field = toml_amount(line)
+                    if field.ok == false {
+                        warnings.push("price amount is not a non-negative integer: ${line}; row ignored")
+                        row_bad = true
+                    } else if line.starts_with("input_micro_usd_per_1m") {
+                        current.input = field.value
+                    } else if line.starts_with("cache_write_5m_micro_usd_per_1m") {
+                        current.cache_write_5m = field.value
+                    } else if line.starts_with("cache_write_1h_micro_usd_per_1m") {
+                        current.cache_write_1h = field.value
+                    } else if line.starts_with("cache_read_micro_usd_per_1m") {
+                        current.cache_read = field.value
+                    } else {
+                        current.output = field.value
+                    }
                 }
             }
         }
         i += 1
     }
-    if in_block && current.model.len() > 0 {
-        prices.push(current)
+    if in_block && row_bad == false {
+        let warning = price_row_warning(current, prices)
+        if warning.len() > 0 {
+            warnings.push(warning)
+        } else {
+            prices.push(current)
+        }
     }
-    prices
+    PriceTable { prices: prices, warnings: warnings }
+}
+
+fn toml_amount(line: str) -> IntField {
+    let eq = try line.find("=")
+    if eq is .Ok(at) {
+        let value = line[at + 1..line.len()].trim()
+        if value.len() == 0 {
+            return IntField { value: 0, ok: false, present: true }
+        }
+        let parsed: Option<u64> = try std.num.parse_u64(value)
+        if parsed is .Some(n) {
+            // parse_u64 must have consumed digits only; reject
+            // floats/exponents/signs it might tolerate.
+            let i: u64 = 0
+            while (i < value.len()) {
+                let b = value.byte(i)
+                if b < 48 || b > 57 {
+                    return IntField { value: 0, ok: false, present: true }
+                }
+                i += 1
+            }
+            return IntField { value: n, ok: true, present: true }
+        }
+    }
+    IntField { value: 0, ok: false, present: true }
+}
+
+priv fn parse_prices(text: str) -> Vec<Price> {
+    parse_prices_checked(text).prices
 }
 
 // Latest price row effective on or before today ("YYYY-MM-DD").
@@ -377,12 +576,10 @@ pub fn price_for(prices: Vec<Price>, model: str, today: str) -> Option<Price> {
 // Integer micro-USD, half-up once at the total. Unsplit cache write
 // is priced at the 5m rate; the caller labels that assumption.
 pub fn cost_micro_usd(u: Usage, p: Price) -> u64 {
-    let numerator = u.input * p.input
-        + (u.cache_write_5m + u.cache_write_unsplit) * p.cache_write_5m
-        + u.cache_write_1h * p.cache_write_1h
-        + u.cache_read * p.cache_read
-        + u.output * p.output
-    (numerator + 500000) / 1000000
+    let numerator = sat_add(
+        sat_add(sat_mul(u.input, p.input), sat_mul(sat_add(u.cache_write_5m, u.cache_write_unsplit), p.cache_write_5m)),
+        sat_add(sat_mul(u.cache_write_1h, p.cache_write_1h), sat_add(sat_mul(u.cache_read, p.cache_read), sat_mul(u.output, p.output))))
+    sat_add(numerator, 500000) / 1000000
 }
 
 pub fn format_usd(micro: u64) -> str {
@@ -485,7 +682,7 @@ test "report usage classes dedupe synthetic cache split" {
     }
     // cutoff filters old lines
     let filtered = add_transcript(empty_totals(), text, "2026-12-29")
-    assert filtered.models.len() == 1
+    assert filtered.models.len() == 0
 }
 
 test "report events summary" {
@@ -522,4 +719,43 @@ test "report cutoff date math" {
     assert cutoff_date("2027-01-05", 10) == "2026-12-27"
     assert cutoff_date("2026-03-01", 2) == "2026-02-28"
     assert cutoff_date("2026-12-28", 0) == ""
+}
+
+test "bw2-05 report overflow negative float rejected" {
+    let huge = "{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"h1\",\"model\":\"m\",\"usage\":{\"input_tokens\":18446744073709551615,\"output_tokens\":18446744073709551615}}}\n{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"h2\",\"model\":\"m\",\"usage\":{\"input_tokens\":-5,\"output_tokens\":1}}}\n{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"h3\",\"model\":\"m\",\"usage\":{\"input_tokens\":1.5,\"output_tokens\":1}}}"
+    let totals = add_transcript(empty_totals(), huge, "")
+    assert totals.broken_lines == 2
+    let first = totals.models.get_view(0)
+    if first is .Some(u) {
+        assert u.input == std.u64.MAX
+        assert usage_total(u) == std.u64.MAX
+        let price = Price { model: "m", effective_from: "2026-01-01", source: "x", input: std.u64.MAX, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0, output: std.u64.MAX }
+        assert cost_micro_usd(u, price) == std.u64.MAX / 1000000
+    }
+}
+
+test "bw2-06 price validation" {
+    let table = "[[price]]\nmodel = \"a\"\ninput_micro_usd_per_1m = 100\n[[price]]\nmodel = \"b\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = -5\n[[price]]\nmodel = \"c\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 100\n[[price]]\nmodel = \"c\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 200\n[[price]]\nmodel = \"d\"\neffective_from = \"2026-02-30\"\ninput_micro_usd_per_1m = 100\n"
+    let checked = parse_prices_checked(table)
+    assert checked.prices.len() == 1
+    assert checked.warnings.len() == 4
+    let only = checked.prices.get_view(0)
+    if only is .Some(p) {
+        assert p.model == "c"
+        assert p.input == 100
+    }
+}
+
+test "bw2-07 whitespace nested shadow future timestamp" {
+    let text = "{ \"timestamp\" : \"2026-12-28T00:00:00Z\" , \"decoy\" : {\"model\":\"evil\",\"usage\":{\"input_tokens\":999999}} , \"message\" : { \"id\" : \"w1\" , \"model\" : \"real-model\" , \"usage\" : { \"input_tokens\" : 10 , \"output_tokens\" : 2 } } }\n{\"timestamp\":\"2999-01-01T00:00:00Z\",\"message\":{\"id\":\"w2\",\"model\":\"future\",\"usage\":{\"input_tokens\":5}}}\n{\"timestamp\":\"not-a-date\",\"message\":{\"id\":\"w3\",\"model\":\"broken\",\"usage\":{\"input_tokens\":5}}}"
+    let totals = add_transcript_until(empty_totals(), text, "", "2026-12-28")
+    assert totals.models.len() == 1
+    assert totals.broken_lines == 2
+    let first = totals.models.get_view(0)
+    if first is .Some(u) {
+        assert u.model == "real-model"
+        assert u.input == 10
+    }
+    assert valid_date("2024-02-29")
+    assert valid_date("2026-02-29") == false
 }

@@ -653,7 +653,59 @@ pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -> Option<Hit> 
     match_env_assignment(s, at, table)
 }
 
+// Strip zero-width carriers (U+200B..U+200D, U+FEFF anywhere,
+// U+2060) so a secret or instruction split by them is visible to
+// the scanner (audit round 2, BW2-10; round 1 residual).
+pub fn strip_zero_width(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let stripped = false
+    while (i < text.len()) {
+        if i + 5 < text.len() && text.byte(i) == 92 && text.byte(i + 1) == 117 && text.byte(i + 2) == 50 && text.byte(i + 3) == 48 && text.byte(i + 4) == 48 && (text.byte(i + 5) == 98 || text.byte(i + 5) == 99 || text.byte(i + 5) == 100 || text.byte(i + 5) == 66 || text.byte(i + 5) == 67 || text.byte(i + 5) == 68) {
+            stripped = true
+            i += 6
+        } else if i + 5 < text.len() && text.byte(i) == 92 && text.byte(i + 1) == 117 && ((text.byte(i + 2) == 102 && text.byte(i + 3) == 101 && text.byte(i + 4) == 102 && text.byte(i + 5) == 102) || (text.byte(i + 2) == 50 && text.byte(i + 3) == 48 && text.byte(i + 4) == 54 && text.byte(i + 5) == 48)) {
+            stripped = true
+            i += 6
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 128 && (text.byte(i + 2) == 139 || text.byte(i + 2) == 140 || text.byte(i + 2) == 141) {
+            stripped = true
+            i += 3
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 129 && text.byte(i + 2) == 160 {
+            stripped = true
+            i += 3
+        } else if i + 2 < text.len() && text.byte(i) == 239 && text.byte(i + 1) == 187 && text.byte(i + 2) == 191 {
+            stripped = true
+            i += 3
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    if stripped == false {
+        return text.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
 pub fn scan(text: str) -> Redaction {
+    let normalized = strip_zero_width(text)
+    if normalized != text {
+        let inner = scan_plain(normalized)
+        if inner.changed {
+            return inner
+        }
+        // Clean apart from zero-width: leave the original bytes
+        // untouched rather than rewriting innocent output.
+        return Redaction { text: text.clone(), kinds: [], changed: false }
+    }
+    scan_plain(text)
+}
+
+fn scan_plain(text: str) -> Redaction {
     let table = bloodwall.rules.table()
     let out = std.bytes.Bytes.new()
     let kinds: Vec<str> = []
@@ -807,4 +859,18 @@ test "redaction is idempotent and clean text untouched" {
     assert twice.text == once.text
     assert_clean("all 42 tests passed in 1.3s, no secrets here")
     assert_clean("")
+}
+
+test "bw2-10 zero-width split secret redacted" {
+    let zw = "\u{200b}"
+    let split = fx(fx("k=sk_li", zw), "ve_abcdefghijklmnopqrstuvwx")
+    let r = scan(split)
+    assert r.changed
+    assert r.text.contains("[bloodwall: redacted stripe-secret-key]")
+    assert r.text.contains("abcdefghijklmnopqrstuvwx") == false
+    // innocent zero-width text is not rewritten
+    let innocent = "hello\u{200b}world, all tests passed"
+    let clean = scan(innocent)
+    assert clean.changed == false
+    assert clean.text == innocent
 }

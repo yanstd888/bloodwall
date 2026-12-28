@@ -871,6 +871,13 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
 
 // ---- transcript token accounting (budget) ----
 
+fn sat_add_u64(a: u64, b: u64) -> u64 {
+    if std.u64.MAX - a < b {
+        return std.u64.MAX
+    }
+    a + b
+}
+
 fn int_after(line: str, needle: str) -> u64 {
     let found = try line.find(needle)
     if found is .Ok(at) {
@@ -878,14 +885,22 @@ fn int_after(line: str, needle: str) -> u64 {
         while (i < line.len() && (line.byte(i) == 32 || line.byte(i) == 58)) {
             i += 1
         }
+        if i < line.len() && line.byte(i) == 45 {
+            return 0
+        }
         let value: u64 = 0
         let digits = false
         while (i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57) {
-            value = value * 10 + (line.byte(i) - 48).to_u64()
+            let digit = (line.byte(i) - 48).to_u64()
+            if value > (std.u64.MAX - digit) / 10 {
+                value = std.u64.MAX
+            } else {
+                value = value * 10 + digit
+            }
             digits = true
             i += 1
         }
-        if digits {
+        if digits && (i >= line.len() || (line.byte(i) != 46 && line.byte(i) != 101 && line.byte(i) != 69)) {
             return value
         }
     }
@@ -938,10 +953,10 @@ pub fn transcript_tokens(text: str) -> u64 {
                     }
                 }
                 if duplicate == false {
-                    total += int_after(line, "\"input_tokens\"")
-                    total += int_after(line, "\"cache_creation_input_tokens\"")
-                    total += int_after(line, "\"cache_read_input_tokens\"")
-                    total += int_after(line, "\"output_tokens\"")
+                    total = sat_add_u64(total, int_after(line, "\"input_tokens\""))
+                    total = sat_add_u64(total, int_after(line, "\"cache_creation_input_tokens\""))
+                    total = sat_add_u64(total, int_after(line, "\"cache_read_input_tokens\""))
+                    total = sat_add_u64(total, int_after(line, "\"output_tokens\""))
                 }
             }
         }

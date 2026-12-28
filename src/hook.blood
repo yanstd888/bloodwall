@@ -363,7 +363,8 @@ pub struct Processed {
 // PostToolUse processing with the redaction summary attached, so
 // the state layer does not scan the response a second time just
 // to record the event (audit round 1, BW1-07).
-pub fn process_full(payload: str) -> Processed {
+pub fn process_full(raw_payload: str) -> Processed {
+    let payload = bloodwall.redact.strip_zero_width(raw_payload)
     let empty: Vec<str> = []
     let trimmed = payload.trim()
     if trimmed.len() < 2 || trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
@@ -412,7 +413,7 @@ pub fn process_full(payload: str) -> Processed {
     Processed { output: .None, kinds: empty, response_len: raw.len(), redacted_len: raw.len(), shape_known: true }
 }
 
-pub fn process(payload: str) -> Option<str> {
+priv fn process(payload: str) -> Option<str> {
     process_full(payload).output
 }
 
