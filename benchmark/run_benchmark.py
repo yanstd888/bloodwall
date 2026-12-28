@@ -125,7 +125,7 @@ def mktemp(prefix):
 
 def main():
     home = mktemp("bloodwall-bench-")
-    results = {"corpus": CORPUS, "seed": SEED, "binary": os.path.basename(BIN),
+    results = {"corpus": CORPUS, "seed": SEED, "binary": os.path.basename(BIN), "platform": sys.platform,
                "binary_bytes": os.path.getsize(BIN)}
 
     # Q2 recall per tier: one secret per payload, embedded in log text.
@@ -144,7 +144,12 @@ def main():
         out = r.stdout.decode()
         # the secret itself (or its password part) must not survive
         probe = value.split("://",1)[1].split(":",1)[1].split("@")[0] if "://" in value else value
-        ok = bool(out) and probe not in out and "redacted" in out
+        try:
+            parsed = json.loads(out)
+            shape_ok = parsed["hookSpecificOutput"]["updatedToolOutput"]["stdout"] != text
+        except Exception:
+            shape_ok = False
+        ok = r.returncode == 0 and shape_ok and probe not in out and "redacted" in out
         d = per_tier.setdefault(tier, {"total": 0, "caught": 0})
         d["total"] += 1
         d["caught"] += 1 if ok else 0
@@ -190,8 +195,14 @@ def main():
                      "tool_input": {"command": "echo " + filler.replace("\n", " ")}}),
         ):
             times = []
-            for _ in range(200):
-                _, ms = hook(payload, home)
+            for rep in range(200):
+                p = json.loads(json.dumps(payload))
+                # Unique session/command: identical reps measure
+                # the loop-deny path, not classification (re-audit 4).
+                p["session_id"] = f"bench-{name}-{kib}-{rep}"
+                if name == "pre":
+                    p["tool_input"]["command"] += f" #{rep}"
+                _, ms = hook(p, home)
                 times.append(ms)
             lat[f"{name}_{kib}kib"] = {
                 "n": len(times), "p50_ms": round(pct(times, .50), 2),
@@ -226,10 +237,10 @@ def main():
                                 "p95_ms": round(pct(times, .95), 2)}
 
     results["not_measured"] = {
-        "cost_delta": "needs consented real sessions (spec 24.4); none in corpus-v1",
-        "task_success": "needs repeated model runs (spec 24.5); not run for v0.1.0",
+        "cost_delta": "needs consented real sessions (spec 24.4); none in this corpus",
+        "task_success": "needs repeated model runs (spec 24.5); not run",
         "injection_recall": "hook quarantine not built yet; scan findings are heuristic",
-        "competitors": "RTK/Headroom/agent-warden not run on this corpus for v0.1.0",
+        "competitors": "RTK/Headroom/agent-warden not run on this corpus",
     }
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results.json")
     tmp_out = out + ".tmp"

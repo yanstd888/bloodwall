@@ -1,0 +1,13 @@
+{
+  "corpus": "corpus-v2-evasion",
+  "corpus_sha256": "0a4123cf9e1982253ae90168822a7208721e2bd463b67ad66cf55f05700864a9",
+  "binary": "bloodwall",
+  "binary_bytes": 985960,
+  "positives": 18,
+  "caught": 18,
+  "recall": 1.0,
+  "failures": [],
+  "negatives": 6,
+  "false_positives": 0,
+  "note": "Evasion classes from audit rounds 1-3 and re-audits 1-4; corpus-v1 remains the frozen release corpus. Synthetic fixtures shaped like the rules flatter recall."
+}
