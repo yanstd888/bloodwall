@@ -1,3 +1,5 @@
+![bloodwall](assets/banner.png)
+
 # bloodwall
 
 The firewall between your coding agent and the model. Written in
