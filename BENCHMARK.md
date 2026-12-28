@@ -1,13 +1,9 @@
 # Benchmark — bloodwall
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:c379a1f24e44b3f73cc1bfe6b3543b9150879771b3b9d3ed4ff3753515efbdb6 -->
-
-Latest run: v0.3.1 (see below). Earlier tables are historical,
-including the v0.1.0 loss.
-
-<!-- /coderabbit-ai-generated:v1 -->
+Latest run: post-v0.3.1 main, unreleased (see below; the binary
+still reports version 0.3.1 and the run recorded no source
+commit). Earlier tables are historical, including the v0.1.0
+loss.
 
 Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
 4 vCPU), Blood 0.0.25, binary built with `BLOOD_CPU=generic`,
@@ -172,13 +168,7 @@ v0.3.0 release binary (version `0.3.0`, 1,131,560 bytes,
 `BLOOD_CPU=generic`, same shared VM). One run each; the
 numbers are published as they came out, not the best of several.
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:b0b714ce0c50e65ae22f3e0a0f1dea7340f3c5a553d06ad1b09ee22848c9b9a6 -->
-
 The run recorded the binary version but no source commit.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 Recall A 12/12, B 18/18, C 5/5 (35/35); 0 false positives
 (14 negatives, 10k clean lines, 0 flagged chunks).
@@ -202,15 +192,13 @@ holds for PostToolUse in this run; PreToolUse p95 came in
 at 48.37 ms with a noisy tail on the shared VM, reported,
 not smoothed.
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:8aa7ec14a510ebfec91f1376b60ecadcc414e430663c206a2d2dce79e39033f0 -->
-
-## v0.3.1 run
+## Post-v0.3.1 main run (unreleased, 2026-12-28)
 
 [`benchmark/results.json`](benchmark/results.json) and
 [`benchmark/results-v2.json`](benchmark/results-v2.json) record
-version 0.3.1 (1,237,016 bytes), corpus hashes and no source commit.
+a binary reporting version 0.3.1 (1,237,016 bytes) built from
+unreleased post-v0.3.1 main, corpus hashes and no source commit.
+This is not a v0.3.1 release-binary run.
 Corpus-v1 caught 35/35, with no false positives on 14 negatives
 or flagged chunks in 10,000 clean lines. Corpus-v2 caught 18/18,
 with no false positives on 6 negatives.
@@ -228,8 +216,6 @@ Cold PostToolUse (16 KiB, fresh state, n=20): p50 3.24 ms,
 p95 4.07 ms. Scan of 50 files: p50 10.12 ms, p95 14.07 ms.
 
 ## Not measured
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 - **Q3 cost delta** — needs consented, anonymised real sessions
   replayed counterfactually (spec §24.4). Corpus-v1 has none, so
