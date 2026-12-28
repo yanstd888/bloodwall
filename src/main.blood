@@ -9,7 +9,7 @@ pub fn help_text() -> str {
     "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise;\n             with [hook] fail_closed = true in ~/.bloodwall/config.toml\n             a malformed or unclassifiable payload blocks instead\n             (exit 2, PreToolUse deny, or withheld PostToolUse output).\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings or when nothing was
              scanned (an empty scan is not a clean result),
              2 on usage errors. '--' ends flag parsing, so a
-             path starting with '-' can be scanned after it.\n  report [--days N] [--json] [--compare]  (N 0..36500;
+             path starting with '-' can be scanned after it.\n  report [--days N] [--tz +H] [--json] [--compare]  (N 0..36500;
              --days 0, the default, means all recorded time)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  completions <bash|zsh|fish|powershell>
              print a shell completion script to stdout
   version    print version (supports --json)\n  help [command]  this text, or one command's help (also
@@ -43,7 +43,7 @@ pub fn command_help(cmd: str) -> str {
         return "bloodwall scan [PATH...] [--json] [--accept-pins] [-- PATH...]\n\nChecks MCP configs / SKILL.md / AGENTS.md / agent settings\nbefore install. No PATH scans .mcp.json, SKILL.md, AGENTS.md,\n.claude/settings.json and ~/.claude/settings.json. Clean items\nare hash-pinned; a changed pin is a high finding until\n--accept-pins approves the change. --accept-pins never pins a\nfirst-seen file that has high findings. Exit 1 on high/medium\nfindings or when nothing was scanned (not a clean result),\n2 on usage errors. '--' ends flag parsing.\n"
     }
     if cmd == "report" {
-        return "bloodwall report [--days N] [--json] [--compare]\n\nMeasured token classes per model from Claude Code transcripts\nplus guard events. --days N is 0..36500; --days 0 (the\ndefault) means all recorded time. Cost only from your dated\n~/.bloodwall/prices.toml; no price is invented.\n"
+        return "bloodwall report [--days N] [--tz +H] [--json] [--compare]\n\nMeasured token classes per model from Claude Code transcripts\nplus guard events. --days N is 0..36500; --days 0 (the\ndefault) means all recorded time. --tz +H sets the day\nboundary offset in whole hours (-12..+14, e.g. --tz +7 for\nWIB); without it, report.tz_offset_hours from config.toml\napplies, else UTC. The boundary is labeled in the output.\nCost only from your dated ~/.bloodwall/prices.toml; no price\nis invented. A budget.session_cap_usd cap is reported here\nand enforced by the hook only when every model in the\nsession has a usable price row.\n"
     }
     if cmd == "init" {
         return "bloodwall init [--project] [--remove] [--json] [--command PATH]\n\nInstalls Pre/PostToolUse hooks into Claude Code settings\n(~/.claude/settings.json, or .claude/settings.json with\n--project; CLAUDE_CONFIG_DIR honored), merging safely with a\nbackup. Idempotent; --remove uninstalls only bloodwall\nentries and is idempotent too. The hook binary must exist and\nbe executable: a bloodwall or release-named binary\n(bloodwall-v<version>-<platform>) in the current directory is\npinned by absolute path, --command names one explicitly\n(validated, relative paths pinned to this directory), and a\nbare name must be found on PATH. Otherwise init fails without\nwriting. Creates ~/.bloodwall/config.toml if absent.\n"
@@ -1427,15 +1427,19 @@ fn collect_transcripts(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> nee
 
 // --days 0 is the documented "all recorded time" window
 // (re-audit 5), not an empty window.
-pub fn report_window_label(days: u64, cutoff: str) -> str {
+priv fn report_window_label(days: u64, cutoff: str) -> str {
+    report_window_label_tz(days, cutoff, 0)
+}
+
+pub fn report_window_label_tz(days: u64, cutoff: str, tz_offset_hours: i64) -> str {
     if days == 0 {
-        return "all recorded time"
+        return "all recorded time (${report.tz_label(tz_offset_hours)} day boundary)"
     }
-    "last ${days} day(s), from ${cutoff} (UTC date boundary)"
+    "last ${days} day(s), from ${cutoff} (${report.tz_label(tz_offset_hours)} date boundary)"
 }
 
 pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let prep = prepare_args(args, ["--json", "--compare"], ["--days"])
+    let prep = prepare_args(args, ["--json", "--compare"], ["--days", "--tz"])
     if prep.problem.len() > 0 {
         return usage_error_json("report", prep.problem, wants_json(args))
     }
@@ -1460,7 +1464,23 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         return error_exit("report", "report: ${broken}", json_out)
     }
     let home = state.home_dir()
-    let today = state.now_iso()[0..10].clone()
+    // Day boundary: --tz flag beats config report.tz_offset_hours,
+    // which beats the UTC default. Labeled in every output.
+    let cfg = policy.default_config()
+    let cfg_text = state.read_opt("${home}/config.toml")
+    if cfg_text is .Some(text) {
+        cfg = policy.parse_config(text, move cfg)
+    }
+    let tz_offset: i64 = if cfg.tz_offset_set { cfg.tz_offset_hours } else { 0 }
+    let tz_flag = flag_value(report_args, "--tz")
+    if tz_flag is .Some(value) {
+        let parsed_tz = policy.parse_tz_offset(value)
+        if parsed_tz == 99 {
+            return error_exit("report", "report: --tz needs a whole-hour UTC offset -12..+14 (e.g. --tz +7), got '${value}'", json_out)
+        }
+        tz_offset = parsed_tz
+    }
+    let today = report.stamp_local_date(state.now_iso(), tz_offset)
     let cutoff = report.cutoff_date(today, days)
     // Unreadable/non-UTF8 inputs are warnings, never silent
     // drops (re-audit 4): lossy reads keep valid lines counted.
@@ -1487,7 +1507,7 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     } else if state.path_info("${home}/events.jsonl").kind != "missing" {
         file_warnings.push("events.jsonl exists but could not be read; guard events are incomplete")
     }
-    let summary = report.summarize_events_until(events_text, cutoff, today)
+    let summary = report.summarize_events_until_tz(events_text, cutoff, today, tz_offset)
     // transcripts
     let transcript_root = ""
     let override = std.sys.Env.var("BLOODWALL_TRANSCRIPTS")
@@ -1554,7 +1574,7 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     file_warnings.push("transcript ${path} contains non-UTF8 bytes; read lossily, some usage may be missed")
                 }
                 let before_responses = report.total_responses(totals)
-                totals = report.add_transcript_until(totals, lossy.text, cutoff, today)
+                totals = report.add_transcript_until_tz(totals, lossy.text, cutoff, today, tz_offset)
                 if report.total_responses(totals) > before_responses {
                     sessions_with_usage += 1
                 }
@@ -1585,10 +1605,11 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     } else if state.path_info("${home}/prices.toml").kind != "missing" {
         price_warnings.push("prices.toml exists but could not be read; cost is unknown, not zero")
     }
-    let window_label = report_window_label(days, cutoff)
+    let window_label = report_window_label_tz(days, cutoff, tz_offset)
+    let session_cost = report.session_cost(totals, prices, today)
     if json_out {
         let out = std.bytes.Bytes.new()
-        out.push_str("{\"window\":\"${window_label}\",\"label\":\"measured\",\"transcript_files\":${transcript_files.len()},\"sessions_with_usage\":${sessions_with_usage},\"models\":[")
+        out.push_str("{\"window\":\"${window_label}\",\"timezone\":\"${report.tz_label(tz_offset)}\",\"tz_offset_hours\":${tz_offset},\"label\":\"measured\",\"transcript_files\":${transcript_files.len()},\"sessions_with_usage\":${sessions_with_usage},\"models\":[")
         let m: u64 = 0
         while (m < totals.models.len()) {
             let entry = totals.models.get_view(m)
@@ -1653,6 +1674,10 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             k += 1
         }
         out.push_str("},\"deny\":${summary.deny},\"ask\":${summary.ask},\"loop_stop\":${summary.loop_stop},\"budget_warn\":${summary.budget_warn},\"budget_stop\":${summary.budget_stop},\"shape_unknown\":${summary.shape_unknown}},\"warnings\":{\"broken_transcript_lines\":${totals.broken_lines},\"broken_event_lines\":${summary.broken_lines},\"cache_split_warnings\":${totals.cache_split_warnings},\"synthetic_skipped\":${totals.synthetic_skipped}}")
+        if cfg.session_cap_usd_micro > 0 {
+            let enforced = session_cost.unpriced_models.len() == 0 && totals.models.len() > 0
+            out.push_str(",\"budget_usd\":{\"cap_micro_usd\":${cfg.session_cap_usd_micro},\"spent_micro_usd\":${session_cost.micro_usd},\"enforced\":${enforced},\"unpriced_models\":\"${hook.json_escape(session_cost.unpriced_models)}\"}")
+        }
         if compare {
             out.push_str(",\"compare\":{\"computed\":false,\"reason\":\"SUPERTOKEN sells time-quota packages/token packs, not a per-token price; without dated package terms mapped to this usage, no honest comparison number exists yet\"}")
         }
@@ -1745,6 +1770,15 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     if totals.broken_lines + summary.broken_lines + totals.cache_split_warnings > 0 {
         out.push_str("warnings: ${totals.broken_lines} broken transcript line(s), ${summary.broken_lines} broken event line(s), ${totals.cache_split_warnings} cache-split inconsistency(ies) skipped or reconciled\n")
+    }
+    if cfg.session_cap_usd_micro > 0 {
+        if session_cost.unpriced_models.len() > 0 {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: NOT enforced, no usable price row for ${session_cost.unpriced_models} in ${home}/prices.toml (spend unknown, not zero; priced models so far ${report.format_usd(session_cost.micro_usd)})\n")
+        } else if totals.models.len() == 0 {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: no usage in window to price\n")
+        } else {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: spent ${report.format_usd(session_cost.micro_usd)} at your prices.toml rates in this window\n")
+        }
     }
     if compare {
         out.push_str("compare: not computed. SUPERTOKEN sells time-quota packages/token packs, not a per-token price; without dated package terms mapped to this measured usage, an honest comparison number does not exist yet. 9RouterX is a local gateway with no token price of its own.\n")
@@ -2695,6 +2729,14 @@ pub fn config_problems(text: str) -> Vec<str> {
                                     problems.push("config line ${i + 1}: warn_at_percent = ${n} is over 100; the budget warning can never fire")
                                 }
                             }
+                        } else if key == "session_cap_usd" {
+                            if policy.parse_usd_micro(bare, std.u64.MAX) == std.u64.MAX {
+                                problems.push("config line ${i + 1}: session_cap_usd must be a non-negative USD amount like 2.50")
+                            }
+                        } else if key == "tz_offset_hours" {
+                            if policy.parse_tz_offset(bare) == 99 {
+                                problems.push("config line ${i + 1}: tz_offset_hours must be a whole-hour UTC offset -12..+14")
+                            }
                         } else if key == "fail_closed" {
                             if bare != "true" && bare != "false" {
                                 problems.push("config line ${i + 1}: fail_closed must be true or false")
@@ -3065,6 +3107,40 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         problems += 1
         lines.push("[problem] prices.toml exists but is not readable UTF-8 text: ${home}/prices.toml (report cost would silently be unknown)")
     }
+    // USD budget cap honesty: set without usable price rows it
+    // cannot be enforced; doctor says so instead of blessing it.
+    if home_known {
+        let doctor_cfg = policy.default_config()
+        let doctor_cfg_text = state.read_opt("${home}/config.toml")
+        if doctor_cfg_text is .Some(text) {
+            doctor_cfg = policy.parse_config(text, move doctor_cfg)
+        }
+        if doctor_cfg.session_cap_usd_micro > 0 {
+            let usable_rows: u64 = 0
+            if prices_read.status == "ok" {
+                let checked = report.parse_prices_checked(prices_read.text)
+                let ri: u64 = 0
+                while (ri < checked.prices.len()) {
+                    let row = checked.prices.get_view(ri)
+                    if row is .Some(r) {
+                        if r.present_mask == 31 {
+                            usable_rows += 1
+                        }
+                    }
+                    ri += 1
+                }
+            }
+            if usable_rows == 0 {
+                problems += 1
+                lines.push("[problem] budget.session_cap_usd is set but ${home}/prices.toml has no complete dated price row; the USD cap will NOT be enforced (no price is invented)")
+            } else {
+                lines.push("[ok] budget.session_cap_usd ${report.format_usd(doctor_cfg.session_cap_usd_micro)} with ${usable_rows} complete price row(s); enforced only for sessions whose models all have a usable row")
+            }
+        }
+        if doctor_cfg.tz_offset_set {
+            lines.push("[ok] report day boundary ${report.tz_label(doctor_cfg.tz_offset_hours)} from report.tz_offset_hours")
+        }
+    }
     // Retention visibility (re-audit 4): session logs, pins and
     // backups accumulate; doctor names the counts.
     let session_count: u64 = 0
@@ -3215,6 +3291,12 @@ test "reaudit5 cli help version diagnosis" {
     assert command_help("scan").contains("--accept-pins")
     assert command_help("setup").contains("--target is required")
     assert command_help("report").contains("--days 0")
+    assert command_help("report").contains("--tz +7")
+    assert report_window_label_tz(1, "2026-12-29", 7).contains("UTC+7")
+    assert report_window_label(1, "2026-12-29").contains("UTC date")
+    assert config_problems("[budget]\nsession_cap_usd = 2.50\n[report]\ntz_offset_hours = +7\n").len() == 0
+    assert config_problems("session_cap_usd = banana\n").len() == 1
+    assert config_problems("tz_offset_hours = 99\n").len() == 1
     assert help_text().contains("nothing was")
 }
 
@@ -3254,6 +3336,6 @@ test "reaudit5 scan args and days zero" {
     assert parse_scan_args(["--pin", "--accept-pins"]).problem.contains("duplicate")
     assert parse_scan_args(["--json=true"]).problem.contains("does not take a value")
     assert parse_scan_args(["--bogus"]).problem.contains("unknown scan flag")
-    assert report_window_label(0, "2026-01-01") == "all recorded time"
+    assert report_window_label(0, "2026-01-01") == "all recorded time (UTC day boundary)"
     assert report_window_label(7, "2026-01-01").contains("last 7")
 }

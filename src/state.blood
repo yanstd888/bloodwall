@@ -666,7 +666,43 @@ fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> n
         record_event(home, session, "loop_stop", tool, "identical-calls", "fingerprint ${fp}")
         return .Some(decision_output(loop_decision))
     }
-    // 3) budget guard (tokens; no invented prices)
+    // 3) budget guard (tokens and/or USD; no invented prices).
+    // USD uses only the user's dated prices.toml; if any model
+    // in the session has no usable price row the USD cap is
+    // NOT enforced (spend unknown, not zero) and doctor/report
+    // say so. Token cap below is independent.
+    if cfg.session_cap_usd_micro > 0 {
+        let transcript_usd = field_or(payload, "transcript_path", "")
+        if transcript_usd.len() > 0 {
+            let text_opt = read_opt(transcript_usd)
+            if text_opt is .Some(text) {
+                let totals = bloodwall.report.add_transcript_until(bloodwall.report.empty_totals(), text, "", "")
+                let prices_text = ""
+                let prices_opt = read_opt("${home}/prices.toml")
+                if prices_opt is .Some(pt) {
+                    prices_text = pt
+                }
+                let prices = bloodwall.report.parse_prices_checked(prices_text).prices
+                let today = now_iso()[0..10].clone()
+                let cost = bloodwall.report.session_cost(totals, prices, today)
+                if cost.unpriced_models.len() == 0 && totals.models.len() > 0 {
+                    if cost.micro_usd >= cfg.session_cap_usd_micro {
+                        let usd_decision = bloodwall.policy.deny("budget", "bloodwall budget guard: this session has used ${bloodwall.report.format_usd(cost.micro_usd)} measured at your prices.toml rates, at or over your cap of ${bloodwall.report.format_usd(cfg.session_cap_usd_micro)}. Raise budget.session_cap_usd in ~/.bloodwall/config.toml to continue.")
+                        record_event(home, session, "budget_stop", tool, "usd-cap", "used_micro_usd ${cost.micro_usd} cap_micro_usd ${cfg.session_cap_usd_micro}")
+                        return .Some(decision_output(usd_decision))
+                    }
+                    if cfg.warn_at_percent > 0 && cost.micro_usd * 100 >= cfg.session_cap_usd_micro * cfg.warn_at_percent {
+                        if log_text.contains("budget-usd-warned") == false {
+                            append_line(log_path, "budget-usd-warned ${cost.micro_usd}")
+                            record_event(home, session, "budget_warn", tool, "usd-cap", "used_micro_usd ${cost.micro_usd} cap_micro_usd ${cfg.session_cap_usd_micro}")
+                            append_line(log_path, "call ${fp}")
+                            return .Some("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"bloodwall budget warning: this session has used ${bloodwall.report.format_usd(cost.micro_usd)} of your ${bloodwall.report.format_usd(cfg.session_cap_usd_micro)} cap at your prices.toml rates. Wrap up or raise the cap in ~/.bloodwall/config.toml.\"}}\n")
+                        }
+                    }
+                }
+            }
+        }
+    }
     if cfg.session_cap_tokens > 0 {
         let transcript = field_or(payload, "transcript_path", "")
         if transcript.len() > 0 {

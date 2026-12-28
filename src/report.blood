@@ -143,16 +143,77 @@ pub fn valid_date(text: str) -> bool {
 // the future (when today is known), and inside the cutoff window.
 // A usage line with a broken/missing stamp under a cutoff is
 // excluded and counted broken, not silently included (BW2-07).
+// Local calendar date of an ISO stamp at a whole-hour UTC
+// offset. Stamps are UTC ("...Z") in Claude Code transcripts
+// and bloodwall events; an explicit +/-HH:MM suffix is honored
+// by converting through UTC first. No time part: date as-is.
+// "" when the date part is not a valid calendar date.
+pub fn stamp_local_date(stamp: str, tz_offset_hours: i64) -> str {
+    if stamp.len() < 10 {
+        return ""
+    }
+    let date = stamp[0..10].clone()
+    if valid_date(date) == false {
+        return ""
+    }
+    if stamp.len() < 16 || stamp.byte(10) != 84 {
+        return date
+    }
+    let hh = parse_date_part(stamp, 11, 2)
+    let mm = parse_date_part(stamp, 14, 2)
+    if hh > 23 || mm > 59 {
+        return ""
+    }
+    // Stamp's own offset from UTC, minutes.
+    let own_offset: i64 = 0
+    let i: u64 = 16
+    while (i < stamp.len()) {
+        let b = stamp.byte(i)
+        if b == 43 || b == 45 {
+            let sign: i64 = if b == 45 { -1 } else { 1 }
+            let oh = parse_date_part(stamp, i + 1, 2)
+            let om: i64 = 0
+            if i + 3 < stamp.len() && stamp.byte(i + 3) == 58 {
+                om = parse_date_part(stamp, i + 4, 2)
+            } else if i + 4 < stamp.len() {
+                om = parse_date_part(stamp, i + 3, 2)
+            }
+            own_offset = sign * (oh * 60 + om)
+            break
+        }
+        i += 1
+    }
+    let days = days_from_civil(parse_date_part(stamp, 0, 4), parse_date_part(stamp, 5, 2), parse_date_part(stamp, 8, 2))
+    let local_minutes = days * 1440 + hh * 60 + mm - own_offset + tz_offset_hours * 60
+    let local_days = if local_minutes >= 0 { local_minutes / 1440 } else { (local_minutes - 1439) / 1440 }
+    civil_from_days(local_days)
+}
+
+pub fn tz_label(tz_offset_hours: i64) -> str {
+    if tz_offset_hours == 0 {
+        return "UTC"
+    }
+    if tz_offset_hours > 0 {
+        return "UTC+${tz_offset_hours}"
+    }
+    "UTC${tz_offset_hours}"
+}
+
 fn stamp_in_range(stamp: str, cutoff_date: str, today: str) -> u64 {
-    // 0 = in range, 1 = out of range, 2 = broken
+    stamp_in_range_tz(stamp, cutoff_date, today, 0)
+}
+
+fn stamp_in_range_tz(stamp: str, cutoff_date: str, today: str, tz_offset_hours: i64) -> u64 {
+    // 0 = in range, 1 = out of range, 2 = broken. cutoff/today
+    // are dates in the same tz frame as the shifted stamp.
     if stamp.len() < 10 {
         if cutoff_date.len() > 0 {
             return 2
         }
         return 0
     }
-    let date = stamp[0..10].clone()
-    if valid_date(date) == false {
+    let date = stamp_local_date(stamp, tz_offset_hours)
+    if date.len() == 0 {
         return 2
     }
     if today.len() == 10 && date > today {
@@ -282,6 +343,10 @@ priv fn add_transcript(move totals: Totals, text: str, cutoff_date: str) -> Tota
 }
 
 pub fn add_transcript_until(move totals: Totals, text: str, cutoff_date: str, today: str) -> Totals {
+    add_transcript_until_tz(totals, text, cutoff_date, today, 0)
+}
+
+pub fn add_transcript_until_tz(move totals: Totals, text: str, cutoff_date: str, today: str, tz_offset_hours: i64) -> Totals {
     let lines = text.lines()
     let i: u64 = 0
     while (i < lines.len()) {
@@ -308,7 +373,7 @@ pub fn add_transcript_until(move totals: Totals, text: str, cutoff_date: str, to
                     let usage_opt = bloodwall.hook.extract_field(message, "usage")
                     if usage_opt is .Some(usage) {
                         let stamp = string_field(line, "timestamp")
-                        let range = stamp_in_range(stamp, cutoff_date, today)
+                        let range = stamp_in_range_tz(stamp, cutoff_date, today, tz_offset_hours)
                         if range == 2 {
                             totals.broken_lines += 1
                         } else if range == 0 {
@@ -422,7 +487,11 @@ priv fn summarize_events(text: str, cutoff_date: str) -> EventSummary {
     summarize_events_until(text, cutoff_date, "")
 }
 
-pub fn summarize_events_until(text: str, cutoff_date: str, today: str) -> EventSummary {
+priv fn summarize_events_until(text: str, cutoff_date: str, today: str) -> EventSummary {
+    summarize_events_until_tz(text, cutoff_date, today, 0)
+}
+
+pub fn summarize_events_until_tz(text: str, cutoff_date: str, today: str, tz_offset_hours: i64) -> EventSummary {
     let summary = EventSummary {
         redact_total: 0, redact_kinds: [], redact_kind_counts: [],
         deny: 0, ask: 0, loop_stop: 0, budget_warn: 0, budget_stop: 0,
@@ -441,7 +510,7 @@ pub fn summarize_events_until(text: str, cutoff_date: str, today: str) -> EventS
                     summary.broken_lines += 1
                 } else {
                     let stamp = string_field(line, "ts")
-                    let range = stamp_in_range(stamp, cutoff_date, today)
+                    let range = stamp_in_range_tz(stamp, cutoff_date, today, tz_offset_hours)
                     if range == 2 {
                         summary.broken_lines += 1
                     } else if range == 0 {
@@ -1069,4 +1138,73 @@ test "reaudit4 garbage lines and cache split zero" {
     let events = summarize_events_until("{\"ts\":\"2026-12-28T00:00:00Z\",\"event\":\"deny\"}\n{\"ts\":\"2026-12-28T00:00:00Z\",\"event\":\"ask\"}}\n", "", "")
     assert events.total_events == 1
     assert events.broken_lines == 1
+}
+
+test "report tz day boundary" {
+    // 17:30 UTC is already tomorrow at UTC+7, still today UTC.
+    assert stamp_local_date("2026-12-28T17:30:00Z", 7) == "2026-12-29"
+    assert stamp_local_date("2026-12-28T17:30:00Z", 0) == "2026-12-28"
+    assert stamp_local_date("2026-12-28T02:00:00Z", -5) == "2026-12-27"
+    assert stamp_local_date("2026-12-28T01:00:00+07:00", 0) == "2026-12-27"
+    assert stamp_local_date("2026-12-28", 7) == "2026-12-28"
+    assert stamp_local_date("garbage", 7) == ""
+    assert tz_label(7) == "UTC+7"
+    assert tz_label(-5) == "UTC-5"
+    assert tz_label(0) == "UTC"
+    // Window: cutoff/today in local frame includes the shifted line.
+    let text = "{\"timestamp\":\"2026-12-28T17:30:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}"
+    let local = add_transcript_until_tz(empty_totals(), text, "2026-12-29", "2026-12-29", 7)
+    assert total_responses(local) == 1
+    let utc = add_transcript_until_tz(empty_totals(), text, "2026-12-29", "2026-12-29", 0)
+    assert total_responses(utc) == 0
+    let events = summarize_events_until_tz("{\"ts\":\"2026-12-28T17:30:00Z\",\"event\":\"deny\"}", "2026-12-29", "2026-12-29", 7)
+    assert events.deny == 1
+}
+
+pub struct SessionCost {
+    pub micro_usd: u64
+    // Models with usage but no usable price row (comma list).
+    // Non-empty means a USD cap cannot be honestly enforced:
+    // part of the spend is unknown, not zero.
+    pub unpriced_models: str
+}
+
+pub fn session_cost(totals: Totals, prices: Vec<Price>, today: str) -> SessionCost {
+    let micro: u64 = 0
+    let unpriced = ""
+    let i: u64 = 0
+    while (i < totals.models.len()) {
+        let entry = totals.models.get_view(i)
+        if entry is .Some(u) {
+            let usage = Usage { model: u.model.clone(), input: u.input, cache_write_5m: u.cache_write_5m, cache_write_1h: u.cache_write_1h, cache_write_unsplit: u.cache_write_unsplit, cache_read: u.cache_read, output: u.output, responses: u.responses }
+            let price_opt = price_for(prices, u.model.clone(), today)
+            let priced = false
+            if price_opt is .Some(price) {
+                if price_missing_classes(price, usage).len() == 0 {
+                    micro = sat_add(micro, cost_micro_usd(usage, price))
+                    priced = true
+                }
+            }
+            if priced == false {
+                if unpriced.len() > 0 {
+                    unpriced = "${unpriced},"
+                }
+                unpriced = "${unpriced}${u.model}"
+            }
+        }
+        i += 1
+    }
+    SessionCost { micro_usd: micro, unpriced_models: unpriced }
+}
+
+test "session cost unpriced model blocks usd cap" {
+    let text = "{\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}\n{\"message\":{\"id\":\"m2\",\"model\":\"model-b\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}"
+    let totals = add_transcript(empty_totals(), text, "")
+    let table = "[[price]]\nmodel = \"model-a\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 3000000\ncache_write_5m_micro_usd_per_1m = 0\ncache_write_1h_micro_usd_per_1m = 0\ncache_read_micro_usd_per_1m = 0\noutput_micro_usd_per_1m = 0\n"
+    let cost = session_cost(totals, parse_prices(table), "2026-12-28")
+    assert cost.micro_usd == 3000000
+    assert cost.unpriced_models == "model-b"
+    let none = session_cost(totals, [], "2026-12-28")
+    assert none.micro_usd == 0
+    assert none.unpriced_models.len() > 0
 }
