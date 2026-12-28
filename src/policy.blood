@@ -19,6 +19,9 @@ pub struct Decision {
 pub struct Config {
     pub max_identical_calls: u64
     pub session_cap_tokens: u64
+    pub session_cap_usd_micro: u64
+    pub tz_offset_hours: i64
+    pub tz_offset_set: bool
     pub warn_at_percent: u64
     pub fail_closed: bool
     pub injection_off: bool
@@ -29,6 +32,9 @@ pub fn default_config() -> Config {
     Config {
         max_identical_calls: 4,
         session_cap_tokens: 0,
+        session_cap_usd_micro: 0,
+        tz_offset_hours: 0,
+        tz_offset_set: false,
         warn_at_percent: 80,
         fail_closed: false,
         injection_off: false,
@@ -54,6 +60,94 @@ fn parse_u64_or(s: str, fallback: u64) -> u64 {
         return n
     }
     fallback
+}
+
+// Decimal USD to integer micro-USD ("2", "2.5", "2.50"); no
+// float money anywhere. More than 6 fraction digits, signs, or
+// junk keep the fallback instead of silently rounding a cap.
+pub fn parse_usd_micro(s: str, fallback: u64) -> u64 {
+    let text = s.trim()
+    let whole: u64 = 0
+    let frac: u64 = 0
+    let frac_digits: u64 = 0
+    let seen_dot = false
+    let seen_digit = false
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b == 46 {
+            if seen_dot {
+                return fallback
+            }
+            seen_dot = true
+        } else if b >= 48 && b <= 57 {
+            seen_digit = true
+            let digit = (b - 48).to_u64()
+            if seen_dot {
+                frac_digits += 1
+                if frac_digits > 6 {
+                    return fallback
+                }
+                frac = frac * 10 + digit
+            } else {
+                if whole > (std.u64.MAX - digit) / 10 {
+                    return fallback
+                }
+                whole = whole * 10 + digit
+            }
+        } else {
+            return fallback
+        }
+        i += 1
+    }
+    if seen_digit == false {
+        return fallback
+    }
+    while (frac_digits < 6) {
+        frac = frac * 10
+        frac_digits += 1
+    }
+    if whole > (std.u64.MAX - frac) / 1000000 {
+        return fallback
+    }
+    whole * 1000000 + frac
+}
+
+// Signed whole-hour UTC offset, -12..+14 (real zone range).
+// Returns 99 for junk/out-of-range so callers keep fallback.
+pub fn parse_tz_offset(s: str) -> i64 {
+    let text = s.trim()
+    if text.len() == 0 {
+        return 99
+    }
+    let sign: i64 = 1
+    let i: u64 = 0
+    if text.byte(0) == 43 {
+        i = 1
+    } else if text.byte(0) == 45 {
+        sign = -1
+        i = 1
+    }
+    if i >= text.len() {
+        return 99
+    }
+    let value: i64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return 99
+        }
+        value = value * 10 + (b - 48).to_i64()
+        if value > 99 {
+            return 99
+        }
+        i += 1
+    }
+    let signed = sign * value
+    if signed < -12 || signed > 14 {
+        return 99
+    }
+    signed
 }
 
 fn quoted_strings(s: str) -> Vec<str> {
@@ -95,6 +189,14 @@ pub fn parse_config(text: str, move base: Config) -> Config {
                         cfg.max_identical_calls = parse_u64_or(value, cfg.max_identical_calls)
                     } else if key == "session_cap_tokens" {
                         cfg.session_cap_tokens = parse_u64_or(value, cfg.session_cap_tokens)
+                    } else if key == "session_cap_usd" {
+                        cfg.session_cap_usd_micro = parse_usd_micro(value, cfg.session_cap_usd_micro)
+                    } else if key == "tz_offset_hours" {
+                        let offset = parse_tz_offset(value)
+                        if offset != 99 {
+                            cfg.tz_offset_hours = offset
+                            cfg.tz_offset_set = true
+                        }
                     } else if key == "warn_at_percent" {
                         cfg.warn_at_percent = parse_u64_or(value, cfg.warn_at_percent)
                     } else if key == "fail_closed" {
@@ -135,6 +237,11 @@ pub fn merge_project_config(move base: Config, project_text: str) -> Config {
     if project.session_cap_tokens > 0 && (cfg.session_cap_tokens == 0 || project.session_cap_tokens < cfg.session_cap_tokens) {
         cfg.session_cap_tokens = project.session_cap_tokens
     }
+    if project.session_cap_usd_micro > 0 && (cfg.session_cap_usd_micro == 0 || project.session_cap_usd_micro < cfg.session_cap_usd_micro) {
+        cfg.session_cap_usd_micro = project.session_cap_usd_micro
+    }
+    // tz_offset_hours is deliberately not merged: a shipped repo
+    // file must not move the user's report day boundary.
     if project.warn_at_percent > 0 && project.warn_at_percent < cfg.warn_at_percent {
         cfg.warn_at_percent = project.warn_at_percent
     }
@@ -3865,6 +3972,20 @@ test "config parse" {
     assert cfg.warn_at_percent == 75
     assert cfg.fail_closed
     assert cfg.allow_paths.len() == 2
+    let money = parse_config("[budget]\nsession_cap_usd = 2.50\n[report]\ntz_offset_hours = +7", move default_config())
+    assert money.session_cap_usd_micro == 2500000
+    assert money.tz_offset_hours == 7
+    assert money.tz_offset_set
+    assert parse_usd_micro("0.000001", 9) == 1
+    assert parse_usd_micro("1.1234567", 9) == 9
+    assert parse_usd_micro("-5", 9) == 9
+    assert parse_tz_offset("-5") == -5
+    assert parse_tz_offset("+14") == 14
+    assert parse_tz_offset("15") == 99
+    assert parse_tz_offset("7.5") == 99
+    let proj_tz = merge_project_config(move default_config(), "tz_offset_hours = 9\nsession_cap_usd = 1")
+    assert proj_tz.tz_offset_set == false
+    assert proj_tz.session_cap_usd_micro == 1000000
     let bad = parse_config("not toml at all ===\nmax_identical_calls = banana", move default_config())
     assert bad.max_identical_calls == 4
 }

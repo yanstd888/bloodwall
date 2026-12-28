@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `report --tz +H` and `report.tz_offset_hours` config move the
+  report day boundary off UTC (whole hours, -12..+14), labeled
+  in human and JSON output (`timezone`, `tz_offset_hours`).
+  Default remains UTC. Project config cannot set it.
+- `budget.session_cap_usd` caps a session in USD at rates from
+  your own dated `prices.toml`, warning at
+  `budget.warn_at_percent` and denying past the cap. If any
+  model in the session lacks a usable price row the cap is
+  not enforced, and `doctor`/`report` say so; no price is
+  invented.
+
 - `bloodwall completions <bash|zsh|fish|powershell>` prints a
   shell completion script for the full CLI surface, and a man
   page ships at `man/bloodwall.1`.

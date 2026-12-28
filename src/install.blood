@@ -2102,7 +2102,7 @@ pub fn opencode_merge(config_text: str, schema: str, p: Preset, base_url: str, m
 }
 
 pub fn default_config_toml() -> str {
-    "# bloodwall config. All keys optional; defaults are safe.\n# Docs: https://github.com/yanstd888/bloodwall\n\n[budget]\n# session_cap_tokens = 0   # 0 or absent = no hard cap; warn at 80%\n\n[loop]\nmax_identical_calls = 4\n\n[hook]\nfail_closed = false\n"
+    "# bloodwall config. All keys optional; defaults are safe.\n# Docs: https://github.com/yanstd888/bloodwall\n\n[budget]\n# session_cap_tokens = 0   # 0 or absent = no hard cap; warn at 80%\n# session_cap_usd = 0      # USD cap via your prices.toml; unenforced without a price row\n\n[report]\n# tz_offset_hours = +7     # report day boundary; absent = UTC\n\n[loop]\nmax_identical_calls = 4\n\n[hook]\nfail_closed = false\n"
 }
 
 test "json roundtrip keeps order and unknown keys" {
