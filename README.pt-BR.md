@@ -35,7 +35,7 @@ não faz nenhuma chamada de rede.
 > testam e passam no smoke-run no CI, e os binários da release são
 > esses artefatos do CI. O Blood chama o alvo Windows de
 > experimental upstream. Compilar a partir do código-fonte exige Blood
-> 0.0.25 e Clang 16+.
+> 0.0.26 e Clang 16+.
 
 ## Conteúdo
 
