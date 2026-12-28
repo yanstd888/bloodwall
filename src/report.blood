@@ -290,7 +290,10 @@ pub fn add_transcript_until(move totals: Totals, text: str, cutoff_date: str, to
             let line = raw.to_owned()
             let trimmed = line.trim()
             if trimmed.len() > 0 {
-                if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
+                if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 ||
+                    bloodwall.install.parse_json(trimmed) is .None {
+                    // Garbage-suffixed/concatenated lines are
+                    // broken, not counted (re-audit 4).
                     totals.broken_lines += 1
                 } else {
                     // Fields come from the message object only; a
@@ -343,7 +346,11 @@ pub fn add_transcript_until(move totals: Totals, text: str, cutoff_date: str, to
                                             unsplit = cache_total
                                         } else if split < cache_total {
                                             unsplit = cache_total - split
-                                        } else if split > cache_total && cache_total > 0 {
+                                        } else if split > cache_total {
+                                            // Including explicit zero
+                                            // total (re-audit 4): split
+                                            // detail is counted, but
+                                            // never silently.
                                             totals.cache_split_warnings += 1
                                         }
                                         let idx_opt = model_index(totals, name)
@@ -376,6 +383,19 @@ pub fn add_transcript_until(move totals: Totals, text: str, cutoff_date: str, to
         i += 1
     }
     totals
+}
+
+pub fn total_responses(totals: Totals) -> u64 {
+    let total: u64 = 0
+    let i: u64 = 0
+    while (i < totals.models.len()) {
+        let entry = totals.models.get_view(i)
+        if entry is .Some(u) {
+            total = sat_add(total, u.responses)
+        }
+        i += 1
+    }
+    total
 }
 
 pub fn usage_total(u: Usage) -> u64 {
@@ -416,7 +436,8 @@ pub fn summarize_events_until(text: str, cutoff_date: str, today: str) -> EventS
             let line = raw.to_owned()
             let trimmed = line.trim()
             if trimmed.len() > 0 {
-                if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
+                if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 ||
+                    bloodwall.install.parse_json(trimmed) is .None {
                     summary.broken_lines += 1
                 } else {
                     let stamp = string_field(line, "ts")
@@ -1037,4 +1058,15 @@ test "reaudit3 report days prices dedupe" {
         assert u.responses == 3000
         assert u.input == 3000
     }
+}
+
+test "reaudit4 garbage lines and cache split zero" {
+    let good = "{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":5,\"cache_creation\":{\"ephemeral_5m_input_tokens\":10,\"ephemeral_1h_input_tokens\":5}}}}"
+    let totals = add_transcript_until(empty_totals(), "${good}\n${good}}\n${good} garbage}\n", "", "")
+    assert total_responses(totals) == 1
+    assert totals.broken_lines == 2
+    assert totals.cache_split_warnings == 1
+    let events = summarize_events_until("{\"ts\":\"2026-12-28T00:00:00Z\",\"event\":\"deny\"}\n{\"ts\":\"2026-12-28T00:00:00Z\",\"event\":\"ask\"}}\n", "", "")
+    assert events.total_events == 1
+    assert events.broken_lines == 1
 }

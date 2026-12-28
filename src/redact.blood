@@ -2348,6 +2348,35 @@ fn unescape_json_layer(text: str) -> str {
     text.clone()
 }
 
+// A transform hit (rot13/reversed) must not discard plain
+// redactions elsewhere in the payload, and a generic plain hit
+// must not discard the transform hit (re-audit 4): redact the
+// mapped spans first, then plain-scan the result so both land.
+fn merge_plain(move mapped: Redaction) -> Redaction {
+    let plain = scan_plain(mapped.text, 0)
+    if plain.changed == false {
+        return mapped
+    }
+    let kinds: Vec<str> = []
+    let i: u64 = 0
+    while (i < mapped.kinds.len()) {
+        let k = mapped.kinds.get_view(i)
+        if k is .Some(kind) {
+            kinds.push(kind.to_owned())
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while (j < plain.kinds.len()) {
+        let k = plain.kinds.get_view(j)
+        if k is .Some(kind) {
+            kinds.push(kind.to_owned())
+        }
+        j += 1
+    }
+    Redaction { text: plain.text, kinds: kinds, changed: true }
+}
+
 pub fn scan(text: str) -> Redaction {
     let normalized = join_line_split(strip_zero_width(text))
     let inner = scan_plain(normalized, 0)
@@ -2429,8 +2458,8 @@ pub fn scan(text: str) -> Redaction {
         normalized.contains("fcng_") || normalized.contains("kbb") {
         let hits = specific_hits(rot13_text(normalized))
         let mapped = redact_spans(normalized, hits, false)
-        if mapped.changed && inner.changed == false {
-            return mapped
+        if mapped.changed {
+            return merge_plain(move mapped)
         }
     }
     if normalized.contains("_evil_ks") || normalized.contains("-tna-ks") ||
@@ -2440,8 +2469,8 @@ pub fn scan(text: str) -> Redaction {
         normalized.contains("_ceshw") || normalized.contains("_fh") {
         let hits = specific_hits(reversed_text(normalized))
         let mapped = redact_spans(normalized, hits, true)
-        if mapped.changed && inner.changed == false {
-            return mapped
+        if mapped.changed {
+            return merge_plain(move mapped)
         }
     }
     if inner.changed {
@@ -2939,3 +2968,17 @@ test "reaudit3 unicode escape and hex separated" {
     assert_clean("path C:\\users\\demo and \\u0041 letter A in docs")
 }
 
+
+test "reaudit4 rot13 reversed with generic hit" {
+    // A generic plain hit elsewhere must not discard the
+    // transform hit, and vice versa (re-audit 3 residual).
+    let generic = fx("api_key=Zx9Qw8Er7Ty6", "Ui5Op4As3Df2")
+    let r13 = scan(fx("fx_yvir_51U7dX2zAcE4gIjKlM9nOpQrStUvWx ${generic}", ""))
+    assert r13.changed
+    assert r13.text.contains("fx_yvir_") == false
+    assert r13.text.contains("Zx9Qw8") == false
+    let rev = scan(fx("kJiHgFeDcBa9ZyXwVtR4pNmK2qH7", "15_evil_ks ${generic}"))
+    assert rev.changed
+    assert rev.text.contains("_evil_ks") == false
+    assert rev.text.contains("Zx9Qw8") == false
+}

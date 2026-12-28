@@ -3,7 +3,7 @@ namespace bloodwall
 // CLI shell. Steps 1-4 ship the full v0.1 command surface:
 // version, help, hook, scan, report, init/remove, setup, doctor.
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.0+main"
 
 pub fn help_text() -> str {
     "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise;\n             with [hook] fail_closed = true in ~/.bloodwall/config.toml\n             a malformed or unclassifiable payload blocks instead\n             (exit 2, PreToolUse deny, or withheld PostToolUse output).\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings, 2 on usage errors.\n  report [--days N] [--json] [--compare]  (N up to 36500)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nLocal only. No account, no telemetry. Network: none in this build.\n"
@@ -162,6 +162,29 @@ fn oversized_hook_output(prefix: str) -> str {
         updated = "{\"type\":\"text\",\"file\":{\"filePath\":\"\",\"content\":\"${placeholder}\"}}"
     } else if prefix.contains("\"mcp__") {
         updated = "[{\"type\":\"text\",\"text\":\"${placeholder}\"}]"
+    } else {
+        // Unknown tool: mirror the tool_response shape visible
+        // in the prefix instead of always sending a bare string
+        // a shape-checking runtime might ignore (re-audit 4).
+        let marker = try prefix.find("\"tool_response\"")
+        if marker is .Ok(at) {
+            let j = at + 15
+            while (j < prefix.len()) {
+                let b = prefix.byte(j)
+                if b == 91 {
+                    updated = "[{\"type\":\"text\",\"text\":\"${placeholder}\"}]"
+                    break
+                }
+                if b == 123 {
+                    updated = "{\"stdout\":\"${placeholder}\",\"stderr\":\"\",\"content\":\"${placeholder}\",\"text\":\"${placeholder}\",\"type\":\"text\",\"interrupted\":false,\"isImage\":false}"
+                    break
+                }
+                if b == 34 && j > at + 16 {
+                    break
+                }
+                j += 1
+            }
+        }
     }
     "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":${updated},\"additionalContext\":\"${note}\"}}\n"
 }
@@ -268,12 +291,31 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
 
 // ---- scan / report commands (step 3) ----
 
+fn ends_with_ci(path: str, suffix: str) -> bool {
+    if path.len() < suffix.len() {
+        return false
+    }
+    let tail = path[path.len() - suffix.len()..path.len()]
+    let i: u64 = 0
+    while (i < suffix.len()) {
+        let a = tail.byte(i)
+        let b = suffix.byte(i)
+        let la = if a >= 65 && a <= 90 { a + 32 } else { a }
+        let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if la != lb {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
 fn relevant_file(path: str) -> bool {
     let base = policy.basename(path)
     if base == "SKILL.md" || base == "AGENTS.md" || base == ".mcp.json" || base == "settings.json" {
         return true
     }
-    path.ends_with(".json") || path.ends_with(".md") || path.ends_with(".toml") || path.ends_with(".txt")
+    ends_with_ci(path, ".json") || ends_with_ci(path, ".md") || ends_with_ci(path, ".toml") || ends_with_ci(path, ".txt")
 }
 
 fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> (Vec<str>, u64) needs { std.sys.Fs } {
@@ -328,6 +370,38 @@ fn canonical_pin_path(path: str) -> str needs { std.sys.Fs } {
     let resolved_opt = try std.sys.Fs.resolve(path)
     if resolved_opt is .Ok(resolved) {
         return resolved
+    }
+    path.clone()
+}
+
+// Absolute as-scanned path without resolving the final
+// component: a symlink retargeted to different content keeps
+// the same as-scanned identity, so its pin catches the change
+// even though the canonical target path is new (re-audit 4).
+fn scanned_abs_path(path: str) -> str needs { std.sys.Fs } {
+    let slash = path.len()
+    let i: u64 = 0
+    while (i < path.len()) {
+        if path.byte(i) == 47 {
+            slash = i
+        }
+        i += 1
+    }
+    if slash == path.len() {
+        let cwd = try std.sys.Fs.resolve(".")
+        if cwd is .Ok(dir) {
+            return "${dir}/${path}"
+        }
+        return path.clone()
+    }
+    let parent = if slash == 0 { "/" } else { path[0..slash].clone() }
+    let base = path[slash + 1..path.len()].clone()
+    let resolved = try std.sys.Fs.resolve(parent)
+    if resolved is .Ok(dir) {
+        if dir == "/" {
+            return "/${base}"
+        }
+        return "${dir}/${base}"
     }
     path.clone()
 }
@@ -608,6 +682,7 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     if scan_skipped > 0 {
         notes.push("warning: ${scan_skipped} directorie(s) not descended (depth limit or symlinked directory); scan them explicitly to cover them")
     }
+    notes.push("coverage: directory scans read .json/.md/.toml/.txt files (case-insensitive) to depth 3, skipping .git and node_modules; pass other files explicitly to scan them")
     let f: u64 = 0
     while (f < files.len()) {
         let file_opt = files.get_view(f)
@@ -616,7 +691,7 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             if lossy_opt is .Some(lossy) {
                 let text = lossy.text
                 let file_findings = scan.assess(path.to_owned(), text)
-                if path.ends_with(".json") && scan.canonical_json(text) is .None {
+                if ends_with_ci(path, ".json") && scan.canonical_json(text) is .None {
                     // Invalid JSON was pinned as clean (RA2-11):
                     // the agent would fail or fall back, and the
                     // pin would bless a broken config.
@@ -649,8 +724,10 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 // pin items: each MCP server, else the whole file
                 let items: Vec<str> = []
                 let item_ids: Vec<str> = []
+                let alt_ids: Vec<str> = []
                 let legacy_ids: Vec<str> = []
                 let canon_path = canonical_pin_path(path.to_owned())
+                let scanned_path = scanned_abs_path(path.to_owned())
                 let servers = scan.mcp_servers(text)
                 if servers.len() > 0 {
                     let sidx: u64 = 0
@@ -658,6 +735,7 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                         let server = servers.get_view(sidx)
                         if server is .Some(entry) {
                             item_ids.push("mcp:${canon_path}:${entry.name}")
+                            alt_ids.push("mcp:${scanned_path}:${entry.name}")
                             legacy_ids.push("mcp:${path}:${entry.name}")
                             items.push(entry.canonical.clone())
                         }
@@ -665,6 +743,7 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     }
                 } else {
                     item_ids.push("file:${canon_path}")
+                    alt_ids.push("file:${scanned_path}")
                     legacy_ids.push("file:${path}")
                     items.push(text)
                 }
@@ -675,7 +754,19 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     if id_opt is .Some(id) {
                         if canon_opt is .Some(canon) {
                             let hash = scan.pin_hash(canon.to_owned())
+                            let alt_id = id.to_owned()
+                            let alt_opt = alt_ids.get_view(item_idx)
+                            if alt_opt is .Some(alt) {
+                                alt_id = alt.to_owned()
+                            }
                             let existing = scan.pin_lookup(pins, id.to_owned())
+                            let alt_existing = scan.pin_lookup(pins, alt_id)
+                            if existing is .None && alt_existing is .Some(alt_old) {
+                                // As-scanned identity pinned before
+                                // (symlink retarget): its hash is
+                                // the rug-pull check (re-audit 4).
+                                existing = .Some(alt_old)
+                            }
                             if existing is .None {
                                 // Migrate a pre-canonical pin id
                                 // (same file, older spelling) instead
@@ -690,7 +781,10 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                             if existing is .Some(old) {
                                 if old.hash != hash {
                                     if accept_pins {
-                                        pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                        pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: state.now_iso() })
+                                        if alt_id != id {
+                                            pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                        }
                                         pins_changed = true
                                         notes.push("pin accepted (changed): ${id}")
                                     } else {
@@ -703,7 +797,10 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                             } else if file_has_high && accept_pins == false {
                                 notes.push("not pinned (high findings present): ${id}")
                             } else {
-                                pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: state.now_iso() })
+                                if alt_id != id {
+                                    pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                }
                                 pins_changed = true
                                 notes.push("pinned: ${id}")
                             }
@@ -846,7 +943,7 @@ fn collect_transcripts(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> nee
                 let sub: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
                 if sub is .Some(_) {
                     out = collect_transcripts(child, depth + 1, move out)
-                } else if child.ends_with(".jsonl") {
+                } else if ends_with_ci(child, ".jsonl") {
                     out.push(child)
                 }
             }
@@ -902,11 +999,30 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let home = state.home_dir()
     let today = state.now_iso()[0..10].clone()
     let cutoff = report.cutoff_date(today, days)
-    // events
+    // Unreadable/non-UTF8 inputs are warnings, never silent
+    // drops (re-audit 4): lossy reads keep valid lines counted.
+    let file_warnings: Vec<str> = []
+    // events, including the rotated generation
     let events_text = ""
-    let events_opt = state.read_opt("${home}/events.jsonl")
-    if events_opt is .Some(text) {
-        events_text = text
+    let rotated_opt = state.read_lossy("${home}/events.jsonl.1")
+    if rotated_opt is .Some(rotated) {
+        events_text = rotated.text
+        if rotated.binary {
+            file_warnings.push("events.jsonl.1 contains non-UTF8 bytes; read lossily, some events may be missed")
+        }
+    }
+    let events_lossy = state.read_lossy("${home}/events.jsonl")
+    if events_lossy is .Some(lossy) {
+        if events_text.len() > 0 {
+            events_text = "${events_text}\n${lossy.text}"
+        } else {
+            events_text = lossy.text
+        }
+        if lossy.binary {
+            file_warnings.push("events.jsonl contains non-UTF8 bytes; read lossily, some events may be missed")
+        }
+    } else if state.path_info("${home}/events.jsonl").kind != "missing" {
+        file_warnings.push("events.jsonl exists but could not be read; guard events are incomplete")
     }
     let summary = report.summarize_events_until(events_text, cutoff, today)
     // transcripts
@@ -924,19 +1040,56 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     let transcript_files: Vec<str> = []
     transcript_files = collect_transcripts(transcript_root, 0, move transcript_files)
+    // Same inode via symlink/hardlink alias counted once
+    // (re-audit 4); id-less usage otherwise doubles.
+    let deduped_files: Vec<str> = []
+    let seen_identities: Vec<str> = []
+    let df: u64 = 0
+    while (df < transcript_files.len()) {
+        let file_opt = transcript_files.get_view(df)
+        if file_opt is .Some(path) {
+            let identity = state.file_identity(path.to_owned())
+            let duplicate = false
+            if identity.len() > 0 {
+                let si: u64 = 0
+                while (si < seen_identities.len()) {
+                    let seen_opt = seen_identities.get_view(si)
+                    if seen_opt is .Some(seen) {
+                        if seen == identity {
+                            duplicate = true
+                        }
+                    }
+                    si += 1
+                }
+            }
+            if duplicate == false {
+                if identity.len() > 0 {
+                    seen_identities.push(identity)
+                }
+                deduped_files.push(path.to_owned())
+            }
+        }
+        df += 1
+    }
+    transcript_files = deduped_files
     let totals = report.empty_totals()
     let sessions_with_usage: u64 = 0
     let t: u64 = 0
     while (t < transcript_files.len()) {
         let file_opt = transcript_files.get_view(t)
         if file_opt is .Some(path) {
-            let text_opt = state.read_opt(path.to_owned())
-            if text_opt is .Some(text) {
-                let before = totals.seen_count
-                totals = report.add_transcript_until(totals, text, cutoff, today)
-                if totals.seen_count > before {
+            let lossy_opt = state.read_lossy(path.to_owned())
+            if lossy_opt is .Some(lossy) {
+                if lossy.binary {
+                    file_warnings.push("transcript ${path} contains non-UTF8 bytes; read lossily, some usage may be missed")
+                }
+                let before_responses = report.total_responses(totals)
+                totals = report.add_transcript_until(totals, lossy.text, cutoff, today)
+                if report.total_responses(totals) > before_responses {
                     sessions_with_usage += 1
                 }
+            } else {
+                file_warnings.push("transcript ${path} could not be read; its usage is missing from this report")
             }
         }
         t += 1
@@ -944,11 +1097,23 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     // prices (user table only)
     let prices: Vec<report.Price> = []
     let price_warnings: Vec<str> = []
-    let prices_opt = state.read_opt("${home}/prices.toml")
-    if prices_opt is .Some(text) {
-        let checked = report.parse_prices_checked(text)
+    let prices_lossy = state.read_lossy("${home}/prices.toml")
+    if prices_lossy is .Some(lossy) {
+        if lossy.binary {
+            price_warnings.push("prices.toml contains non-UTF8 bytes; read lossily, some rows may be missed")
+        }
+        let checked = report.parse_prices_checked(lossy.text)
         prices = checked.prices
-        price_warnings = checked.warnings
+        let cw: u64 = 0
+        while (cw < checked.warnings.len()) {
+            let w = checked.warnings.get_view(cw)
+            if w is .Some(text) {
+                price_warnings.push(text.to_owned())
+            }
+            cw += 1
+        }
+    } else if state.path_info("${home}/prices.toml").kind != "missing" {
+        price_warnings.push("prices.toml exists but could not be read; cost is unknown, not zero")
     }
     let window_label = if days == 0 { "all recorded time" } else { "last ${days} day(s), from ${cutoff} (UTC date boundary)" }
     if json_out {
@@ -990,6 +1155,18 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             }
             pw += 1
         }
+        out.push_str("],\"file_warnings\":[")
+        let fw: u64 = 0
+        while (fw < file_warnings.len()) {
+            let warn = file_warnings.get_view(fw)
+            if warn is .Some(text) {
+                if fw > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(text)}\"")
+            }
+            fw += 1
+        }
         out.push_str("],\"events\":{\"total\":${summary.total_events},\"redact_total\":${summary.redact_total},\"redact_kinds\":{")
         let k: u64 = 0
         while (k < summary.redact_kinds.len()) {
@@ -1022,6 +1199,14 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let out = std.bytes.Bytes.new()
     out.push_str("bloodwall report (${window_label})\n")
     out.push_str("tokens: measured from Claude Code transcripts (${transcript_files.len()} file(s), ${sessions_with_usage} with usage in window)\n")
+    let fw2: u64 = 0
+    while (fw2 < file_warnings.len()) {
+        let warn = file_warnings.get_view(fw2)
+        if warn is .Some(text) {
+            out.push_str("  warning: ${text}\n")
+        }
+        fw2 += 1
+    }
     if totals.models.len() == 0 {
         out.push_str("  no transcript usage found; token figures are unavailable, not estimated\n")
     }
@@ -1194,6 +1379,35 @@ fn settings_path(project: bool) -> str needs { std.sys.Env, std.sys.Fs } {
     "${state.user_home()}/.claude/settings.json"
 }
 
+// Any symlinked ancestor directory (not just the immediate
+// parent) redirects writes (re-audit 4). OS aliases /tmp, /var
+// are exempt so macOS temp/home layouts keep working.
+fn ancestor_symlink(path: str) -> str needs { std.sys.Fs } {
+    let parent = parent_dir(path)
+    let parts = parent.split("/")
+    let current = ""
+    let i: u64 = 0
+    while (i < parts.len()) {
+        let part_opt = parts.get_view(i)
+        if part_opt is .Some(part) {
+            if part.len() == 0 {
+                if i == 0 {
+                    current = ""
+                }
+            } else {
+                current = "${current}/${part}"
+                if current != "/tmp" && current != "/var" && current != "/private" {
+                    if state.is_symlink(current) {
+                        return current
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
 fn parent_dir(path: str) -> str {
     let idx = path.len()
     let i = path.len()
@@ -1364,7 +1578,7 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let remove = has_flag(args, "--remove")
     let json_out = has_flag(args, "--json")
     let path = settings_path(project)
-    if state.is_symlink(parent_dir(path)) {
+    if ancestor_symlink(path).len() > 0 {
         std.sys.Stdio.eprintln("bloodwall: ${parent_dir(path)} is a symlink; refusing to write through it into another directory.\n")
         return 2
     }
@@ -1439,12 +1653,36 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             config_created = true
         }
     }
+    // Success with dead hooks is a false claim (re-audit 4):
+    // warn when settings disable hooks or the binary is absent.
+    let init_warnings: Vec<str> = []
+    if remove == false {
+        let new_status = install.hook_status(new_text)
+        if new_status.disabled_all {
+            init_warnings.push("settings set disableAllHooks: true, so no hook will run until you remove that key")
+        }
+        let bin_path = command.clone()
+        if bin_path.ends_with(" hook") {
+            bin_path = bin_path[0..bin_path.len() - 5].clone()
+        }
+        if bin_path.starts_with("\"") && bin_path.ends_with("\"") && bin_path.len() > 2 {
+            bin_path = bin_path[1..bin_path.len() - 1].clone()
+        }
+        if bin_path.contains("/") || bin_path.contains("\\") {
+            let info = state.path_info(bin_path)
+            if info.kind != "file" && info.kind != "symlink" {
+                init_warnings.push("hook binary ${bin_path} does not exist yet; hooks will fail until it is installed there")
+            } else if info.kind == "file" && has_exec_bit(info.mode) == false && bin_path.ends_with(".exe") == false {
+                init_warnings.push("hook binary ${bin_path} is not executable; chmod +x it")
+            }
+        }
+    }
     let action = "installed"
     if remove {
         action = "removed"
     }
     if json_out {
-        let out = "{\"action\":\"${action}\",\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"command\":\"${hook.json_escape(command)}\",\"config\":\"${hook.json_escape(config_path)}\",\"config_created\":${config_created}}\n"
+        let out = "{\"action\":\"${action}\",\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"command\":\"${hook.json_escape(command)}\",\"config\":\"${hook.json_escape(config_path)}\",\"config_created\":${config_created},\"warnings\":${init_warnings.len()}}\n"
         let written = try std.sys.Stdio.write_out(out)
         if written is .Ok(_) {
             return 0
@@ -1462,6 +1700,14 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     if config_created {
         out.push_str("  config created: ${config_path}\n")
+    }
+    let iw: u64 = 0
+    while (iw < init_warnings.len()) {
+        let warn = init_warnings.get_view(iw)
+        if warn is .Some(text) {
+            out.push_str("  warning: ${text}\n")
+        }
+        iw += 1
     }
     let rendered = try out.to_str()
     if rendered is .Ok(text) {
@@ -1635,7 +1881,7 @@ fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, en
     if config_flag is .Some(v) {
         config_path = v
     }
-    if state.is_symlink(parent_dir(config_path)) {
+    if ancestor_symlink(config_path).len() > 0 {
         std.sys.Stdio.eprintln("bloodwall: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory.\n")
         return 2
     }
@@ -1662,6 +1908,11 @@ fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, en
             return 2
         }
         schema = v
+    }
+    let present_schema = install.opencode_schema_present(old_text)
+    if (present_schema == "v1" || present_schema == "v2") && present_schema != schema {
+        std.sys.Stdio.eprintln("bloodwall: ${config_path} already uses the ${present_schema} schema key; forcing ${schema} would leave both keys and setup would refuse the file it created. Re-run without --schema, or migrate the file yourself; nothing was written.\n")
+        return 2
     }
     if install.opencode_schema_conflict(old_text) {
         std.sys.Stdio.eprintln("bloodwall: ${config_path} has both 'provider' (v1) and 'providers' (v2) keys; which one OpenCode reads is ambiguous. Remove one schema key yourself, then re-run setup; nothing was written.\n")
@@ -1908,16 +2159,21 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                         if info.kind == "file" && (has_exec_bit(info.mode) || bin_path.ends_with(".exe")) {
                             lines.push("[ok] hook binary exists and is executable: ${bin_path}")
                         } else if info.kind == "symlink" {
-                            let exists = try std.sys.Fs.exists(bin_path)
-                            let found = false
-                            if exists is .Ok(yes) {
-                                found = yes
+                            // Target must be an executable file,
+                            // not merely exist (re-audit 4).
+                            let target_ok = false
+                            let resolved = try std.sys.Fs.resolve(bin_path)
+                            if resolved is .Ok(target) {
+                                let tinfo = state.path_info(target)
+                                if tinfo.kind == "file" && (has_exec_bit(tinfo.mode) || target.ends_with(".exe")) {
+                                    target_ok = true
+                                }
                             }
-                            if found && is_dir(bin_path) == false {
-                                lines.push("[ok] hook binary is a symlink to an existing file: ${bin_path}")
+                            if target_ok {
+                                lines.push("[ok] hook binary is a symlink to an executable file: ${bin_path}")
                             } else {
                                 problems += 1
-                                lines.push("[problem] hook binary symlink target missing or a directory: ${bin_path}")
+                                lines.push("[problem] hook binary symlink target missing, not a file, or not executable: ${bin_path}")
                             }
                         } else if info.kind == "dir" {
                             problems += 1
@@ -1955,9 +2211,27 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     if command_is_relative(st.command2) {
                         problems += 1
                         lines.push("[problem] PostToolUse hook command is a relative path: ${st.command2} (re-run init to pin an absolute path)")
-                    } else if (bin2.contains("/") || bin2.contains("\\")) && state.path_info(bin2).kind == "missing" {
-                        problems += 1
-                        lines.push("[problem] PostToolUse hook binary not found: ${bin2}")
+                    } else if bin2.contains("/") || bin2.contains("\\") {
+                        // Same exec/type check as PreToolUse:
+                        // a non-executable or FIFO post binary
+                        // means no redaction (re-audit 4).
+                        let info2 = state.path_info(bin2)
+                        let post_ok = false
+                        if info2.kind == "file" && (has_exec_bit(info2.mode) || bin2.ends_with(".exe")) {
+                            post_ok = true
+                        } else if info2.kind == "symlink" {
+                            let resolved2 = try std.sys.Fs.resolve(bin2)
+                            if resolved2 is .Ok(target2) {
+                                let tinfo2 = state.path_info(target2)
+                                if tinfo2.kind == "file" && (has_exec_bit(tinfo2.mode) || target2.ends_with(".exe")) {
+                                    post_ok = true
+                                }
+                            }
+                        }
+                        if post_ok == false {
+                            problems += 1
+                            lines.push("[problem] PostToolUse hook binary missing, not a regular file, or not executable: ${bin2}")
+                        }
                     }
                 }
             } else {
@@ -1986,8 +2260,12 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         problems += 1
         lines.push("[problem] state path ${home} exists but is not a directory")
     }
-    let config_opt = state.read_opt("${home}/config.toml")
-    if config_opt is .Some(text) {
+    let config_read = state.read_state("${home}/config.toml")
+    if config_read.status == "unreadable" || config_read.status == "other" {
+        problems += 1
+        lines.push("[problem] config at ${home}/config.toml exists but is not readable UTF-8 text; defaults are NOT silently assumed")
+    } else if config_read.status == "ok" {
+        let text = config_read.text.clone()
         let cfg_problems = config_problems(text)
         if cfg_problems.len() == 0 {
             lines.push("[ok] config readable: ${home}/config.toml")
@@ -2010,8 +2288,12 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         problems += 1
         lines.push("[problem] events.jsonl is group/other-accessible; it should be owner-only 0600")
     }
-    let events_opt = state.read_opt("${home}/events.jsonl")
-    if events_opt is .Some(text) {
+    let events_read = state.read_state("${home}/events.jsonl")
+    if events_read.status == "unreadable" || events_read.status == "other" {
+        problems += 1
+        lines.push("[problem] events.jsonl exists but is not readable UTF-8 text: ${home}/events.jsonl")
+    } else if events_read.status == "ok" {
+        let text = events_read.text.clone()
         let count: u64 = 0
         let parts = text.split("\n")
         let j: u64 = 0
@@ -2058,8 +2340,12 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     } else {
         lines.push("[warn] no events yet at ${home}/events.jsonl")
     }
-    let pins_opt = state.read_opt("${home}/pins.json")
-    if pins_opt is .Some(text) {
+    let pins_read = state.read_state("${home}/pins.json")
+    if pins_read.status == "unreadable" || pins_read.status == "other" {
+        problems += 1
+        lines.push("[problem] pins.json exists but is not readable UTF-8 text: ${home}/pins.json (scan will refuse it)")
+    } else if pins_read.status == "ok" {
+        let text = pins_read.text.clone()
         if scan.pins_parse_valid(text) is .Some(_) {
             lines.push("[ok] pins.json readable")
         } else {
@@ -2068,6 +2354,21 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         }
     } else {
         lines.push("[warn] no pins yet (scan creates them)")
+    }
+    let prices_read = state.read_state("${home}/prices.toml")
+    if prices_read.status == "unreadable" || prices_read.status == "other" {
+        problems += 1
+        lines.push("[problem] prices.toml exists but is not readable UTF-8 text: ${home}/prices.toml (report cost would silently be unknown)")
+    }
+    // Retention visibility (re-audit 4): session logs, pins and
+    // backups accumulate; doctor names the counts.
+    let session_count: u64 = 0
+    let session_listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("${home}/sessions")
+    if session_listing is .Some(entries) {
+        session_count = entries.len()
+    }
+    if session_count > 0 {
+        lines.push("[warn] ${session_count} session log(s) in ${home}/sessions; bloodwall does not prune them yet, delete old logs manually if the count grows")
     }
     lines.push("[warn] old Claude Code transcripts on disk may still contain tool output from before bloodwall was installed; bloodwall does not clean past transcripts")
     let verdict = "healthy"

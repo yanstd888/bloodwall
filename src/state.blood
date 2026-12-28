@@ -226,6 +226,12 @@ pub fn path_info(path: str) -> PathInfo needs { std.sys.Fs } {
 }
 
 fn append_line(path: str, line: str) needs { std.sys.Fs } {
+    // Planted symlinks/FIFOs in the state dir must not redirect
+    // appends or get chmodded (re-audit 4).
+    let existing = path_info(path)
+    if existing.kind != "missing" && existing.kind != "file" {
+        return
+    }
     let opened = try std.sys.Fs.open(path, .Append)
     let .Ok(fd) = opened else {
         return
@@ -314,10 +320,15 @@ pub fn record_event(home: str, session: str, event: str, tool: str, kind: str, d
     // that happened to ride along in one (BW1-06).
     let safe_detail = redact_fully(detail)
     let line = "{\"ts\":\"${now_iso()}\",\"session\":\"${bloodwall.hook.json_escape(session)}\",\"event\":\"${event}\",\"tool\":\"${bloodwall.hook.json_escape(tool)}\",\"kind\":\"${bloodwall.hook.json_escape(kind)}\",\"detail\":\"${bloodwall.hook.json_escape(safe_detail)}\",\"ruleset_version\":${bloodwall.rules.RULESET_VERSION}}"
-    if line.len() < 4096 {
-        rotate_if_large("${home}/events.jsonl", 5242880)
-        append_line("${home}/events.jsonl", line)
+    if line.len() >= 4096 {
+        // Truncate the detail rather than dropping the event
+        // silently (re-audit 4).
+        let short_detail = if safe_detail.len() > 512 { safe_detail[0..512].clone() } else { safe_detail.clone() }
+        let short_session = if session.len() > 80 { session[0..80].clone() } else { session.clone() }
+        line = "{\"ts\":\"${now_iso()}\",\"session\":\"${bloodwall.hook.json_escape(short_session)}\",\"event\":\"${event}\",\"tool\":\"${bloodwall.hook.json_escape(tool)}\",\"kind\":\"${bloodwall.hook.json_escape(kind)}\",\"detail\":\"${bloodwall.hook.json_escape(short_detail)} [truncated]\",\"ruleset_version\":${bloodwall.rules.RULESET_VERSION}}"
     }
+    rotate_if_large("${home}/events.jsonl", 5242880)
+    append_line("${home}/events.jsonl", line)
 }
 
 // Bounded logs (round 1 residual): one rotated generation kept.
