@@ -109,8 +109,10 @@ jobs:
           }
           $dest = Join-Path $env:USERPROFILE '.blood-dist'
           Expand-Archive $zip -DestinationPath $dest -Force
-          $dest | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-          & (Join-Path $dest 'blood.exe') --version
+          $exe = Get-ChildItem -Path $dest -Filter blood.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { Get-ChildItem -Path $dest -Recurse | Select-Object -ExpandProperty FullName; throw 'blood.exe not found in archive' }
+          $exe.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & $exe.FullName --version
           # Blood on Windows links with clang.exe + lld-link.exe;
           # the runner image ships LLVM under Program Files.
           if (Test-Path 'C:\Program Files\LLVM\bin\clang.exe') {
