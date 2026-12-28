@@ -46,7 +46,7 @@ pub fn command_help(cmd: str) -> str {
         return "bloodwall report [--days N] [--tz +H] [--json] [--compare]\n\nMeasured token classes per model from Claude Code transcripts\nplus guard events. --days N is 0..36500; --days 0 (the\ndefault) means all recorded time. --tz +H sets the day\nboundary offset in whole hours (-12..+14, e.g. --tz +7 for\nWIB); without it, report.tz_offset_hours from config.toml\napplies, else UTC. The boundary is labeled in the output.\nCost only from your dated ~/.bloodwall/prices.toml; no price\nis invented. A budget.session_cap_usd cap is reported here\nand enforced by the hook only when every model in the\nsession has a usable price row.\n"
     }
     if cmd == "init" {
-        return "bloodwall init [--project] [--remove] [--json] [--command PATH]\n\nInstalls Pre/PostToolUse hooks into Claude Code settings\n(~/.claude/settings.json, or .claude/settings.json with\n--project; CLAUDE_CONFIG_DIR honored), merging safely with a\nbackup. Idempotent; --remove uninstalls only bloodwall\nentries and is idempotent too. The hook binary must exist and\nbe executable: a bloodwall or release-named binary\n(bloodwall-v<version>-<platform>) in the current directory is\npinned by absolute path, --command names one explicitly\n(validated, relative paths pinned to this directory), and a\nbare name must be found on PATH. Otherwise init fails without\nwriting. Creates ~/.bloodwall/config.toml if absent.\n"
+        return "bloodwall init [--project] [--remove] [--json] [--command PATH]\n\nInstalls Pre/PostToolUse hooks into Claude Code settings\n(~/.claude/settings.json, or .claude/settings.json with\n--project; CLAUDE_CONFIG_DIR honored), merging safely with a\nbackup. Idempotent; --remove uninstalls only bloodwall\nentries and is idempotent too. The hook binary must exist and\nbe executable: the running binary itself is pinned by\nabsolute path (./bloodwall init in the download directory),\n--command names one explicitly (validated, relative paths\npinned to this directory), and otherwise bloodwall must be\nfound on PATH. A foreign ./bloodwall in the current\ndirectory is never adopted. Otherwise init fails without\nwriting. Creates ~/.bloodwall/config.toml if absent.\n"
     }
     if cmd == "setup" {
         return "bloodwall setup --target opencode|claude-code --preset 9routerx|supertoken|other|manual [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2] [--env-var NAME] [--json]\n\nGenerates agent config from equal-footing, opt-in presets.\n--target is required with --preset; there is no default target.\n--config and --schema apply to OpenCode only, --model to\nOpenCode only, and manual writes nothing and takes no config\nflags. API keys are {env:...} references, never plaintext.\nNo arguments lists presets. No network in this build.\n"
@@ -131,7 +131,7 @@ fn args_contain_help(args: Vec<str>, value_flags: Vec<str>) -> bool {
 
 fn value_flags_for(cmd: str) -> Vec<str> {
     if cmd == "report" {
-        return ["--days"]
+        return ["--days", "--tz"]
     }
     if cmd == "init" {
         return ["--command"]
@@ -261,37 +261,14 @@ pub fn lossy_utf8(bytes: std.bytes.Bytes) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while (i < bytes.len()) {
-        let b = bytes.byte(i)
-        if b < 128 {
-            out.push_byte(b)
-            i += 1
-        } else if b >= 194 && b <= 244 {
-            let width: u64 = 2
-            if b >= 240 {
-                width = 4
-            } else if b >= 224 {
-                width = 3
-            }
-            let valid = i + width <= bytes.len()
-            let k: u64 = 1
-            while (valid && k < width) {
-                let cont = bytes.byte(i + k)
-                if cont < 128 || cont > 191 {
-                    valid = false
-                }
+        let width = state.utf8_seq_width(bytes, i)
+        if width > 0 {
+            let k: u64 = 0
+            while (k < width) {
+                out.push_byte(bytes.byte(i + k))
                 k += 1
             }
-            if valid {
-                let k2: u64 = 0
-                while (k2 < width) {
-                    out.push_byte(bytes.byte(i + k2))
-                    k2 += 1
-                }
-                i += width
-            } else {
-                out.push_byte(32)
-                i += 1
-            }
+            i += width
         } else {
             out.push_byte(32)
             i += 1
@@ -1112,11 +1089,22 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
         return error_exit("scan", "scan: ${home}/pins.json is not a regular file (${pins_info.kind}); refusing to read or replace it", json_out)
     }
     let pins_text = state.read_opt("${home}/pins.json")
+    // A regular pins.json that cannot be read as UTF-8 text is
+    // corrupt, not absent (finding 4): treating it as absent
+    // silently overwrote it with fresh pins, resetting rug-pull
+    // protection. Same refusal / --accept-pins recovery as a
+    // schema-corrupt file below.
+    let pins_corrupt = pins_info.kind == "file" && pins_text is .None
     if pins_text is .Some(text) {
         let parsed_pins = scan.pins_parse_valid(text)
         if parsed_pins is .Some(valid) {
             pins = valid
-        } else if accept_pins {
+        } else {
+            pins_corrupt = true
+        }
+    }
+    if pins_corrupt {
+        if accept_pins {
             // Explicit recovery: keep the corrupt file aside,
             // start from empty pins, say so in the output notes.
             let aside = "${home}/pins.json.corrupt-${state.now_iso()}"
@@ -1183,7 +1171,11 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                     }
                     k += 1
                 }
-                // pin items: each MCP server, else the whole file
+                // Pin items: each top-level MCP server AND always
+                // the whole file (finding 3). Server-only pins
+                // left the rest of the file unpinned: adding
+                // hooks/permissions, or deleting a server
+                // outright, produced no pin-changed finding.
                 let items: Vec<str> = []
                 let item_ids: Vec<str> = []
                 let alt_ids: Vec<str> = []
@@ -1191,24 +1183,21 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                 let canon_path = canonical_pin_path(path.to_owned())
                 let scanned_path = scanned_abs_path(path.to_owned())
                 let servers = scan.mcp_servers(text)
-                if servers.len() > 0 {
-                    let sidx: u64 = 0
-                    while (sidx < servers.len()) {
-                        let server = servers.get_view(sidx)
-                        if server is .Some(entry) {
-                            item_ids.push("mcp:${canon_path}:${entry.name}")
-                            alt_ids.push("mcp:${scanned_path}:${entry.name}")
-                            legacy_ids.push("mcp:${path}:${entry.name}")
-                            items.push(entry.canonical.clone())
-                        }
-                        sidx += 1
+                let sidx: u64 = 0
+                while (sidx < servers.len()) {
+                    let server = servers.get_view(sidx)
+                    if server is .Some(entry) {
+                        item_ids.push("mcp:${canon_path}:${entry.name}")
+                        alt_ids.push("mcp:${scanned_path}:${entry.name}")
+                        legacy_ids.push("mcp:${path}:${entry.name}")
+                        items.push(entry.canonical.clone())
                     }
-                } else {
-                    item_ids.push("file:${canon_path}")
-                    alt_ids.push("file:${scanned_path}")
-                    legacy_ids.push("file:${path}")
-                    items.push(text)
+                    sidx += 1
                 }
+                item_ids.push("file:${canon_path}")
+                alt_ids.push("file:${scanned_path}")
+                legacy_ids.push("file:${path}")
+                items.push(text)
                 let item_idx: u64 = 0
                 while (item_idx < items.len()) {
                     let id_opt = item_ids.get_view(item_idx)
@@ -1912,27 +1901,76 @@ fn global_settings_problem() -> str needs { std.sys.Env } {
     "no home directory found: set HOME (or USERPROFILE on Windows) or CLAUDE_CONFIG_DIR; refusing to use /.claude/settings.json"
 }
 
-// Any symlinked ancestor directory (not just the immediate
-// parent) redirects writes (re-audit 4). OS aliases /tmp, /var
-// are exempt so macOS temp/home layouts keep working.
-fn ancestor_symlink(path: str) -> str needs { std.sys.Fs } {
+// Ancestor directories of a path, spelled the way the path
+// spells them (finding 6): relative paths keep relative
+// ancestors ("./.claude", ".claude", "a/b") instead of being
+// rebuilt as "/.claude" at the filesystem root, which let a
+// symlinked ./.claude through when PWD was unset. Absolute and
+// drive-letter paths keep their prefix; backslashes normalize
+// to slashes (Windows file APIs accept both).
+pub fn ancestor_paths(path: str) -> Vec<str> {
     let parent = parent_dir(path)
-    let parts = parent.split("/")
+    let normalized = std.bytes.Bytes.new()
+    let n: u64 = 0
+    while (n < parent.len()) {
+        let b = parent.byte(n)
+        if b == 92 {
+            normalized.push_byte(47)
+        } else {
+            normalized.push_byte(b)
+        }
+        n += 1
+    }
+    let rendered = try normalized.to_str()
+    let clean = parent.clone()
+    if rendered is .Ok(text) {
+        clean = text
+    }
+    let out: Vec<str> = []
+    if clean.len() == 0 || clean == "/" {
+        return out
+    }
+    let absolute = clean.starts_with("/")
+    let parts = clean.split("/")
     let current = ""
     let i: u64 = 0
     while (i < parts.len()) {
         let part_opt = parts.get_view(i)
         if part_opt is .Some(part) {
-            if part.len() == 0 {
-                if i == 0 {
-                    current = ""
-                }
-            } else {
-                current = "${current}/${part}"
-                if current != "/tmp" && current != "/var" && current != "/private" {
-                    if state.is_symlink(current) {
-                        return current
+            if part.len() > 0 {
+                if current.len() == 0 {
+                    if absolute {
+                        current = "/${part}"
+                    } else {
+                        current = part.to_owned()
                     }
+                } else {
+                    current = "${current}/${part}"
+                }
+                // A bare drive root ("C:") is not an ancestor
+                // worth a symlink check.
+                if part.len() != 2 || part.byte(1) != 58 {
+                    out.push(current.clone())
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Any symlinked ancestor directory (not just the immediate
+// parent) redirects writes (re-audit 4). OS aliases /tmp, /var
+// are exempt so macOS temp/home layouts keep working.
+fn ancestor_symlink(path: str) -> str needs { std.sys.Fs } {
+    let ancestors = ancestor_paths(path)
+    let i: u64 = 0
+    while (i < ancestors.len()) {
+        let item = ancestors.get_view(i)
+        if item is .Some(current) {
+            if current != "/tmp" && current != "/var" && current != "/private" {
+                if state.is_symlink(current.to_owned()) {
+                    return current.to_owned()
                 }
             }
         }
@@ -2068,6 +2106,41 @@ pub fn absolutize_hook_command(command: str, cwd_abs: str, home: str) -> str {
     "${bin} hook"
 }
 
+// The binary this process is running as, where the platform
+// exposes it. Blood's std.os.args()/Env.arg() exclude argv0 and
+// there is no exe-path API, so Linux /proc/self/exe is the
+// source; elsewhere "" and init falls back to the PATH command
+// or an explicit --command.
+fn running_binary_path() -> str needs { std.sys.Fs } {
+    let resolved = try std.sys.Fs.resolve("/proc/self/exe")
+    if resolved is .Ok(path) {
+        if state.path_info(path).kind == "file" {
+            return path
+        }
+    }
+    ""
+}
+
+// Pure decision (finding 5): the hook command for an invoked
+// binary path, or "" for the PATH fallback. A path spelling
+// (./bloodwall, sub/bloodwall, /abs/bloodwall) pins that exact
+// binary; a bare name is a PATH lookup and never adopts a
+// foreign ./bloodwall sitting in the cwd.
+pub fn invoked_binary_command(invoked: str, cwd_abs: str) -> str {
+    if invoked.contains("/") == false && invoked.contains("\\") == false {
+        return ""
+    }
+    if invoked.starts_with("~/") || invoked.starts_with("~\\") {
+        return ""
+    }
+    let command = absolutize_hook_command("${invoked} hook", cwd_abs, "")
+    if command.len() == 0 || install.is_bloodwall_command(command) == false {
+        return ""
+    }
+    command
+}
+
+
 fn resolve_command(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
     let cwd_abs = absolute_cwd()
     let explicit = flag_value(args, "--command")
@@ -2075,45 +2148,17 @@ fn resolve_command(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
         let with_hook = if cmd.ends_with(" hook") { cmd.clone() } else { "${cmd} hook" }
         return absolutize_hook_command(with_hook, cwd_abs, state.user_home())
     }
-    if cwd_abs.len() > 0 {
-        // The binary init was run from, by its download name
-        // (re-audit 5, B1): bloodwall, bloodwall.exe, or the
-        // newest release-named binary in this directory, pinned
-        // by absolute path. A directory with one of those names
-        // is not a binary and never counts.
-        let local = "${cwd_abs}/bloodwall"
-        if state.path_info(local).kind == "file" || state.path_info(local).kind == "symlink" {
-            return absolutize_hook_command("${local} hook", cwd_abs, state.user_home())
-        }
-        let local_exe = "${cwd_abs}/bloodwall.exe"
-        if state.path_info(local_exe).kind == "file" || state.path_info(local_exe).kind == "symlink" {
-            return absolutize_hook_command("${local_exe} hook", cwd_abs, state.user_home())
-        }
-        let best = ""
-        let best_key = ""
-        let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(cwd_abs)
-        if listing is .Some(entries) {
-            let i: u64 = 0
-            while (i < entries.len()) {
-                let entry = entries.get_view(i)
-                if entry is .Some(e) {
-                    if install.is_release_binary_name(e.name) {
-                        let candidate = "${cwd_abs}/${e.name}"
-                        let kind = state.path_info(candidate).kind
-                        if kind == "file" || kind == "symlink" {
-                            let key = install.release_version_key(e.name)
-                            if key > best_key {
-                                best_key = key
-                                best = candidate
-                            }
-                        }
-                    }
-                }
-                i += 1
-            }
-        }
-        if best.len() > 0 {
-            return absolutize_hook_command("${best} hook", cwd_abs, state.user_home())
+    // Only the running binary itself is adopted (finding 5):
+    // ./bloodwall init in the download directory pins that
+    // binary by absolute path, and a PATH-installed binary pins
+    // itself. A foreign ./bloodwall in the cwd of a repo the
+    // user merely cd'ed into is never adopted; without a known
+    // running path the bare PATH command is used and validated.
+    let invoked = running_binary_path()
+    if invoked.len() > 0 {
+        let command = invoked_binary_command(invoked, cwd_abs)
+        if command.len() > 0 {
+            return command
         }
     }
     "bloodwall hook"
@@ -2499,7 +2544,7 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         if base_warning.len() > 0 {
             text = "${base_warning}\n${text}"
         }
-        text = "${text}Run these yourself; bloodwall does not edit your shell profile:\n\n  export ANTHROPIC_BASE_URL=${install.shell_quote(anthropic_base)}\n  export ANTHROPIC_API_KEY=$${env_var}\n\nNote: ANTHROPIC_BASE_URL is shown without the /v1 suffix because\nClaude Code appends its own API path; verify against the\nprovider's current docs before relying on it (unverified for\nthis preset). Then run 'bloodwall init' for the guard hook.\n"
+        text = "${text}Run these yourself; bloodwall does not edit your shell profile:\n\n  export ANTHROPIC_BASE_URL=${install.shell_quote(anthropic_base)}\n  export ANTHROPIC_API_KEY=\"$$${env_var}\"\n\nNote: ANTHROPIC_BASE_URL is shown without the /v1 suffix because\nClaude Code appends its own API path; verify against the\nprovider's current docs before relying on it (unverified for\nthis preset). Then run 'bloodwall init' for the guard hook.\n"
         if json_out {
             let out = "{\"ok\":true,\"target\":\"claude-code\",\"preset\":\"${p.id}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"anthropic_base_url\":\"${hook.json_escape(anthropic_base)}\",\"env_var\":\"${env_var}\",\"verified\":false,\"wrote\":false,\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
             let written = try std.sys.Stdio.write_out(out)
@@ -2517,17 +2562,64 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
     return run_setup_opencode(setup_args, p, base_url, env_var, model, json_out, base_warning)
 }
 
+// Default OpenCode config path (finding 12): XDG_CONFIG_HOME
+// wins when absolute (relative XDG values are ignored per the
+// XDG spec), else ~/.config. "" when neither is knowable.
+pub fn default_opencode_config_path(xdg: str, home: str) -> str {
+    if xdg.starts_with("/") && xdg.len() > 1 {
+        return "${xdg}/opencode/opencode.json"
+    }
+    if home.len() > 0 {
+        return "${home}/.config/opencode/opencode.json"
+    }
+    ""
+}
+
 fn opencode_config_path(args: Vec<str>) -> str needs { std.sys.Env } {
     let config_flag = flag_value(args, "--config")
     if config_flag is .Some(v) {
         return v
     }
-    "${state.user_home()}/.config/opencode/opencode.json"
+    let xdg = ""
+    let xdg_var = std.sys.Env.var("XDG_CONFIG_HOME")
+    if xdg_var is .Some(dir) {
+        xdg = dir
+    }
+    default_opencode_config_path(xdg, state.user_home())
+}
+
+// Sibling .jsonc for a .json config path, "" when not applicable.
+pub fn opencode_jsonc_sibling(config_path: str) -> str {
+    if config_path.ends_with(".json") {
+        return "${config_path[0..config_path.len() - 5].clone()}.jsonc"
+    }
+    ""
+}
+
+// An existing opencode.jsonc with no opencode.json (finding
+// 12): creating a parallel .json leaves two configs and which
+// one OpenCode reads is ambiguous, so refuse clearly instead.
+fn opencode_jsonc_problem(config_path: str) -> str needs { std.sys.Fs } {
+    let jsonc = opencode_jsonc_sibling(config_path)
+    if jsonc.len() == 0 {
+        return ""
+    }
+    if state.path_info(config_path).kind != "missing" {
+        return ""
+    }
+    if state.path_info(jsonc).kind != "missing" {
+        return "setup: ${jsonc} already exists and ${config_path} does not; refusing to create a parallel config OpenCode may ignore or prefer unpredictably. Convert the .jsonc to plain JSON and pass --config ${jsonc}, or rename it to opencode.json yourself, then re-run setup; nothing was written"
+    }
+    ""
 }
 
 // Read-only preflight mirroring the inner checks (re-audit 5).
 fn setup_opencode_problem(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let config_path = opencode_config_path(args)
+    let jsonc_problem = opencode_jsonc_problem(config_path)
+    if jsonc_problem.len() > 0 {
+        return jsonc_problem
+    }
     if ancestor_symlink(config_path).len() > 0 {
         return "setup: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory"
     }
@@ -2568,8 +2660,8 @@ fn run_setup_opencode(args: Vec<str>, p: install.Preset, base_url: str, env_var:
     // Config/home errors are decided before the state lock so a
     // usage error creates no .bloodwall state (re-audit 5); the
     // inner function re-checks under the lock.
-    if flag_value(args, "--config") is .None && state.user_home().len() == 0 {
-        return error_exit("setup", "setup: no home directory found: set HOME (or USERPROFILE on Windows) or pass --config PATH; refusing to use /.config/opencode/opencode.json", json_out)
+    if flag_value(args, "--config") is .None && opencode_config_path(args).len() == 0 {
+        return error_exit("setup", "setup: no home directory found: set HOME (or USERPROFILE on Windows), XDG_CONFIG_HOME, or pass --config PATH; refusing to use /.config/opencode/opencode.json", json_out)
     }
     let preflight = setup_opencode_problem(args, p, base_url, env_var, model)
     if preflight.len() > 0 {
@@ -2584,6 +2676,10 @@ fn run_setup_opencode(args: Vec<str>, p: install.Preset, base_url: str, env_var:
 fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str, json_out: bool, base_warning: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     // OpenCode target.
     let config_path = opencode_config_path(args)
+    let jsonc_problem = opencode_jsonc_problem(config_path)
+    if jsonc_problem.len() > 0 {
+        return error_exit("setup", jsonc_problem, json_out)
+    }
     if ancestor_symlink(config_path).len() > 0 {
         return error_exit("setup", "setup: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory", json_out)
     }
@@ -2747,6 +2843,16 @@ pub fn config_problems(text: str) -> Vec<str> {
                             } else if allow_paths_broad(value) {
                                 problems.push("config line ${i + 1}: allow_paths contains a broad entry (/, ~, *, or a home/root directory) that un-denies credential paths wholesale")
                             }
+                        } else if key == "injection_mode" {
+                            // injection_mode = "off" disables the
+                            // injection flagging guard (finding 14);
+                            // doctor names the weakening instead of
+                            // blessing it as a preference.
+                            if bare == "\"off\"" || bare == "'off'" || bare == "off" {
+                                problems.push("config line ${i + 1}: injection_mode = \"off\" disables injection flagging of tool output (weakening)")
+                            } else if bare != "\"flag\"" && bare != "'flag'" && bare != "flag" {
+                                problems.push("config line ${i + 1}: injection_mode must be \"flag\" or \"off\"")
+                            }
                         } else if key == "disable_tier_a" {
                             if bare == "true" {
                                 problems.push("config line ${i + 1}: disable_tier_a = true would weaken Tier A provider-key redaction")
@@ -2789,6 +2895,13 @@ fn allow_paths_broad(value: str) -> bool {
         i += 1
     }
     false
+}
+
+pub fn local_settings_path(settings: str) -> str {
+    if settings.ends_with("settings.json") {
+        return "${settings[0..settings.len() - 13].clone()}settings.local.json"
+    }
+    "${settings}.local.json"
 }
 
 pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -2926,7 +3039,7 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 }
                 if st.bad_options {
                     problems += 1
-                    lines.push("[problem] ${name} bloodwall hook has async/once/timeout options that neuter it in ${path}; re-run init")
+                    lines.push("[problem] ${name} bloodwall hook has async/once/timeout/shell options that neuter it in ${path}; re-run init")
                 }
                 if st.command2.len() > 0 && st.command2 != st.command {
                     let bin2 = st.command2.clone()
@@ -2969,6 +3082,34 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             }
         }
         i += 1
+    }
+    // settings.local.json beside each settings.json can set
+    // disableAllHooks and silence every hook while the main
+    // settings look healthy (finding 14).
+    let local_i: u64 = 0
+    while (local_i < scopes.len()) {
+        let scope = scopes.get_view(local_i)
+        if scope is .Some(name) {
+            let base_path = settings_path(name == "project")
+            if base_path.len() > 0 {
+                let local_path = local_settings_path(base_path)
+                let local_read = state.read_state(local_path)
+                if local_read.status == "ok" {
+                    let local_status = install.hook_status(local_read.text)
+                    if local_status.parse_ok == false {
+                        problems += 1
+                        lines.push("[problem] ${name} local settings ${local_path} is not valid JSON; Claude Code may ignore or misread it")
+                    } else if local_status.disabled_all {
+                        problems += 1
+                        lines.push("[problem] ${name} local settings ${local_path} sets disableAllHooks: true; no hook runs")
+                    }
+                } else if local_read.status == "unreadable" || local_read.status == "other" {
+                    problems += 1
+                    lines.push("[problem] ${name} local settings ${local_path} exists but is not readable UTF-8 text")
+                }
+            }
+        }
+        local_i += 1
     }
     if any_hook == false {
         problems += 1
@@ -3338,4 +3479,57 @@ test "reaudit5 scan args and days zero" {
     assert parse_scan_args(["--bogus"]).problem.contains("unknown scan flag")
     assert report_window_label(0, "2026-01-01") == "all recorded time (UTC day boundary)"
     assert report_window_label(7, "2026-01-01").contains("last 7")
+}
+
+test "review lossy ancestor invoked doctor setup helpers" {
+    // finding 1: overlong/surrogate/>U+10FFFF bytes become
+    // spaces; the rest of the payload survives (no empty fail-open)
+    let bytes = std.bytes.Bytes.new()
+    let seq: Vec<u64> = [123, 224, 128, 128, 237, 160, 128, 244, 144, 128, 128, 97, 125]
+    let i: u64 = 0
+    while (i < seq.len()) {
+        let v = seq.get_view(i)
+        if v is .Some(n) {
+            bytes.push_byte(n.to_u8())
+        }
+        i += 1
+    }
+    let payload = lossy_utf8(bytes)
+    assert payload.len() == 13
+    assert payload.contains("a")
+    // finding 6: relative ancestors stay relative
+    let rel = ancestor_paths("./.claude/settings.json")
+    assert rel.len() == 2
+    let rel_last = rel.get_view(1)
+    if rel_last is .Some(v) {
+        assert v == "./.claude"
+    }
+    let bare = ancestor_paths(".claude/settings.json")
+    assert bare.len() == 1
+    let abs = ancestor_paths("/home/u/.claude/settings.json")
+    assert abs.len() == 3
+    let cfg = ancestor_paths("relative/config/settings.json")
+    assert cfg.len() == 2
+    let cfg_last = cfg.get_view(1)
+    if cfg_last is .Some(v) {
+        assert v == "relative/config"
+    }
+    // finding 5: only the invoked binary is adopted
+    assert invoked_binary_command("/opt/bloodwall", "/home/u/repo") == "/opt/bloodwall hook"
+    assert invoked_binary_command("bloodwall", "/home/u/repo") == ""
+    assert invoked_binary_command("./bloodwall-v0.3.1-linux-x86_64", "/home/u/dl") == "/home/u/dl/bloodwall-v0.3.1-linux-x86_64 hook"
+    // finding 14: injection_mode off is a doctor problem
+    assert config_problems("[hook]\ninjection_mode = \"off\"\n").len() == 1
+    assert config_problems("[hook]\ninjection_mode = \"flag\"\n").len() == 0
+    assert local_settings_path("/home/u/.claude/settings.json") == "/home/u/.claude/settings.local.json"
+    assert local_settings_path("./.claude/settings.json") == "./.claude/settings.local.json"
+    // finding 12: XDG default path + jsonc sibling
+    assert default_opencode_config_path("/xdg", "/home/u") == "/xdg/opencode/opencode.json"
+    assert default_opencode_config_path("relative", "/home/u") == "/home/u/.config/opencode/opencode.json"
+    assert default_opencode_config_path("", "") == ""
+    assert opencode_jsonc_sibling("/home/u/.config/opencode/opencode.json") == "/home/u/.config/opencode/opencode.jsonc"
+    assert opencode_jsonc_sibling("/home/u/config.txt") == ""
+    // report --tz consumes its value; --help there is not help
+    assert parse(["report", "--tz", "--help"]) is .Report(_)
+    assert parse(["report", "--help"]) is .HelpTopic(_)
 }
