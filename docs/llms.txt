@@ -1,9 +1,10 @@
 # bloodwall
 
-> bloodwall is a local, single-binary security hook for coding agents, written in the Blood language. It redacts secrets in tool output before the model reads them, denies credential-file reads before a tool opens them, stops runaway tool loops, scans MCP servers and skills before install with hash-pins, and reports measured token use. No account, no telemetry, and the v0.1.0 build makes no network calls at all.
+> bloodwall is a local, single-binary security hook for coding agents, written in the Blood language. It redacts secrets in tool output before the model reads them, denies credential-file reads before a tool opens them, stops runaway tool loops, scans MCP servers and skills before install with hash-pins, and reports measured token use. No account, no telemetry, and the current build makes no network calls at all.
 
 ## Facts
-- Version: v0.1.0, Linux x86_64 binary, MIT licensed
+- Version: v0.2.0, Linux x86_64 and Linux arm64 binaries (arm64 cross-compiled, QEMU smoke-tested), MIT licensed
+- Platforms: macOS arm64 and Windows x86_64 build/test in CI only; no release binary or claim until CI is green. Code handles %USERPROFILE%, backslash credential paths, bloodwall.exe hook entries
 - Verified against real Claude Code 2.1.358 with a local mock Anthropic server
 - Benchmark corpus-v1 (synthetic, frozen): redaction recall 35/35 across tiers, 0 false positives per 10,000 clean lines, typical p50 hook cost 2-4 ms up to 16 KiB
 - Published loss: PostToolUse at 256 KiB runs p50 about 58-73 ms and misses the 50 ms p95 target
