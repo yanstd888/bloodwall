@@ -19,6 +19,79 @@ pub struct Redaction {
     pub changed: bool
 }
 
+// A transformed variant plus, per output byte, the original
+// span it came from. Variant hits map back onto the original
+// bytes, so redaction preserves the original text (and JSON
+// shape) outside the hit spans instead of returning the whole
+// transformed text. Empty starts/ends means identity.
+priv struct MappedText {
+    pub text: str
+    pub starts: Vec<u64>
+    pub ends: Vec<u64>
+}
+
+fn identity_mapped(text: str) -> MappedText {
+    MappedText { text: text.clone(), starts: [], ends: [] }
+}
+
+fn push_mapped(mut out: std.bytes.Bytes, mut starts: Vec<u64>, mut ends: Vec<u64>, b: u8, start: u64, end: u64) {
+    out.push_byte(b)
+    starts.push(start)
+    ends.push(end)
+}
+
+fn finish_mapped(text: str, move out: std.bytes.Bytes, move starts: Vec<u64>, move ends: Vec<u64>, changed: bool) -> MappedText {
+    if changed == false {
+        return identity_mapped(text)
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return MappedText { text: clean, starts: starts, ends: ends }
+    }
+    identity_mapped(text)
+}
+
+// outer maps to inner coordinates, inner maps to the original.
+fn compose_mapped(outer: MappedText, inner: MappedText) -> MappedText {
+    if outer.starts.len() == 0 {
+        return MappedText { text: outer.text.clone(), starts: inner.starts.clone(), ends: inner.ends.clone() }
+    }
+    if inner.starts.len() == 0 {
+        return outer.clone()
+    }
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let i: u64 = 0
+    while (i < outer.starts.len()) {
+        let s_opt = outer.starts.get_cloned(i)
+        let e_opt = outer.ends.get_cloned(i)
+        let start: u64 = 0
+        let end: u64 = 0
+        if s_opt is .Some(s) {
+            let inner_s = inner.starts.get_cloned(s)
+            if inner_s is .Some(v) {
+                start = v
+            } else {
+                start = s
+            }
+        }
+        if e_opt is .Some(e) {
+            if e > 0 {
+                let inner_e = inner.ends.get_cloned(e - 1)
+                if inner_e is .Some(v) {
+                    end = v
+                } else {
+                    end = e
+                }
+            }
+        }
+        starts.push(start)
+        ends.push(end)
+        i += 1
+    }
+    MappedText { text: outer.text.clone(), starts: starts, ends: ends }
+}
+
 pub fn is_digit(b: u8) -> bool {
     b >= 48 && b <= 57
 }
@@ -279,6 +352,34 @@ fn find_ci_from_bounded(s: str, start: u64, limit: u64, needle: str) -> Option<u
     .None
 }
 
+// Length of an armor header line at `at` (Proc-Type:/DEK-Info:
+// on encrypted PEM, Comment:/Version: on PGP), or 0. The line
+// runs to a real newline or a literal \n in raw JSON text.
+fn armor_header_len(s: str, at: u64, limit: u64) -> u64 {
+    let names: Vec<str> = ["proc-type:", "dek-info:", "comment:", "version:", "charset:", "hash:"]
+    let matched = false
+    let i: u64 = 0
+    while (i < names.len() && matched == false) {
+        let n = names.get_view(i)
+        if n is .Some(name) {
+            if starts_with_ci_at(s, at, name.to_owned()) {
+                matched = true
+            }
+        }
+        i += 1
+    }
+    if matched == false {
+        return 0
+    }
+    let j = at
+    while (j < s.len() && j < limit && s.byte(j) != 10 && s.byte(j) != 13 &&
+        (s.byte(j) != 92 || j + 1 >= s.len() ||
+         (s.byte(j + 1) != 110 && s.byte(j + 1) != 114))) {
+        j += 1
+    }
+    j - at
+}
+
 pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
     if starts_with_ci_at(s, at, "-----begin") == false {
         return .None
@@ -312,24 +413,58 @@ pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
     // no base64 body, so it must not trigger a 64 KiB footer
     // search per header (quadratic-feeling DoS) nor swallow the
     // prose up to a later END mention.
+    // Armor header lines (encrypted PEM Proc-Type/DEK-Info, PGP
+    // Comment) and the blank line after them precede the body;
+    // the whole block including headers is the hit.
     let j = body_start
-    while (j < s.len() && (s.byte(j) == 32 || s.byte(j) == 10 || s.byte(j) == 13 || s.byte(j) == 9)) {
-        j += 1
+    // One budget covers all lines, indentation and escaped separators.
+    let limit = body_start + 4096
+    let scanning_headers = true
+    while (scanning_headers) {
+        while (j < limit && j < s.len() && (s.byte(j) == 32 || s.byte(j) == 10 || s.byte(j) == 13 || s.byte(j) == 9)) {
+            j += 1
+        }
+        if j >= limit {
+            return .None
+        }
+        if j + 1 < s.len() && s.byte(j) == 92 && (s.byte(j + 1) == 110 || s.byte(j + 1) == 114) {
+            j += 2
+            continue
+        }
+        let header_len = armor_header_len(s, j, limit)
+        if header_len > 0 {
+            j += header_len
+            continue
+        }
+        scanning_headers = false
     }
     let body_end = j
     let body_chars: u64 = 0
     let body_digit_symbol = false
-    while (body_end < s.len() && body_end - j <= 1048576 &&
-        (is_alnum(s.byte(body_end)) || s.byte(body_end) == 43 || s.byte(body_end) == 47 ||
-         s.byte(body_end) == 61 || s.byte(body_end) == 10 || s.byte(body_end) == 13)) {
-        if s.byte(body_end) != 10 && s.byte(body_end) != 13 {
+    let at_line_start = true
+    while (body_end < s.len() && body_end - j <= 1048576) {
+        let b = s.byte(body_end)
+        if is_alnum(b) || b == 43 || b == 47 || b == 61 {
             body_chars += 1
-            if body_chars <= 256 && (is_digit(s.byte(body_end)) || s.byte(body_end) == 43 ||
-                s.byte(body_end) == 47 || s.byte(body_end) == 61) {
+            if body_chars <= 256 && (is_digit(b) || b == 43 || b == 47 || b == 61) {
                 body_digit_symbol = true
             }
+            at_line_start = false
+            body_end += 1
+        } else if b == 10 || b == 13 {
+            at_line_start = true
+            body_end += 1
+        } else if (b == 32 || b == 9) && at_line_start {
+            // indented body line
+            body_end += 1
+        } else if b == 92 && body_end + 1 < s.len() &&
+            (s.byte(body_end + 1) == 110 || s.byte(body_end + 1) == 114) {
+            // literal \n separator in raw JSON text
+            at_line_start = true
+            body_end += 2
+        } else {
+            break
         }
-        body_end += 1
     }
     if body_chars < 32 && (body_chars < 8 || body_digit_symbol == false) {
         return .None
@@ -610,6 +745,21 @@ pub fn match_auth_header(s: str, at: u64) -> Option<Hit> {
         }
         return .Some(Hit { kind: "cookie-session", start: vstart, end: vend })
     }
+    let hits = cookie_pair_hits(s, at)
+    if hits.len() > 0 {
+        let first = hits.get_cloned(0)
+        if first is .Some(hit) {
+            return .Some(hit)
+        }
+    }
+    .None
+}
+
+// Every qualifying Cookie/Set-Cookie pair, not just the first:
+// preference pairs (theme/lang/tz) are skipped, each credential
+// value is its own hit.
+fn cookie_pair_hits(s: str, at: u64) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
     let name_len: u64 = 0
     if starts_with_ci_at(s, at, "set-cookie2") {
         name_len = 11
@@ -623,11 +773,23 @@ pub fn match_auth_header(s: str, at: u64) -> Option<Hit> {
     if name_len > 0 {
         let j = skip_spaces(s, skip_opt_quote(s, at + name_len))
         if j >= s.len() || s.byte(j) != 58 {
-            return .None
+            return hits
         }
         let header_end = j + 1
         while (header_end < s.len() && header_end - j <= 4096 &&
             s.byte(header_end) != 10 && s.byte(header_end) != 13) {
+            // JSON dump: the closing quote before , or } ends
+            // the header; following fields are not cookie pairs.
+            let quote = header_end
+            if s.byte(quote) == 92 && quote + 1 < s.len() {
+                quote += 1
+            }
+            if s.byte(quote) == 34 {
+                let delim = skip_ws_esc(s, quote + 1)
+                if delim < s.len() && (s.byte(delim) == 44 || s.byte(delim) == 125) {
+                    break
+                }
+            }
             header_end += 1
         }
         let pos = j + 1
@@ -661,14 +823,13 @@ pub fn match_auth_header(s: str, at: u64) -> Option<Hit> {
                 let vend = value_run_end(s, vstart)
                 if cookie_name_skipped(s, real_start, name_end) == false &&
                     vend - vstart >= 12 && is_placeholder(s, vstart, vend) == false {
-                    return .Some(Hit { kind: "cookie-session", start: vstart, end: vend })
+                    hits.push(Hit { kind: "cookie-session", start: vstart, end: vend })
                 }
             }
             pos = pair_end + 1
         }
-        return .None
     }
-    .None
+    hits
 }
 
 // Webhook URLs are credentials (re-audit 2 A2-06, re-audit 3):
@@ -917,10 +1078,24 @@ fn skip_opt_quote(s: str, at: u64) -> u64 {
 }
 
 pub fn match_api_key_header(s: str, at: u64) -> Option<Hit> {
-    if starts_with_ci_at(s, at, "x-api-key") == false {
+    // Credential-bearing header names: the header itself is the
+    // context, so a long value redacts without an entropy gate.
+    let names: Vec<str> = ["x-api-key", "private-token", "x-auth-token", "x-access-token", "x-vault-token"]
+    let name_len: u64 = 0
+    let i: u64 = 0
+    while (i < names.len() && name_len == 0) {
+        let n = names.get_view(i)
+        if n is .Some(name) {
+            if starts_with_ci_at(s, at, name.to_owned()) {
+                name_len = name.len()
+            }
+        }
+        i += 1
+    }
+    if name_len == 0 {
         return .None
     }
-    let j = skip_spaces(s, skip_opt_quote(s, at + 9))
+    let j = skip_spaces(s, skip_opt_quote(s, at + name_len))
     if j >= s.len() || (s.byte(j) != 58 && s.byte(j) != 61) {
         return .None
     }
@@ -1113,6 +1288,15 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -
         contains_ci(s, at, ident_end, "sharedaccesskey") ||
         contains_ci(s, at, ident_end, "x-amz-signature") ||
         contains_ci(s, at, ident_end, "webhook") ||
+        contains_ci(s, at, ident_end, "database_url") ||
+        contains_ci(s, at, ident_end, "database-url") ||
+        contains_ci(s, at, ident_end, "connection_string") ||
+        contains_ci(s, at, ident_end, "connection-string") ||
+        contains_ci(s, at, ident_end, "signing_key") ||
+        contains_ci(s, at, ident_end, "signing-key") ||
+        contains_ci(s, at, ident_end, "passphrase") ||
+        contains_ci(s, at, ident_end, "pass_phrase") ||
+        contains_ci(s, at, ident_end, "dsn") ||
         contains_ci(s, at, ident_end, "access_token") ||
         contains_ci(s, at, ident_end, "refresh_token") ||
         contains_ci(s, at, ident_end, "auth_token") ||
@@ -1514,7 +1698,7 @@ pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, depth: u64, run
             return .Some(hit)
         }
     }
-    if lower == 120 {
+    if lower == 120 || lower == 112 {
         h = match_api_key_header(s, at)
         if h is .Some(hit) {
             return .Some(hit)
@@ -1573,20 +1757,47 @@ pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, depth: u64, run
 // U+2060) so a secret or instruction split by them is visible to
 // the scanner (audit round 2, BW2-10; round 1 residual).
 pub fn strip_zero_width(text: str) -> str {
+    strip_zero_width_mapped(text).text
+}
+
+// One pass instead of sixteen whole-text substring searches:
+// carriers only start at a backslash (escaped form) or a
+// non-ASCII byte (literal form), so check patterns only there.
+fn has_zero_width_carrier(text: str) -> bool {
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b == 92 {
+            if starts_with_at(text, i, "\\u200") || starts_with_at(text, i, "\\ufeff") ||
+                starts_with_at(text, i, "\\u2060") || starts_with_at(text, i, "\\u00ad") ||
+                starts_with_at(text, i, "\\u00AD") || starts_with_at(text, i, "\\u202") ||
+                starts_with_at(text, i, "\\u206") {
+                return true
+            }
+        } else if b >= 128 {
+            if starts_with_at(text, i, "\u{200b}") || starts_with_at(text, i, "\u{200c}") ||
+                starts_with_at(text, i, "\u{200d}") || starts_with_at(text, i, "\u{2060}") ||
+                starts_with_at(text, i, "\u{feff}") || starts_with_at(text, i, "\u{00ad}") ||
+                starts_with_at(text, i, "\u{202a}") || starts_with_at(text, i, "\u{202e}") ||
+                starts_with_at(text, i, "\u{2066}") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn strip_zero_width_mapped(text: str) -> MappedText {
     // Fast path: no carrier present, no whole-text copy. This was
     // a per-byte copy of every payload (audit round 3, BW3-05).
-    let has_carrier = text.contains("\\u200") || text.contains("\\ufeff") ||
-        text.contains("\\u2060") || text.contains("\\u00ad") ||
-        text.contains("\\u00AD") || text.contains("\\u202") ||
-        text.contains("\\u206") || text.contains("\u{200b}") ||
-        text.contains("\u{200c}") || text.contains("\u{200d}") ||
-        text.contains("\u{2060}") || text.contains("\u{feff}") ||
-        text.contains("\u{00ad}") || text.contains("\u{202a}") ||
-        text.contains("\u{202e}") || text.contains("\u{2066}")
+    let has_carrier = has_zero_width_carrier(text)
     if has_carrier == false {
-        return text.clone()
+        return identity_mapped(text)
     }
     let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let i: u64 = 0
     let stripped = false
     while (i < text.len()) {
@@ -1634,18 +1845,11 @@ pub fn strip_zero_width(text: str) -> str {
             stripped = true
             i += 4
         } else {
-            out.push_byte(text.byte(i))
+            push_mapped(mut out, mut starts, mut ends, text.byte(i), i, i + 1)
             i += 1
         }
     }
-    if stripped == false {
-        return text.clone()
-    }
-    let result = try out.to_str()
-    if result is .Ok(clean) {
-        return clean
-    }
-    text.clone()
+    finish_mapped(text, move out, move starts, move ends, stripped)
 }
 
 // Line-split evasion (audit round 3, BW3-01): remove a line break
@@ -1711,8 +1915,10 @@ pub fn join_line_split(text: str) -> str {
 // residual): remove a single space/tab/NBSP between token bytes.
 // Only consulted when the plain scan is clean, so ordinary prose
 // is never rewritten unless joining exposes a secret.
-fn join_separator_split(text: str) -> str {
+fn join_separator_split_mapped(text: str) -> MappedText {
     let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let i: u64 = 0
     let joined = false
     while (i < text.len()) {
@@ -1742,27 +1948,22 @@ fn join_separator_split(text: str) -> str {
                 continue
             }
         }
-        out.push_byte(b)
+        push_mapped(mut out, mut starts, mut ends, b, i, i + 1)
         i += 1
     }
-    if joined == false {
-        return text.clone()
-    }
-    let result = try out.to_str()
-    if result is .Ok(clean) {
-        return clean
-    }
-    text.clone()
+    finish_mapped(text, move out, move starts, move ends, joined)
 }
 
 // URL percent-encoding and HTML entities are how secrets appear
 // in logs and URLs (re-audit 1, BW4-10). Decode ASCII forms only;
 // consulted only when the plain scan is clean.
-fn decode_percent_entities(text: str) -> str {
+fn decode_percent_entities_mapped(text: str) -> MappedText {
     if text.contains("%") == false && text.contains("&#") == false {
-        return text.clone()
+        return identity_mapped(text)
     }
     let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let i: u64 = 0
     let changed = false
     while (i < text.len()) {
@@ -1773,7 +1974,7 @@ fn decode_percent_entities(text: str) -> str {
                 if lo is .Some(l) {
                     let code = h * 16 + l
                     if code >= 32 && code < 127 {
-                        out.push_byte(code.to_u8())
+                        push_mapped(mut out, mut starts, mut ends, code.to_u8(), i, i + 3)
                         changed = true
                         i += 3
                         continue
@@ -1809,23 +2010,16 @@ fn decode_percent_entities(text: str) -> str {
                 }
             }
             if digits > 0 && j < text.len() && text.byte(j) == 59 && code >= 32 && code < 127 {
-                out.push_byte(code.to_u8())
+                push_mapped(mut out, mut starts, mut ends, code.to_u8(), i, j + 1)
                 changed = true
                 i = j + 1
                 continue
             }
         }
-        out.push_byte(text.byte(i))
+        push_mapped(mut out, mut starts, mut ends, text.byte(i), i, i + 1)
         i += 1
     }
-    if changed == false {
-        return text.clone()
-    }
-    let result = try out.to_str()
-    if result is .Ok(clean) {
-        return clean
-    }
-    text.clone()
+    finish_mapped(text, move out, move starts, move ends, changed)
 }
 
 // Comment-split evasion (re-audit 2 RA2-02, re-audit 3): a
@@ -1878,8 +2072,10 @@ fn comment_sep_len(text: str, at: u64) -> u64 {
     0
 }
 
-fn join_comment_split(text: str) -> str {
+fn join_comment_split_mapped(text: str) -> MappedText {
     let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let i: u64 = 0
     let joined = false
     let last: u64 = 256
@@ -1951,18 +2147,11 @@ fn join_comment_split(text: str) -> str {
             i += sep_len
             continue
         }
-        out.push_byte(text.byte(i))
+        push_mapped(mut out, mut starts, mut ends, text.byte(i), i, i + 1)
         last = text.byte(i).to_u64()
         i += 1
     }
-    if joined == false {
-        return text.clone()
-    }
-    let result = try out.to_str()
-    if result is .Ok(clean) {
-        return clean
-    }
-    text.clone()
+    finish_mapped(text, move out, move starts, move ends, joined)
 }
 
 // Confusable folding (re-audit 2, RA2-03): fullwidth ASCII and
@@ -1971,7 +2160,21 @@ fn join_comment_split(text: str) -> str {
 // leak to a reader; fold to ASCII and rescan. Accepted only
 // when a specific kind trips.
 pub fn fold_confusables(text: str) -> str {
+    // Confusables are all non-ASCII; pure ASCII cannot fold.
+    let i: u64 = 0
+    while (i < text.len()) {
+        if text.byte(i) >= 128 {
+            return fold_confusables_mapped(text).text
+        }
+        i += 1
+    }
+    text.clone()
+}
+
+fn fold_confusables_mapped(text: str) -> MappedText {
     let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let i: u64 = 0
     let changed = false
     while (i < text.len()) {
@@ -1980,7 +2183,7 @@ pub fn fold_confusables(text: str) -> str {
         if b == 239 && i + 2 < text.len() && (text.byte(i + 1) == 188 || text.byte(i + 1) == 189) {
             let cp = 0xFF00 + (text.byte(i + 1).to_u64() - 188) * 64 + (text.byte(i + 2).to_u64() - 128)
             if cp >= 0xFF01 && cp <= 0xFF5E {
-                out.push_byte((cp - 0xFEE0).to_u8())
+                push_mapped(mut out, mut starts, mut ends, (cp - 0xFEE0).to_u8(), i, i + 3)
                 changed = true
                 i += 3
                 continue
@@ -2033,23 +2236,16 @@ pub fn fold_confusables(text: str) -> str {
             if pair == 0xCEA7 { folded = 88 }
             if pair == 0xCE96 { folded = 90 }
             if folded > 0 {
-                out.push_byte(folded.to_u8())
+                push_mapped(mut out, mut starts, mut ends, folded.to_u8(), i, i + 2)
                 changed = true
                 i += 2
                 continue
             }
         }
-        out.push_byte(b)
+        push_mapped(mut out, mut starts, mut ends, b, i, i + 1)
         i += 1
     }
-    if changed == false {
-        return text.clone()
-    }
-    let result = try out.to_str()
-    if result is .Ok(clean) {
-        return clean
-    }
-    text.clone()
+    finish_mapped(text, move out, move starts, move ends, changed)
 }
 
 // JSON unicode escapes (re-audit 2): a homoglyph or fullwidth
@@ -2057,11 +2253,13 @@ pub fn fold_confusables(text: str) -> str {
 // escapes in the raw hook payload, not as UTF-8 bytes. Decode
 // \uXXXX (BMP, no surrogate pairing needed for confusables)
 // to UTF-8, then the fold variant sees it.
-fn decode_unicode_escapes(text: str) -> str {
+fn decode_unicode_escapes_mapped(text: str) -> MappedText {
     if text.contains("\\u") == false && text.contains("\\x") == false {
-        return text.clone()
+        return identity_mapped(text)
     }
     let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let i: u64 = 0
     let changed = false
     while (i < text.len()) {
@@ -2133,30 +2331,23 @@ fn decode_unicode_escapes(text: str) -> str {
             if ok && code >= 32 && code != 127 && code < 65536 {
                 changed = true
                 if code < 128 {
-                    out.push_byte(code.to_u8())
+                    push_mapped(mut out, mut starts, mut ends, code.to_u8(), i, next)
                 } else if code < 2048 {
-                    out.push_byte((192 + code / 64).to_u8())
-                    out.push_byte((128 + code % 64).to_u8())
+                    push_mapped(mut out, mut starts, mut ends, (192 + code / 64).to_u8(), i, next)
+                    push_mapped(mut out, mut starts, mut ends, (128 + code % 64).to_u8(), i, next)
                 } else {
-                    out.push_byte((224 + code / 4096).to_u8())
-                    out.push_byte((128 + (code / 64) % 64).to_u8())
-                    out.push_byte((128 + code % 64).to_u8())
+                    push_mapped(mut out, mut starts, mut ends, (224 + code / 4096).to_u8(), i, next)
+                    push_mapped(mut out, mut starts, mut ends, (128 + (code / 64) % 64).to_u8(), i, next)
+                    push_mapped(mut out, mut starts, mut ends, (128 + code % 64).to_u8(), i, next)
                 }
                 i = next
                 continue
             }
         }
-        out.push_byte(text.byte(i))
+        push_mapped(mut out, mut starts, mut ends, text.byte(i), i, i + 1)
         i += 1
     }
-    if changed == false {
-        return text.clone()
-    }
-    let result = try out.to_str()
-    if result is .Ok(clean) {
-        return clean
-    }
-    text.clone()
+    finish_mapped(text, move out, move starts, move ends, changed)
 }
 
 fn rot13_text(text: str) -> str {
@@ -2243,8 +2434,23 @@ fn redact_spans(original: str, hits: Vec<Hit>, mirrored: bool) -> Redaction {
         }
         k += 1
     }
-    // Sort by start (few hits; bubble sort).
-    let n = spans.len()
+    // Sort by start (bubble sort; merged hit lists arrive
+    // sorted, so the common path skips it).
+    let already_sorted = true
+    let si: u64 = 0
+    while (si + 1 < spans.len()) {
+        let left = spans.get_view(si)
+        let right = spans.get_view(si + 1)
+        if left is .Some(l) {
+            if right is .Some(r) {
+                if l.start > r.start {
+                    already_sorted = false
+                }
+            }
+        }
+        si += 1
+    }
+    let n = if already_sorted { 0 } else { spans.len() }
     let a: u64 = 0
     while (a < n) {
         let bidx: u64 = 0
@@ -2300,199 +2506,434 @@ fn redact_spans(original: str, hits: Vec<Hit>, mirrored: bool) -> Redaction {
 
 // Joined-prose false positives wear generic kinds; a split
 // provider key wears its specific kind.
-fn has_specific_kind(kinds: Vec<str>) -> bool {
-    let i: u64 = 0
-    while (i < kinds.len()) {
-        let k = kinds.get_view(i)
-        if k is .Some(kind) {
-            if kind != "bearer-token" && kind != "generic-secret" &&
-                kind != "authorization-header" && kind != "cookie-session" &&
-                kind != "api-key-header" {
-                return true
-            }
-        }
-        i += 1
-    }
-    false
+fn is_specific_kind(kind: str) -> bool {
+    kind != "bearer-token" && kind != "generic-secret" &&
+        kind != "authorization-header" && kind != "cookie-session" &&
+        kind != "api-key-header"
 }
 
 // Nested JSON escaping (re-audit 2, A2-09): a generic secret
 // two JSON layers deep arrives as \\\"api_key\\\":\\\"...\\\".
 // Peel one escape layer and rescan; accepted only when a
 // secret actually trips, so innocent escaped text is untouched.
-fn unescape_json_layer(text: str) -> str {
+fn unescape_json_layer_mapped(text: str) -> MappedText {
     if text.contains("\\\"") == false && text.contains("\\/") == false {
-        return text.clone()
+        return identity_mapped(text)
     }
     let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let i: u64 = 0
     let changed = false
     while (i < text.len()) {
         if text.byte(i) == 92 && i + 1 < text.len() &&
             (text.byte(i + 1) == 34 || text.byte(i + 1) == 47 || text.byte(i + 1) == 92) {
-            out.push_byte(text.byte(i + 1))
+            push_mapped(mut out, mut starts, mut ends, text.byte(i + 1), i, i + 2)
             changed = true
             i += 2
             continue
         }
-        out.push_byte(text.byte(i))
+        push_mapped(mut out, mut starts, mut ends, text.byte(i), i, i + 1)
         i += 1
     }
-    if changed == false {
-        return text.clone()
-    }
-    let result = try out.to_str()
-    if result is .Ok(clean) {
-        return clean
-    }
-    text.clone()
+    finish_mapped(text, move out, move starts, move ends, changed)
 }
 
-// A transform hit (rot13/reversed) must not discard plain
-// redactions elsewhere in the payload, and a generic plain hit
-// must not discard the transform hit (re-audit 4): redact the
-// mapped spans first, then plain-scan the result so both land.
-fn merge_plain(move mapped: Redaction) -> Redaction {
-    let plain = scan_plain(mapped.text, 0)
-    if plain.changed == false {
-        return mapped
-    }
-    let kinds: Vec<str> = []
+// Hits from one transformed variant, mapped back onto the
+// original bytes. Join/fold variants accept specific kinds
+// only (joined prose false positives wear generic kinds);
+// decode/unescape variants accept generic hits too, since the
+// decoded assignment is unambiguous evidence.
+// Shortest catalog hit for a kind (prefix + min tail), or
+// u64.MAX for structural kinds with no catalog rule.
+fn min_catalog_len(kind: str) -> u64 {
+    let table = bloodwall.rules.table()
+    let best = std.u64.MAX - 4
     let i: u64 = 0
-    while (i < mapped.kinds.len()) {
-        let k = mapped.kinds.get_view(i)
-        if k is .Some(kind) {
-            kinds.push(kind.to_owned())
+    while (i < table.len()) {
+        let r = table.get_view(i)
+        if r is .Some(rule) {
+            if rule.kind == kind && rule.prefix.len() + rule.min_tail < best {
+                best = rule.prefix.len() + rule.min_tail
+            }
         }
         i += 1
     }
-    let j: u64 = 0
-    while (j < plain.kinds.len()) {
-        let k = plain.kinds.get_view(j)
-        if k is .Some(kind) {
-            kinds.push(kind.to_owned())
+    best
+}
+
+priv fn variant_hits(mapped: MappedText, specific_only: bool, join_variant: bool, plain_hits: Vec<Hit>) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let hits = scan_plain_hits(mapped.text, 0)
+    let i: u64 = 0
+    while (i < hits.len()) {
+        let h = hits.get_cloned(i)
+        if h is .Some(hit) {
+            if specific_only == false || is_specific_kind(hit.kind) {
+                let start = hit.start
+                let end = hit.end
+                if mapped.starts.len() > 0 && hit.end > hit.start &&
+                    hit.start < mapped.starts.len() && hit.end - 1 < mapped.ends.len() {
+                    let ms = mapped.starts.get_cloned(hit.start)
+                    let me = mapped.ends.get_cloned(hit.end - 1)
+                    if ms is .Some(v) {
+                        start = v
+                    }
+                    if me is .Some(v) {
+                        end = v
+                    }
+                }
+                if end > start {
+                    // A join variant must not swallow following
+                    // prose: when the plain scan already found a
+                    // specific hit well past its minimum tail,
+                    // joining the next word is prose, not a split
+                    // secret. Split-after-min-tail (plain hit at
+                    // the minimum) still extends to the suffix.
+                    let swallow = false
+                    if join_variant {
+                        let pi: u64 = 0
+                        while (pi < plain_hits.len() && swallow == false) {
+                            let ph = plain_hits.get_view(pi)
+                            if ph is .Some(plain) {
+                                if is_specific_kind(plain.kind) &&
+                                    start < plain.end && plain.start < end &&
+                                    plain.end - plain.start > min_catalog_len(plain.kind) + 4 {
+                                    swallow = true
+                                }
+                            }
+                            pi += 1
+                        }
+                    }
+                    if swallow == false {
+                        out.push(Hit { kind: hit.kind.clone(), start: start, end: end })
+                    }
+                }
+            }
         }
-        j += 1
+        i += 1
     }
-    Redaction { text: plain.text, kinds: kinds, changed: true }
+    out
+}
+
+// Merge sorted hit lists (plain + every variant) into one
+// non-overlapping list. A plain specific hit must not suppress
+// a variant copy elsewhere (plain + rot13, split suffix), and
+// a variant hit must not discard plain redactions: all lists
+// merge, overlaps dedupe with the longest span's kind winning
+// and the union span redacted so no tail leaks.
+fn merge_hit_lists(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
+    let heads: Vec<u64> = []
+    let li: u64 = 0
+    while (li < lists.len()) {
+        heads.push(0)
+        li += 1
+    }
+    let merged: Vec<Hit> = []
+    let done = false
+    while (done == false) {
+        let best_list = std.u64.MAX
+        let best = Hit { kind: "", start: 0, end: 0 }
+        let k: u64 = 0
+        while (k < lists.len()) {
+            let head_opt = heads.get_cloned(k)
+            let list_opt = lists.get_cloned(k)
+            if head_opt is .Some(head) {
+                if list_opt is .Some(list) {
+                    if head < list.len() {
+                        let cand_opt = list.get_cloned(head)
+                        if cand_opt is .Some(cand) {
+                            let better = false
+                            if best_list == std.u64.MAX {
+                                better = true
+                            } else if cand.start < best.start {
+                                better = true
+                            } else if cand.start == best.start &&
+                                cand.end - cand.start > best.end - best.start {
+                                better = true
+                            } else if cand.start == best.start &&
+                                cand.end - cand.start == best.end - best.start &&
+                                is_specific_kind(cand.kind) && is_specific_kind(best.kind) == false {
+                                better = true
+                            }
+                            if better {
+                                best_list = k
+                                best = cand
+                            }
+                        }
+                    }
+                }
+            }
+            k += 1
+        }
+        if best_list == std.u64.MAX {
+            done = true
+            continue
+        }
+        let head_now = heads.get_cloned(best_list)
+        if head_now is .Some(head) {
+            heads[best_list] = head + 1
+        }
+        if merged.len() > 0 {
+            let last_opt = merged.get_cloned(merged.len() - 1)
+            if last_opt is .Some(last) {
+                if best.start < last.end {
+                    let last_len = last.end - last.start
+                    let best_len = best.end - best.start
+                    if best.end > last.end {
+                        last.end = best.end
+                    }
+                    if best_len > last_len ||
+                        (best_len == last_len && is_specific_kind(best.kind) &&
+                         is_specific_kind(last.kind) == false) {
+                        last.kind = best.kind.clone()
+                    }
+                    merged[merged.len() - 1] = last
+                    continue
+                }
+            }
+        }
+        merged.push(best)
+    }
+    merged
+}
+
+// Cheap one-pass prefilter for the evasion variants: each bit
+// is a necessary condition for that variant to change anything,
+// so a clean payload never pays variant construction or rescan.
+//   1 separator-split: space/tab/NBSP/escaped-tab between token bytes
+//   2 comment-split: marker or quote-concat between token bytes
+//   4 fold: non-ASCII byte or unicode escape (confusable/zero-width)
+//   8 rot13 hint prefix, 16 reversed hint prefix
+// Over-approximation is fine (variant runs, finds nothing);
+// under-approximation would weaken detection, so every join
+// shape the transforms accept is covered here.
+fn variant_indicators(text: str) -> u64 {
+    let bits: u64 = 0
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b >= 128 {
+            bits = bits | 4
+            if b == 194 && i > 0 && is_token_byte(text.byte(i - 1)) &&
+                i + 2 < text.len() && text.byte(i + 1) == 160 &&
+                is_token_byte(text.byte(i + 2)) {
+                bits = bits | 1
+            }
+            i += 1
+            continue
+        }
+        if b == 92 && i + 1 < text.len() {
+            let n = text.byte(i + 1)
+            if n == 117 || n == 120 {
+                bits = bits | 4
+            }
+            if n == 116 && i > 0 && is_token_byte(text.byte(i - 1)) &&
+                i + 2 < text.len() && is_token_byte(text.byte(i + 2)) {
+                bits = bits | 1
+            }
+        }
+        if (b == 32 || b == 9) && i > 0 && is_token_byte(text.byte(i - 1)) {
+            let j = i
+            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                j += 1
+            }
+            if j < text.len() && is_token_byte(text.byte(j)) {
+                bits = bits | 1
+            }
+        }
+        if b == 35 || b == 59 || b == 46 || b == 44 || b == 124 ||
+            b == 92 || b == 61 || b == 43 || b == 45 || b == 95 ||
+            b == 47 || b == 58 || b == 60 {
+            let back = i
+            let steps: u64 = 0
+            while (back > 0 && steps < 8 &&
+                (text.byte(back - 1) == 32 || text.byte(back - 1) == 9)) {
+                back -= 1
+                steps += 1
+            }
+            if back > 0 && is_token_byte(text.byte(back - 1)) {
+                if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 42 {
+                    let j = i + 2
+                    while (j + 1 < text.len() && j - i <= 70 && text.byte(j) != 10 &&
+                        (text.byte(j) != 42 || text.byte(j + 1) != 47)) {
+                        j += 1
+                    }
+                    if j + 1 < text.len() && text.byte(j) == 42 && text.byte(j + 1) == 47 {
+                        bits = bits | 2
+                    }
+                } else if b == 60 && starts_with_at(text, i, "<!--") {
+                    bits = bits | 2
+                } else {
+                    let j = i + 1
+                    if b == 47 && j < text.len() && text.byte(j) == 47 {
+                        j += 1
+                    }
+                    let ahead: u64 = 0
+                    while (j < text.len() && ahead < 8 &&
+                        (text.byte(j) == 32 || text.byte(j) == 9)) {
+                        j += 1
+                        ahead += 1
+                    }
+                    if j < text.len() && is_token_byte(text.byte(j)) {
+                        bits = bits | 2
+                    }
+                }
+            }
+        }
+        if b == 34 || b == 39 {
+            let back = i
+            if back > 0 && text.byte(back - 1) == 92 {
+                back -= 1
+            }
+            if back > 0 && is_token_byte(text.byte(back - 1)) {
+                let j = i + 1
+                if j + 1 < text.len() && text.byte(j) == 92 &&
+                    (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                    j += 1
+                }
+                while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) { j += 1 }
+                if j < text.len() && text.byte(j) == 43 {
+                    bits = bits | 2
+                }
+            }
+        }
+        if b == 102 {
+            if starts_with_at(text, i, "fx_yvir_") || starts_with_at(text, i, "fx-nag-") ||
+                starts_with_at(text, i, "fcng_") {
+                bits = bits | 8
+            }
+        } else if b == 116 {
+            if starts_with_at(text, i, "tuc_") || starts_with_at(text, i, "tvguho_cng_") ||
+                starts_with_at(text, i, "tfx_") || starts_with_at(text, i, "tcng-") {
+                bits = bits | 8
+            }
+        } else if b == 78 {
+            if starts_with_at(text, i, "NPVN") { bits = bits | 8 }
+        } else if b == 107 {
+            if starts_with_at(text, i, "knv-") || starts_with_at(text, i, "kbb") { bits = bits | 8 }
+        } else if b == 106 {
+            if starts_with_at(text, i, "jufrp_") { bits = bits | 8 }
+        } else if b == 113 {
+            if starts_with_at(text, i, "qbc_i1_") { bits = bits | 8 }
+        } else if b == 95 {
+            if starts_with_at(text, i, "_evil_ks") || starts_with_at(text, i, "_phg") ||
+                starts_with_at(text, i, "_tap_buhtig") || starts_with_at(text, i, "_ksg") ||
+                starts_with_at(text, i, "_ceshw") || starts_with_at(text, i, "_fh") {
+                bits = bits | 16
+            }
+        } else if b == 45 {
+            if starts_with_at(text, i, "-tna-ks") || starts_with_at(text, i, "-iax") ||
+                starts_with_at(text, i, "-tapl") {
+                bits = bits | 16
+            }
+        } else if b == 65 {
+            if starts_with_at(text, i, "AIKA") { bits = bits | 16 }
+        }
+        i += 1
+    }
+    bits
 }
 
 pub fn scan(text: str) -> Redaction {
     let normalized = join_line_split(strip_zero_width(text))
-    let inner = scan_plain(normalized, 0)
-    if inner.changed && has_specific_kind(inner.kinds) {
-        return inner
-    }
-    // Evasion variants. A generic-only plain hit does not end
-    // the search: K=<frag1> # <frag2> generic-redacts frag1 and
-    // would leak frag2, so a variant exposing a specific kind
-    // wins over the generic hit (re-audit 3). Variant scans
-    // re-redact generic hits in the transformed text, so no
-    // plain redaction is lost by switching.
-    let joined = join_separator_split(normalized)
-    if joined != normalized {
-        let variant = scan_plain(joined, 0)
-        if variant.changed && has_specific_kind(variant.kinds) {
-            return variant
+    // Plain hits never end the search: every evasion variant
+    // runs too and all hits merge on the original bytes, so a
+    // plain secret cannot suppress a transformed copy and the
+    // output keeps the original shape (valid JSON included).
+    let lists: Vec<Vec<Hit>> = []
+    let plain_hits = scan_plain_hits(normalized, 0)
+    lists.push(plain_hits.clone())
+    let indicators = variant_indicators(normalized)
+    if indicators & 1 != 0 {
+        let joined = join_separator_split_mapped(normalized)
+        if joined.text != normalized {
+            lists.push(variant_hits(joined, true, true, plain_hits))
         }
     }
-    let decoded = decode_percent_entities(normalized)
-    if decoded != normalized {
-        let variant = scan_plain(decoded, 0)
-        if variant.changed && (inner.changed == false || has_specific_kind(variant.kinds)) {
-            return variant
-        }
-        let joined_decoded = join_separator_split(decoded)
-        if joined_decoded != decoded {
-            let variant2 = scan_plain(joined_decoded, 0)
-            if variant2.changed && has_specific_kind(variant2.kinds) {
-                return variant2
+    let decoded = decode_percent_entities_mapped(normalized)
+    if decoded.text != normalized {
+        lists.push(variant_hits(decoded, false, false, plain_hits))
+        if variant_indicators(decoded.text) & 1 != 0 {
+            let joined_decoded = join_separator_split_mapped(decoded.text)
+            if joined_decoded.text != decoded.text {
+                lists.push(variant_hits(compose_mapped(joined_decoded, decoded), true, true, plain_hits))
             }
         }
     }
     // Nested-JSON escape layers (re-audit 2, A2-09).
-    let unescaped = unescape_json_layer(normalized)
-    if unescaped != normalized {
-        let variant = scan_plain(unescaped, 0)
-        if variant.changed && (inner.changed == false || has_specific_kind(variant.kinds)) {
-            return variant
-        }
-        let unescaped2 = unescape_json_layer(unescaped)
-        if unescaped2 != unescaped {
-            let variant2 = scan_plain(unescaped2, 0)
-            if variant2.changed && (inner.changed == false || has_specific_kind(variant2.kinds)) {
-                return variant2
-            }
+    let unescaped = unescape_json_layer_mapped(normalized)
+    if unescaped.text != normalized {
+        lists.push(variant_hits(unescaped, false, false, plain_hits))
+        let unescaped2 = unescape_json_layer_mapped(unescaped.text)
+        if unescaped2.text != unescaped.text {
+            lists.push(variant_hits(compose_mapped(unescaped2, unescaped), false, false, plain_hits))
         }
     }
     // Comment-split and confusable variants (re-audit 2).
-    let uncommented = join_comment_split(normalized)
-    if uncommented != normalized {
-        let variant = scan_plain(uncommented, 0)
-        if variant.changed && has_specific_kind(variant.kinds) {
-            return variant
+    if indicators & 2 != 0 {
+        let uncommented = join_comment_split_mapped(normalized)
+        if uncommented.text != normalized {
+            lists.push(variant_hits(uncommented, true, true, plain_hits))
         }
     }
-    let folded = fold_confusables(strip_zero_width(decode_unicode_escapes(normalized)))
-    if folded != normalized {
-        let variant = scan_plain(folded, 0)
-        if variant.changed && has_specific_kind(variant.kinds) {
-            return variant
-        }
-        let folded_joined = join_comment_split(folded)
-        if folded_joined != folded {
-            let variant2 = scan_plain(folded_joined, 0)
-            if variant2.changed && has_specific_kind(variant2.kinds) {
-                return variant2
+    if indicators & 4 != 0 {
+        let unicode_decoded = decode_unicode_escapes_mapped(normalized)
+        let zero_stripped = strip_zero_width_mapped(unicode_decoded.text)
+        let folded_inner = fold_confusables_mapped(zero_stripped.text)
+        let folded = compose_mapped(folded_inner, compose_mapped(zero_stripped, unicode_decoded))
+        if folded.text != normalized {
+            lists.push(variant_hits(folded, true, false, plain_hits))
+            if variant_indicators(folded.text) & 2 != 0 {
+                let folded_joined = join_comment_split_mapped(folded.text)
+                if folded_joined.text != folded.text {
+                    lists.push(variant_hits(compose_mapped(folded_joined, folded), true, true, plain_hits))
+                }
             }
         }
     }
     // rot13 and reversed secrets (re-audit 2, RA2-04): gated by
     // transformed-prefix hints so clean payloads pay only a few
     // substring searches. Spans map back onto the original.
-    if normalized.contains("fx_yvir_") || normalized.contains("fx-nag-") ||
-        normalized.contains("tuc_") || normalized.contains("tvguho_cng_") ||
-        normalized.contains("NPVN") || normalized.contains("tfx_") ||
-        normalized.contains("knv-") || normalized.contains("tcng-") ||
-        normalized.contains("jufrp_") || normalized.contains("qbc_i1_") ||
-        normalized.contains("fcng_") || normalized.contains("kbb") {
-        let hits = specific_hits(rot13_text(normalized))
-        let mapped = redact_spans(normalized, hits, false)
-        if mapped.changed {
-            return merge_plain(move mapped)
+    if indicators & 8 != 0 {
+        lists.push(specific_hits(rot13_text(normalized)))
+    }
+    if indicators & 16 != 0 {
+        let rev_hits = specific_hits(reversed_text(normalized))
+        let mirrored: Vec<Hit> = []
+        let ri = rev_hits.len()
+        while (ri > 0) {
+            ri -= 1
+            let h = rev_hits.get_cloned(ri)
+            if h is .Some(hit) {
+                mirrored.push(Hit { kind: hit.kind.clone(), start: normalized.len() - hit.end, end: normalized.len() - hit.start })
+            }
         }
+        lists.push(mirrored)
     }
-    if normalized.contains("_evil_ks") || normalized.contains("-tna-ks") ||
-        normalized.contains("_phg") || normalized.contains("_tap_buhtig") ||
-        normalized.contains("AIKA") || normalized.contains("_ksg") ||
-        normalized.contains("-iax") || normalized.contains("-tapl") ||
-        normalized.contains("_ceshw") || normalized.contains("_fh") {
-        let hits = specific_hits(reversed_text(normalized))
-        let mapped = redact_spans(normalized, hits, true)
-        if mapped.changed {
-            return merge_plain(move mapped)
-        }
+    let merged = merge_hit_lists(lists)
+    if merged.len() == 0 {
+        // Clean apart from normalization: leave the original
+        // bytes untouched rather than rewriting innocent output.
+        return Redaction { text: text.clone(), kinds: [], changed: false }
     }
-    if inner.changed {
-        return inner
-    }
-    // Clean apart from normalization: leave the original bytes
-    // untouched rather than rewriting innocent output.
-    Redaction { text: text.clone(), kinds: [], changed: false }
+    redact_spans(normalized, merged, false)
 }
 
 fn scan_plain(text: str, depth: u64) -> Redaction {
+    redact_spans(text, scan_plain_hits(text, depth), false)
+}
+
+fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
     let table = bloodwall.rules.table()
-    let out = std.bytes.Bytes.new()
-    let kinds: Vec<str> = []
-    let changed = false
+    let hits: Vec<Hit> = []
+    let cookies: Vec<Hit> = []
+    let cookie_end: u64 = 0
     let i: u64 = 0
-    let copied: u64 = 0
     let last_blob = ""
     while (i < text.len()) {
         // Only alnum, _ and - can start a matcher; every other byte
-        // (space, punctuation, quote) is skipped without a probe.
-        // Clean spans are copied as slices, never byte by byte
+        // (space, punctuation, quote) is skipped without a probe
         // (audit round 3, BW3-05).
         let b = text.byte(i)
         if is_alnum(b) == false && b != 95 && b != 45 {
@@ -2509,6 +2950,25 @@ fn scan_plain(text: str, depth: u64) -> Redaction {
         if depth == 0 && ident_end - i >= 32 && last_blob.len() > 0 && text[i..ident_end] == last_blob {
             i = ident_end
             continue
+        }
+        // Every qualifying cookie pair, not just the first.
+        let lower = lower_byte(b)
+        if i >= cookie_end && (lower == 99 || lower == 115) && boundary_before(text, i) {
+            let cookie_hits = cookie_pair_hits(text, i)
+            if cookie_hits.len() > 0 {
+                let ci: u64 = 0
+                while (ci < cookie_hits.len()) {
+                    let ch = cookie_hits.get_cloned(ci)
+                    if ch is .Some(hit) {
+                        cookie_end = hit.end
+                        cookies.push(hit)
+                    }
+                    ci += 1
+                }
+                // Keep probing ordinary matchers between cookie values.
+                i = ident_end
+                continue
+            }
         }
         let hit_opt = hit_at(text, i, table, depth, ident_end - i)
         if hit_opt is .None && depth == 0 && ident_end - i >= 12 {
@@ -2553,18 +3013,10 @@ fn scan_plain(text: str, depth: u64) -> Redaction {
             }
         }
         if hit_opt is .Some(hit) {
-            if hit.start > copied {
-                out.push_str(text[copied..hit.start])
-            }
-            out.push_str("[bloodwall: redacted ")
-            out.push_str(hit.kind)
-            out.push_str("]")
-            kinds.push(hit.kind.clone())
-            changed = true
+            hits.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
             i = hit.end
-            copied = hit.end
         } else {
-            if depth == 0 && ident_end - i >= 32 {
+            if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 {
                 last_blob = text[i..ident_end].clone()
             }
             // No matcher can start inside an identifier run: every
@@ -2573,17 +3025,10 @@ fn scan_plain(text: str, depth: u64) -> Redaction {
             i = ident_end
         }
     }
-    if changed == false {
-        return Redaction { text: text.clone(), kinds: kinds, changed: false }
+    if cookies.len() > 0 {
+        return merge_hit_lists([cookies, hits])
     }
-    if copied < text.len() {
-        out.push_str(text[copied..text.len()])
-    }
-    let result = try out.to_str()
-    if result is .Ok(s) {
-        return Redaction { text: s, kinds: kinds, changed: true }
-    }
-    Redaction { text: text.clone(), kinds: [], changed: false }
+    hits
 }
 
 priv fn assert_redacts(input: str, kind: str) {
@@ -2756,8 +3201,8 @@ test "reaudit1 json-quoted generic and structural headers" {
 
 test "reaudit1 split encoded and case evasions" {
     let sec = fx("sk_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")
-    assert scan("K=sk_live_51H7qK2mNp R4tVwXyZ9aBcDeFgHiJk").changed
-    assert scan("K=sk_live_51H7qK2mNp\tR4tVwXyZ9aBcDeFgHiJk").changed
+    assert scan(fx("K=sk_live_51H7qK2mNp R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    assert scan(fx("K=sk_live_51H7qK2mNp\tR4tVwXyZ", "9aBcDeFgHiJk")).changed
     assert scan(fx("K=%73k_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
     assert scan(fx("K=&#115;k_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
     assert scan(fx("K=SK_LIVE_51H7qK2mNpR4t", "VwXyZ9aBcDeFgHiJk")).changed
@@ -2775,6 +3220,7 @@ test "reaudit1 private key prose and pgp" {
 
 test "reaudit2 comment homoglyph fullwidth rot13 reversed attached" {
     let sec = fx("sk_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")
+    assert variant_indicators("abc//def") & 2 == 2
     // comment-split forms
     assert scan(fx("K=sk_live_51H7qK2mNp#R4tVwXyZ", "9aBcDeFgHiJk")).changed
     assert scan(fx("K=sk_live_51H7qK2mNp//R4tVwXyZ", "9aBcDeFgHiJk")).changed
@@ -2981,4 +3427,105 @@ test "reaudit4 rot13 reversed with generic hit" {
     assert rev.changed
     assert rev.text.contains("_evil_ks") == false
     assert rev.text.contains("Zx9Qw8") == false
+}
+
+test "fix plain specific does not suppress variants" {
+    let sec = fx("sk_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")
+    // Plain + rot13 copy: both redact.
+    let r13 = scan("${sec} and fx_yvir_51U7dX2zAcE4gIjKlM9nOpQrStUvWx")
+    assert r13.changed
+    assert r13.text.contains("sk_live_") == false
+    assert r13.text.contains("fx_yvir_") == false
+    assert r13.kinds.len() == 2
+    // Plain + reversed copy: both redact.
+    let rev = scan(fx("${sec} and kJiHgFeDcBa9ZyXwVtR4pNmK2qH7", "15_evil_ks"))
+    assert rev.text.contains("sk_live_") == false
+    assert rev.text.contains("_evil_ks") == false
+    // Split after the minimum tail: the suffix must not leak.
+    let split = scan(fx("K=sk_li", "ve_abcdefghijklmnop qrstuvwx done"))
+    assert split.text.starts_with("K=[bloodwall: redacted stripe-secret-key]")
+    assert split.text.contains("qrstuvwx") == false
+    // Plain + percent-encoded copy: both redact, %22 stays encoded.
+    let pct = scan(fx("${sec} K=%73k_li", "ve_abcdefghijklmnopqrstuvwx %22hi%0A"))
+    assert pct.text.contains("sk_live_") == false
+    assert pct.text.contains("%73") == false
+    assert pct.text.contains("%22hi%0A")
+    // Plain specific + percent-encoded generic: both redact.
+    let v = fx("Xk9mQ2wZ8rT5", "vN3bY7cL4dF6")
+    let mixed = scan("${sec} api_key%3D${v}")
+    assert mixed.text.contains("sk_live_") == false
+    assert mixed.text.contains(v) == false
+    // Transformed redaction keeps JSON shape byte-for-byte
+    // outside the hit span.
+    let json = scan(fx("{\"stdout\":\"K=%73k_li", "ve_abcdefghijklmnopqrstuvwx %22hi%0A done\",\"stderr\":\"\"}"))
+    assert json.text == "{\"stdout\":\"K=[bloodwall: redacted stripe-secret-key] %22hi%0A done\",\"stderr\":\"\"}"
+}
+
+test "fix cookie every pair" {
+    let v1 = fx("Xk9mQ2wZ8rT5", "vN3bY7cL4dF6")
+    let v2 = fx("Qw8Er7Ty6Ui5", "Op4As3Df2Gh1")
+    let v3 = fx("Zx9Qw8Er7Ty6", "Ui5Op4As3Df2")
+    let secret = fx("sk_li", "ve_abcdefghijklmnopqrstuvwx")
+    let mixed = scan("Cookie: session=${v1}; theme=${secret}; auth=${v2}")
+    assert mixed.text.contains(secret) == false
+    assert mixed.text.contains(v2) == false
+    let r = scan("Cookie: session=${v1}; theme=dark; auth=${v2}; lang=en; refresh=${v3}; tz=UTC")
+    assert r.changed
+    assert r.text.contains(v1) == false
+    assert r.text.contains(v2) == false
+    assert r.text.contains(v3) == false
+    assert r.text.contains("theme=dark")
+    assert r.text.contains("lang=en")
+    assert r.text.contains("tz=UTC")
+    assert r.kinds.len() == 3
+    let set = scan("Set-Cookie: session=${v1}; Path=/; HttpOnly; SameSite=Lax")
+    assert set.text.contains(v1) == false
+    assert set.text.contains("Path=/")
+    assert_clean("Cookie: theme=dark; lang=en; tz=UTC")
+}
+
+test "fix pem armor headers and indented body" {
+    let body = fx("MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk", "AgEAAoIBAQC7examplebody0123456789")
+    let encrypted = scan("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n${body}\n-----END RSA PRIVATE KEY-----")
+    assert encrypted.changed
+    assert encrypted.text.contains("DEK-Info") == false
+    assert encrypted.text.contains(body) == false
+    let pgp = scan("-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: generated for test\n\n${body}\n-----END PGP PRIVATE KEY BLOCK-----")
+    assert pgp.changed
+    assert pgp.text.contains(body) == false
+    let indented = scan("-----BEGIN PRIVATE KEY-----\n    ${body}\n    ${body}\n-----END PRIVATE KEY-----")
+    assert indented.changed
+    assert indented.text.contains(body) == false
+    // Header line with prose instead of a body stays clean.
+    assert_clean("docs -----BEGIN PRIVATE KEY-----\nComment: this is only documentation prose here\nmore prose follows")
+}
+
+test "fix generic names and token headers" {
+    let v = fx("Xk9mQ2wZ8rT5", "vN3bY7cL4dF6")
+    assert scan("database_url=${v}").changed
+    assert scan("DATABASE_URL=${v}").changed
+    assert scan("connection_string=${v}").changed
+    assert scan("dsn=${v}").changed
+    assert scan("signing_key=${v}").changed
+    assert scan("passphrase=${v}").changed
+    assert_redacts("private-token: aaaaaaaaaaaaaaaaaaaa1234", "api-key-header")
+    assert_redacts("x-auth-token: aaaaaaaaaaaaaaaaaaaa1234", "api-key-header")
+    assert_redacts("x-access-token: aaaaaaaaaaaaaaaaaaaa1234", "api-key-header")
+    assert_redacts("x-vault-token: aaaaaaaaaaaaaaaaaaaa1234", "api-key-header")
+    assert_clean("dsn=localhost")
+    assert_clean("database_url=short")
+    assert_clean("passphrase=short")
+    assert_clean("x-vault-token: short")
+    assert_clean("the database_url field is documented in the readme")
+}
+
+test "fix cookie json dump boundary" {
+    let v1 = fx("Xk9mQ2wZ8rT5", "vN3bY7cL4dF6")
+    let v2 = fx("Qw8Er7Ty6Ui5", "Op4As3Df2Gh1")
+    let r = scan("{\"Cookie\":\"session=${v1}; auth=${v2}\",\"note\":\"keepme123456789\"}")
+    assert r.text.contains(v1) == false
+    assert r.text.contains(v2) == false
+    assert r.text.contains("keepme123456789")
+    let spaced = scan("{\"Cookie\":\"session=${v1}\" , \"note\":\"keep;public=${v2}\"}")
+    assert spaced.text.contains(v2)
 }

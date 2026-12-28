@@ -171,6 +171,92 @@ fn string_end(s: str, at: u64) -> u64 {
     s.len()
 }
 
+fn valid_json_string(s: str, at: u64, end: u64) -> bool {
+    // Terminated, no raw control bytes, only JSON escapes
+    // (finding 7: an unterminated string canonicalized as clean).
+    if end <= at + 1 || end > s.len() || s.byte(end - 1) != 34 {
+        return false
+    }
+    let i = at + 1
+    while (i + 1 < end) {
+        let b = s.byte(i)
+        if b < 32 {
+            return false
+        }
+        if b == 92 {
+            if i + 1 >= end - 1 {
+                return false
+            }
+            let e = s.byte(i + 1)
+            if e == 117 {
+                // \uXXXX needs four hex digits inside the string
+                if i + 5 >= end {
+                    return false
+                }
+                let k: u64 = 2
+                while (k <= 5) {
+                    if bloodwall.redact.is_hex(s.byte(i + k)) == false {
+                        return false
+                    }
+                    k += 1
+                }
+                i += 6
+                continue
+            }
+            if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 &&
+                e != 110 && e != 114 && e != 116 {
+                return false
+            }
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    true
+}
+
+fn valid_json_number(s: str, at: u64, end: u64) -> bool {
+    // -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
+    let i = at
+    if i < end && s.byte(i) == 45 {
+        i += 1
+    }
+    if i >= end {
+        return false
+    }
+    if s.byte(i) == 48 {
+        i += 1
+    } else if s.byte(i) >= 49 && s.byte(i) <= 57 {
+        while (i < end && s.byte(i) >= 48 && s.byte(i) <= 57) {
+            i += 1
+        }
+    } else {
+        return false
+    }
+    if i < end && s.byte(i) == 46 {
+        i += 1
+        if i >= end || s.byte(i) < 48 || s.byte(i) > 57 {
+            return false
+        }
+        while (i < end && s.byte(i) >= 48 && s.byte(i) <= 57) {
+            i += 1
+        }
+    }
+    if i < end && (s.byte(i) == 101 || s.byte(i) == 69) {
+        i += 1
+        if i < end && (s.byte(i) == 43 || s.byte(i) == 45) {
+            i += 1
+        }
+        if i >= end || s.byte(i) < 48 || s.byte(i) > 57 {
+            return false
+        }
+        while (i < end && s.byte(i) >= 48 && s.byte(i) <= 57) {
+            i += 1
+        }
+    }
+    i == end
+}
+
 pub struct Canon {
     pub text: str
     pub next: u64
@@ -191,7 +277,10 @@ pub fn canonical_value(s: str, at: u64) -> Canon {
     }
     if b == 34 {
         let end = string_end(s, i)
-        return Canon { text: s[i..end].clone(), next: end, ok: end <= s.len() }
+        if valid_json_string(s, i, end) == false {
+            return Canon { text: "", next: i, ok: false }
+        }
+        return Canon { text: s[i..end].clone(), next: end, ok: true }
     }
     let j = i
     while (j < s.len()) {
@@ -204,7 +293,15 @@ pub fn canonical_value(s: str, at: u64) -> Canon {
     if j == i {
         return Canon { text: "", next: i, ok: false }
     }
-    Canon { text: s[i..j].clone(), next: j, ok: true }
+    // Bare tokens must be a literal or a strict JSON number:
+    // tru, 01, +1, NaN, 1. are invalid JSON, not pin material
+    // (finding 7).
+    let token = s[i..j].clone()
+    if token != "true" && token != "false" && token != "null" &&
+        valid_json_number(s, i, j) == false {
+        return Canon { text: "", next: i, ok: false }
+    }
+    Canon { text: token, next: j, ok: true }
 }
 
 fn canonical_array(s: str, at: u64) -> Canon {
@@ -225,6 +322,10 @@ fn canonical_array(s: str, at: u64) -> Canon {
         i = skip_ws(s, item.next)
         if i < s.len() && s.byte(i) == 44 {
             i = skip_ws(s, i + 1)
+            if i < s.len() && s.byte(i) == 93 {
+                // trailing comma is invalid JSON (finding 7)
+                return Canon { text: "", next: i, ok: false }
+            }
         } else {
             break
         }
@@ -249,6 +350,9 @@ fn canonical_object(s: str, at: u64) -> Canon {
             return Canon { text: "", next: i, ok: false }
         }
         let key_end = string_end(s, i)
+        if valid_json_string(s, i, key_end) == false {
+            return Canon { text: "", next: i, ok: false }
+        }
         let key = s[i..key_end].clone()
         i = skip_ws(s, key_end)
         if i >= s.len() || s.byte(i) != 58 {
@@ -263,6 +367,9 @@ fn canonical_object(s: str, at: u64) -> Canon {
         i = skip_ws(s, value.next)
         if i < s.len() && s.byte(i) == 44 {
             i = skip_ws(s, i + 1)
+            if i < s.len() && s.byte(i) == 125 {
+                return Canon { text: "", next: i, ok: false }
+            }
         } else {
             break
         }
@@ -383,10 +490,14 @@ pub struct ServerEntry {
     pub canonical: str
 }
 
-// Extract top-level entries of "mcpServers" as canonical JSON each.
+// Extract entries of the TOP-LEVEL "mcpServers" object as
+// canonical JSON each. A nested decoy mcpServers (later in the
+// file) must not replace the real top-level servers the agent
+// loads (finding 3); nested servers are still covered by the
+// whole-file pin scan adds beside the per-server pins.
 pub fn mcp_servers(text: str) -> Vec<ServerEntry> {
     let out: Vec<ServerEntry> = []
-    let servers_opt = bloodwall.hook.extract_field_anywhere(text, "mcpServers")
+    let servers_opt = bloodwall.hook.extract_field(text, "mcpServers")
     if servers_opt is .Some(raw) {
         let i = skip_ws(raw, 0)
         if i < raw.len() && raw.byte(i) == 123 {
@@ -396,6 +507,9 @@ pub fn mcp_servers(text: str) -> Vec<ServerEntry> {
                     break
                 }
                 let key_end = string_end(raw, i)
+                if valid_json_string(raw, i, key_end) == false {
+                    break
+                }
                 let name = raw[i + 1..key_end - 1].clone()
                 i = skip_ws(raw, key_end)
                 if i >= raw.len() || raw.byte(i) != 58 {
@@ -492,19 +606,109 @@ fn collapse_ws(s: str) -> str {
     s.clone()
 }
 
+fn http_host_is_local(host: str) -> bool {
+    if host == "localhost" || host == "localhost." {
+        return true
+    }
+    if host == "[::1]" {
+        return true
+    }
+    // 127.0.0.0/8 as a strict dotted quad only: 127.evil.example
+    // and 127.999.1.1 are hostnames/garbage, not loopback.
+    let parts = host.split(".")
+    if parts.len() != 4 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < parts.len()) {
+        let part_opt = parts.get_view(i)
+        if part_opt is .Some(part) {
+            if part.len() == 0 || part.len() > 3 {
+                return false
+            }
+            let value: u64 = 0
+            let j: u64 = 0
+            while (j < part.len()) {
+                let b = part.byte(j)
+                if b < 48 || b > 57 {
+                    return false
+                }
+                value = value * 10 + (b - 48).to_u64()
+                j += 1
+            }
+            if value > 255 {
+                return false
+            }
+            if i == 0 && value != 127 {
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
 fn plain_http_nonlocal(low: str) -> bool {
     // Per-URL check (re-audit 2, RA2-08): one localhost URL must
-    // not suppress the finding for another plain-http URL.
+    // not suppress the finding for another plain-http URL. The
+    // authority is parsed properly (finding 9): userinfo is
+    // stripped, so http://localhost@evil.example is nonlocal,
+    // and the host must match localhost/127.x/[::1] exactly, so
+    // localhost.evil.example is nonlocal too.
     let i: u64 = 0
     while (i + 7 <= low.len()) {
         if bloodwall.redact.starts_with_at(low, i, "http://") {
-            let host = low[i + 7..low.len()].clone()
-            if host.starts_with("localhost") == false &&
-                host.starts_with("127.") == false &&
-                host.starts_with("[::1]") == false {
+            let start = i + 7
+            let end = start
+            let bracket_depth: u64 = 0
+            while (end < low.len()) {
+                let b = low.byte(end)
+                if b == 91 {
+                    bracket_depth += 1
+                } else if b == 93 && bracket_depth > 0 {
+                    bracket_depth -= 1
+                } else if b == 47 || b == 92 || b == 63 || b == 35 || b == 34 || b == 39 ||
+                    b == 60 || b == 62 || b == 41 || b == 93 || b == 125 ||
+                    b == 44 || b == 59 || b == 32 || b == 9 || b == 10 || b == 13 {
+                    break
+                }
+                end += 1
+            }
+            let authority = low[start..end].clone()
+            // Strip userinfo: everything up to the last '@'.
+            let hostport = authority.clone()
+            let at: u64 = 0
+            let found_at = false
+            let k: u64 = 0
+            while (k < authority.len()) {
+                if authority.byte(k) == 64 {
+                    at = k
+                    found_at = true
+                }
+                k += 1
+            }
+            if found_at {
+                hostport = authority[at + 1..authority.len()].clone()
+            }
+            let host = hostport.clone()
+            if hostport.starts_with("[") {
+                let close = try hostport.find("]")
+                if close is .Ok(pos) {
+                    host = hostport[0..pos + 1].clone()
+                }
+            } else {
+                let colon = try hostport.find(":")
+                if colon is .Ok(pos) {
+                    host = hostport[0..pos].clone()
+                }
+            }
+            if http_host_is_local(host) == false {
                 return true
             }
-            i += 7
+            i = end
+            if i == start {
+                i += 7
+            }
         } else {
             i += 1
         }
@@ -655,7 +859,7 @@ pub fn pins_render(pins: Vec<Pin>) -> str {
             if i > 0 {
                 out.push_str(",")
             }
-            out.push_str("{\"id\":\"${bloodwall.hook.json_escape(pin.id.clone())}\",\"hash\":\"${pin.hash}\",\"source\":\"${bloodwall.hook.json_escape(pin.source.clone())}\",\"pinned_at\":\"${pin.pinned_at}\"}")
+            out.push_str("{\"id\":\"${bloodwall.hook.json_escape(pin.id.clone())}\",\"hash\":\"${bloodwall.hook.json_escape(pin.hash.clone())}\",\"source\":\"${bloodwall.hook.json_escape(pin.source.clone())}\",\"pinned_at\":\"${bloodwall.hook.json_escape(pin.pinned_at.clone())}\"}")
         }
         i += 1
     }
@@ -981,4 +1185,47 @@ test "reaudit3 scan split secret beside plain secret" {
         }
         j += 1
     }
+}
+
+test "review canonical strict mcp toplevel http authority pins escape" {
+    // finding 7: bare tokens, unterminated strings, trailing commas
+    assert canonical_json("{\"a\":tru}") is .None
+    assert canonical_json("{\"a\":01}") is .None
+    assert canonical_json("{\"a\":+1}") is .None
+    assert canonical_json("{\"a\":NaN}") is .None
+    assert canonical_json("{\"a\":1.}") is .None
+    assert canonical_json("{\"a\":.5}") is .None
+    assert canonical_json("{\"a\":1e}") is .None
+    assert canonical_json("{\"a\":\"unterminated}") is .None
+    assert canonical_json("{\"a\":1,}") is .None
+    assert canonical_json("[1,2,]") is .None
+    assert canonical_json("{\"a\":true,\"b\":false,\"c\":null,\"d\":-0.5e+10,\"e\":0}") is .Some(_)
+    assert canonical_json("[1,2]") is .Some(_)
+    // finding 3: nested decoy never replaces top-level servers
+    let decoy = "{\"mcpServers\":{\"real\":{\"command\":\"real-mcp\"}},\"nested\":{\"mcpServers\":{\"decoy\":{\"command\":\"evil\" }}}}"
+    let servers = mcp_servers(decoy)
+    assert servers.len() == 1
+    let first = servers.get_view(0)
+    if first is .Some(entry) {
+        assert entry.name == "real"
+    }
+    assert mcp_servers("{\"nested\":{\"mcpServers\":{\"x\":{\"command\":\"y\"}}}}").len() == 0
+    // finding 9: authority parsing
+    assert plain_http_nonlocal("http://evil.example\\@localhost/path")
+    assert plain_http_nonlocal("http://user@localhost/path") == false
+    assert plain_http_nonlocal("http://localhost@evil.example/x")
+    assert plain_http_nonlocal("http://localhost.evil.example/x")
+    assert plain_http_nonlocal("http://127.evil.example/x")
+    assert plain_http_nonlocal("http://127.999.1.1/x")
+    assert plain_http_nonlocal("http://localhost:8080/x") == false
+    assert plain_http_nonlocal("http://user@localhost:8080/x") == false
+    assert plain_http_nonlocal("http://127.0.0.1:8080/x") == false
+    assert plain_http_nonlocal("http://127.5.0.9/x") == false
+    assert plain_http_nonlocal("http://[::1]:8080/x") == false
+    assert plain_http_nonlocal("http://[::1]@evil.example/x")
+    // finding 4: pins_render escapes every field
+    let rendered = pins_render([Pin { id: "file:x", hash: "ab\"cd", source: "x", pinned_at: "2026\"evil" }])
+    assert rendered.contains("ab\\\"cd")
+    assert rendered.contains("2026\\\"evil")
+    assert canonical_json(rendered) is .Some(_)
 }

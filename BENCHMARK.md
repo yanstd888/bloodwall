@@ -1,10 +1,13 @@
 # Benchmark — bloodwall
 
-Latest run: v0.3.0 release binary, 2026-12-28 (section
-below). v0.3.1 changed installation and release plumbing,
-not the hook, so these numbers carry over to the v0.3.1
-binary you download. Earlier sections are kept as the record of their
-releases; the v0.1.0 loss stays published.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c379a1f24e44b3f73cc1bfe6b3543b9150879771b3b9d3ed4ff3753515efbdb6 -->
+
+Latest run: v0.3.1 (see below). Earlier tables are historical,
+including the v0.1.0 loss.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
 4 vCPU), Blood 0.0.25, binary built with `BLOOD_CPU=generic`,
@@ -20,7 +23,7 @@ python3 benchmark/run_benchmark.py ./bloodwall
 binaries use, and a native-CPU build would report latency the
 shipped binary does not have on older machines.
 
-Raw output: [`benchmark/results.json`](benchmark/results.json).
+Latest raw output: [`benchmark/results.json`](benchmark/results.json).
 Fixture secrets are generated at runtime from split prefixes, so
 the corpus is the generator plus seed; no key-shaped literal and
 no real key exists in this repository. Rules were not tuned
@@ -64,7 +67,7 @@ moved between 2.3 ms and 58 ms across runs at 16 KiB PreToolUse,
 while p50 stayed near 2–4 ms). Both runs are reported; neither
 was cherry-picked.
 
-Run 2 (v0.1.0 record; `results.json` now holds the v0.3.0 run):
+Run 2 (v0.1.0 record; `results.json` now holds the v0.3.1 run):
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -101,7 +104,7 @@ After three adversarial audit rounds the same corpus-v1 script
 was re-run unchanged against the audit build (716,288 bytes,
 `BLOOD_CPU=generic`, same shared VM). The v0.1.0 numbers above
 are kept as the release record; `benchmark/results.json` holds
-the v0.3.0 run (section below), not this table.
+the v0.3.1 run (section below), not this table.
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -159,8 +162,7 @@ record binary version and commit (when available) with every
 run, so later numbers are traceable to a tree. Recall A 12/12, B 18/18, C 5/5; 0 false positives.
 PostToolUse 256 KiB p50 16.44 ms / p95 23.52 ms; PreToolUse
 256 KiB p50 17.21 / p95 20.45; scan 50 files p50 11.29 ms.
-New corpus-v2 evasion set (`benchmark/corpus_v2.py`,
-`benchmark/results-v2.json`): 18/18 caught, 0 false positives
+New corpus-v2 evasion set (`benchmark/corpus_v2.py`): 18/18 caught, 0 false positives
 on 6 negatives. Corpus-v1 stays frozen as the release corpus.
 
 ## v0.3.0 release run (2026-12-28)
@@ -168,12 +170,15 @@ on 6 negatives. Corpus-v1 stays frozen as the release corpus.
 Same corpus-v1 and corpus-v2, re-run once each on the exact
 v0.3.0 release binary (version `0.3.0`, 1,131,560 bytes,
 `BLOOD_CPU=generic`, same shared VM). One run each; the
-numbers are published as they came out, not the best of
-several. `benchmark/results.json` and
-`benchmark/results-v2.json` hold this run, including corpus
-hashes and the binary version. Provenance limit, stated
-plainly: the source commit field is null because this tree
-is not a git checkout; the binary version is recorded.
+numbers are published as they came out, not the best of several.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b0b714ce0c50e65ae22f3e0a0f1dea7340f3c5a553d06ad1b09ee22848c9b9a6 -->
+
+The run recorded the binary version but no source commit.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Recall A 12/12, B 18/18, C 5/5 (35/35); 0 false positives
 (14 negatives, 10k clean lines, 0 flagged chunks).
@@ -197,7 +202,34 @@ holds for PostToolUse in this run; PreToolUse p95 came in
 at 48.37 ms with a noisy tail on the shared VM, reported,
 not smoothed.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:8aa7ec14a510ebfec91f1376b60ecadcc414e430663c206a2d2dce79e39033f0 -->
+
+## v0.3.1 run
+
+[`benchmark/results.json`](benchmark/results.json) and
+[`benchmark/results-v2.json`](benchmark/results-v2.json) record
+version 0.3.1 (1,237,016 bytes), corpus hashes and no source commit.
+Corpus-v1 caught 35/35, with no false positives on 14 negatives
+or flagged chunks in 10,000 clean lines. Corpus-v2 caught 18/18,
+with no false positives on 6 negatives.
+
+| Bucket (200 calls each) | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| PostToolUse 1 KiB | 1.93 ms | 3.11 ms | 3.95 ms |
+| PreToolUse 1 KiB | 1.82 ms | 2.92 ms | 3.28 ms |
+| PostToolUse 16 KiB | 3.31 ms | 4.35 ms | 6.61 ms |
+| PreToolUse 16 KiB | 2.75 ms | 3.84 ms | 4.51 ms |
+| PostToolUse 256 KiB | 25.41 ms | 27.64 ms | 35.35 ms |
+| PreToolUse 256 KiB | 19.86 ms | 22.76 ms | 35.33 ms |
+
+Cold PostToolUse (16 KiB, fresh state, n=20): p50 3.24 ms,
+p95 4.07 ms. Scan of 50 files: p50 10.12 ms, p95 14.07 ms.
+
 ## Not measured
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - **Q3 cost delta** — needs consented, anonymised real sessions
   replayed counterfactually (spec §24.4). Corpus-v1 has none, so

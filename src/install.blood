@@ -548,53 +548,6 @@ pub fn is_release_binary_name(name: str) -> bool {
     true
 }
 
-// Sortable key for choosing the newest release binary when a
-// download directory holds several versions (re-audit 5).
-pub fn release_version_key(name: str) -> str {
-    if is_release_binary_name(name) == false {
-        return ""
-    }
-    let base = name.clone()
-    if base.ends_with(".exe") {
-        base = base[0..base.len() - 4].clone()
-    }
-    let rest = base[11..base.len()].clone()
-    let dash = rest.len()
-    let i: u64 = 0
-    while (i < rest.len()) {
-        if rest.byte(i) == 45 {
-            dash = i
-            break
-        }
-        i += 1
-    }
-    let version = rest[0..dash].clone()
-    let parts = version.split(".")
-    let out = std.bytes.Bytes.new()
-    let j: u64 = 0
-    while (j < 4) {
-        let seg = "0"
-        if j < parts.len() {
-            let part = parts.get_view(j)
-            if part is .Some(v) {
-                seg = v.to_owned()
-            }
-        }
-        let pad: u64 = 6 - seg.len()
-        while (pad > 0) {
-            out.push_byte(48)
-            pad -= 1
-        }
-        out.push_str(seg)
-        out.push_byte(46)
-        j += 1
-    }
-    let rendered = try out.to_str()
-    if rendered is .Ok(t) {
-        return t
-    }
-    ""
-}
 
 pub fn is_bloodwall_binary_name(name: str) -> bool {
     name == "bloodwall" || name == "bloodwall.exe" || is_release_binary_name(name)
@@ -719,8 +672,8 @@ pub fn settings_duplicate_key(root: Value) -> str {
 // (re-audit 3): the generated config sends {env:NAME} to the
 // base URL, so naming a system variable or another provider's
 // credential would exfiltrate it to that endpoint. Explicit
-// denylist plus SECRET/PASSWORD/PRIVATE_KEY patterns; a plain
-// provider key name such as SUPERTOKEN_API_KEY stays valid.
+// denylist plus credential-shaped suffixes; only the preset
+// names setup generates (SUPERTOKEN_API_KEY etc.) stay valid.
 pub fn env_var_denied(name: str) -> bool {
     let upper = std.bytes.Bytes.new()
     let i: u64 = 0
@@ -738,9 +691,30 @@ pub fn env_var_denied(name: str) -> bool {
     if rendered is .Ok(t) {
         up = t
     }
+    // The preset names setup itself generates stay valid; any
+    // other credential-shaped name is denied (finding 12): the
+    // generated config sends {env:NAME} to the base URL, so a
+    // *_TOKEN/*_API_KEY/*_KEY/*_SECRET name almost certainly
+    // holds another service's credential.
+    if up == "SUPERTOKEN_API_KEY" || up == "ROUTERX_API_KEY" ||
+        up == "PROVIDER_API_KEY" {
+        return false
+    }
     if up.contains("SECRET") || up.contains("PASSWORD") || up.contains("PASSWD") ||
         up.contains("PRIVATE_KEY") || up.contains("CREDENTIAL") {
         return true
+    }
+    let suffixes: Vec<str> = ["_TOKEN", "_API_KEY", "_KEY", "_SECRET",
+        "_PRIVATE_KEY", "_PASSWORD", "_DSN"]
+    let si: u64 = 0
+    while (si < suffixes.len()) {
+        let item = suffixes.get_view(si)
+        if item is .Some(suffix) {
+            if up.ends_with(suffix) {
+                return true
+            }
+        }
+        si += 1
     }
     let denied: Vec<str> = [
         "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SHELL", "TERM",
@@ -763,6 +737,10 @@ pub fn env_var_denied(name: str) -> bool {
         "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "DISPLAY", "XAUTHORITY",
         "DBUS_SESSION_BUS_ADDRESS", "BLOODWALL_HOME", "CLAUDE_CONFIG_DIR",
         "DOCKER_HOST", "KUBECONFIG", "VAULT_TOKEN", "TF_VAR_TOKEN",
+        "DATABASE_URL", "REDIS_URL", "MONGODB_URI", "MONGO_URL",
+        "AMQP_URL", "MYSQL_URL", "POSTGRES_URL", "POSTGRESQL_URL",
+        "SLACK_BOT_TOKEN", "DISCORD_TOKEN", "DATABASE_DSN",
+        "TOKEN", "API_KEY", "DSN",
     ]
     let j: u64 = 0
     while (j < denied.len()) {
@@ -1575,8 +1553,10 @@ fn matcher_covers(matcher: str) -> bool {
         let token = tokens.get_view(t2)
         if token is .Some(raw) {
             let tok = raw.trim()
+            // "mcp__" alone matches only a tool literally named
+            // mcp__; it is not MCP coverage (finding 14).
             if tok == ".*" || tok == "*" || tok == "mcp__.*" ||
-                tok == "mcp__*" || tok == "mcp__" {
+                tok == "mcp__*" {
                 mcp_covered = true
             }
         }
@@ -1733,6 +1713,15 @@ fn event_bad_options(event_value: Value) -> bool {
                                 let once_v = obj_get(hi, "once")
                                 if once_v is .Some(v) {
                                     if v.kind == "raw" && v.text == "true" {
+                                        return true
+                                    }
+                                }
+                                // PowerShell needs & for a quoted executable.
+                                let shell_v = obj_get(hi, "shell")
+                                if shell_v is .Some(v) {
+                                    let ps = v.text == "powershell" && c.text.starts_with("\"") == false &&
+                                        c.text.starts_with("/") == false
+                                    if v.kind != "string" || (v.text != "bash" && ps == false) {
                                         return true
                                     }
                                 }
@@ -2312,7 +2301,18 @@ test "reaudit3 base url ipv6 env matcher collision" {
     // env var denylist
     assert valid_env_var("SUPERTOKEN_API_KEY")
     assert valid_env_var("ROUTERX_API_KEY")
-    assert valid_env_var("MY_PROVIDER_KEY")
+    // finding 12: credential-shaped names denied, presets exempt
+    assert valid_env_var("MY_PROVIDER_KEY") == false
+    assert valid_env_var("DATABASE_URL") == false
+    assert valid_env_var("REDIS_URL") == false
+    assert valid_env_var("SLACK_BOT_TOKEN") == false
+    assert valid_env_var("DISCORD_TOKEN") == false
+    assert valid_env_var("CUSTOM_TOKEN") == false
+    assert valid_env_var("CUSTOM_API_KEY") == false
+    assert valid_env_var("CUSTOM_PRIVATE_KEY") == false
+    assert valid_env_var("CUSTOM_PASSWORD") == false
+    assert valid_env_var("PROVIDER_API_KEY")
+    assert valid_env_var("MY_PROVIDER_CREDENTIAL_REF") == false
     assert valid_env_var("PATH") == false
     assert valid_env_var("HOME") == false
     assert valid_env_var("LD_PRELOAD") == false
@@ -2341,6 +2341,15 @@ test "reaudit3 base url ipv6 env matcher collision" {
     assert hook_status(zero_timeout).bad_options
     let ok_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":30}]}]}}"
     assert hook_status(ok_timeout).bad_options == false
+    // finding 14: mcp__ alone is not coverage; powershell shell
+    let mcp_bare = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    assert hook_status(mcp_bare).bad_matcher
+    let ps_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"powershell\"}]}]}}"
+    let win_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"C:\\\\tools\\\\bloodwall.exe hook\",\"shell\":\"powershell\"}]}]}}"
+    assert hook_status(win_hook).bad_options == false
+    assert hook_status(ps_hook).bad_options
+    let bash_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"bash\"}]}]}}"
+    assert hook_status(bash_hook).bad_options == false
     // provider collision states
     let p = preset("supertoken")
     if p is .Some(pr) {
@@ -2430,7 +2439,4 @@ test "reaudit5 release binary name recognition" {
             assert clean.contains("bloodwall-v") == false
         }
     }
-    // newest version sorts last
-    assert release_version_key("bloodwall-v0.10.0-linux-x86_64") > release_version_key("bloodwall-v0.2.0-linux-x86_64")
-    assert release_version_key("bloodwall") == ""
 }

@@ -55,18 +55,51 @@ pub fn ask(kind: str, reason: str) -> Decision {
 }
 
 fn parse_u64_or(s: str, fallback: u64) -> u64 {
-    let r: Option<u64> = try std.num.parse_u64(s.trim())
+    // TOML integers may carry underscore separators: 500_000.
+    let cleaned = s.trim().replace("_", "")
+    let r: Option<u64> = try std.num.parse_u64(cleaned)
     if r is .Some(n) {
         return n
     }
     fallback
 }
 
+// Strip a TOML trailing comment: a # outside any quoted string
+// ends the value, so `max_identical_calls = 3 # cap` parses and
+// a comment mentioning "off" can never flip a setting.
+fn strip_toml_comment(line: str) -> str {
+    let in_double = false
+    let in_single = false
+    let i: u64 = 0
+    while (i < line.len()) {
+        let b = line.byte(i)
+        if in_double {
+            if b == 92 {
+                i += 1
+            } else if b == 34 {
+                in_double = false
+            }
+        } else if in_single {
+            if b == 39 {
+                in_single = false
+            }
+        } else if b == 34 {
+            in_double = true
+        } else if b == 39 {
+            in_single = true
+        } else if b == 35 {
+            return line[0..i].clone()
+        }
+        i += 1
+    }
+    line.clone()
+}
+
 // Decimal USD to integer micro-USD ("2", "2.5", "2.50"); no
 // float money anywhere. More than 6 fraction digits, signs, or
 // junk keep the fallback instead of silently rounding a cap.
 pub fn parse_usd_micro(s: str, fallback: u64) -> u64 {
-    let text = s.trim()
+    let text = s.trim().replace("_", "")
     let whole: u64 = 0
     let frac: u64 = 0
     let frac_digits: u64 = 0
@@ -179,7 +212,8 @@ pub fn parse_config(text: str, move base: Config) -> Config {
     while (i < lines.len()) {
         let line_opt = lines.get_view(i)
         if line_opt is .Some(raw_line) {
-            let line = raw_line.trim()
+            let stripped_line = strip_toml_comment(raw_line.to_owned())
+            let line = stripped_line.trim()
             if line.len() > 0 && line.byte(0) != 35 && line.byte(0) != 91 {
                 let eq = try line.find("=")
                 if eq is .Ok(at) {
@@ -200,10 +234,16 @@ pub fn parse_config(text: str, move base: Config) -> Config {
                     } else if key == "warn_at_percent" {
                         cfg.warn_at_percent = parse_u64_or(value, cfg.warn_at_percent)
                     } else if key == "fail_closed" {
-                        cfg.fail_closed = value.starts_with("true")
+                        if value == "true" {
+                            cfg.fail_closed = true
+                        } else if value == "false" {
+                            cfg.fail_closed = false
+                        }
                     } else if key == "injection_mode" {
-                        // flag (default) | off. Unknown values keep flag.
-                        cfg.injection_off = value.contains("off")
+                        // flag (default) | off, exact quoted value
+                        // only: "coffee" or a comment must not
+                        // disable the check. Unknown keeps flag.
+                        cfg.injection_off = value == "\"off\"" || value == "'off'"
                     } else if key == "allow_paths" {
                         let paths = quoted_strings(value)
                         let j: u64 = 0
@@ -229,9 +269,15 @@ pub fn parse_config(text: str, move base: Config) -> Config {
 // un-deny .env reads (audit round 1, BW1-03). Relaxations belong
 // in the user's own ~/.bloodwall/config.toml.
 pub fn merge_project_config(move base: Config, project_text: str) -> Config {
-    let project = parse_config(project_text, move default_config())
+    // Presence-aware: sentinel defaults, so an empty (or partial)
+    // project file never resets the user's caps to the built-in
+    // defaults. Only keys the project actually sets can tighten.
+    let sentinel = default_config()
+    sentinel.max_identical_calls = std.u64.MAX
+    sentinel.warn_at_percent = std.u64.MAX
+    let project = parse_config(project_text, move sentinel)
     let cfg = base
-    if project.max_identical_calls > 0 && (cfg.max_identical_calls == 0 || project.max_identical_calls < cfg.max_identical_calls) {
+    if project.max_identical_calls != std.u64.MAX && project.max_identical_calls > 0 && (cfg.max_identical_calls == 0 || project.max_identical_calls < cfg.max_identical_calls) {
         cfg.max_identical_calls = project.max_identical_calls
     }
     if project.session_cap_tokens > 0 && (cfg.session_cap_tokens == 0 || project.session_cap_tokens < cfg.session_cap_tokens) {
@@ -242,7 +288,7 @@ pub fn merge_project_config(move base: Config, project_text: str) -> Config {
     }
     // tz_offset_hours is deliberately not merged: a shipped repo
     // file must not move the user's report day boundary.
-    if project.warn_at_percent > 0 && project.warn_at_percent < cfg.warn_at_percent {
+    if project.warn_at_percent != std.u64.MAX && project.warn_at_percent > 0 && project.warn_at_percent < cfg.warn_at_percent {
         cfg.warn_at_percent = project.warn_at_percent
     }
     if project.fail_closed {
@@ -746,6 +792,43 @@ fn deglob(path: str) -> str {
     path.clone()
 }
 
+// An id_* file is a key when it carries a known key name
+// (id_rsa, id_ed25519, ...) or no extension at all (id_deploy).
+// Source files that merely start with id_ (id_generator.py)
+// are code, not keys.
+fn is_id_key_file(base: str) -> bool {
+    if base.starts_with("id_") == false {
+        return false
+    }
+    let known: Vec<str> = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_xmss", "id_ecdsa_sk", "id_ed25519_sk"]
+    let i: u64 = 0
+    while (i < known.len()) {
+        let k = known.get_view(i)
+        if k is .Some(name) {
+            if base == name || base.starts_with("${name}.") ||
+                base.starts_with("${name}-") || base.starts_with("${name}_") {
+                return true
+            }
+        }
+        i += 1
+    }
+    if base.contains(".") == false {
+        return true
+    }
+    let source_ext: Vec<str> = [".py", ".rs", ".js", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".sh", ".pl", ".lua", ".swift", ".kt", ".scala", ".ex", ".erl", ".hs", ".ml"]
+    let j: u64 = 0
+    while (j < source_ext.len()) {
+        let e = source_ext.get_view(j)
+        if e is .Some(ext) {
+            if base.ends_with(ext) {
+                return false
+            }
+        }
+        j += 1
+    }
+    true
+}
+
 // 2 = deny credential, 1 = ask, 0 = ordinary path. Matching is
 // case-insensitive: .ENV is the same file on case-insensitive
 // filesystems and a clear intent signal everywhere else.
@@ -757,8 +840,13 @@ pub fn classify_path(normalized: str) -> u64 {
     let stripped = true
     while (stripped) {
         stripped = false
-        if cleaned.ends_with(".bak") || cleaned.ends_with(".old") || cleaned.ends_with(".orig") || cleaned.ends_with(".save") {
+        if cleaned.ends_with(".bak") || cleaned.ends_with(".old") || cleaned.ends_with(".orig") || cleaned.ends_with(".save") ||
+            cleaned.ends_with(".swp") || cleaned.ends_with(".swo") {
             cleaned = cleaned[0..cleaned.len() - 4].clone()
+            stripped = true
+        } else if cleaned.ends_with("~") && cleaned.len() > 1 {
+            // editor backup: .netrc~ copies .netrc
+            cleaned = cleaned[0..cleaned.len() - 1].clone()
             stripped = true
         } else if cleaned.ends_with(".backup") {
             cleaned = cleaned[0..cleaned.len() - 7].clone()
@@ -782,7 +870,10 @@ pub fn classify_path(normalized: str) -> u64 {
     if base.starts_with("id_") && base.ends_with(".pub") {
         return 0
     }
-    if base.starts_with(".env") || (base.ends_with(".env") && base.contains("=") == false) {
+    // .env with a boundary after it: .env, .env.local, prod.env
+    // and .envrc deny; .environment/.envoy are ordinary words.
+    if base == ".env" || base.starts_with(".env.") || base == ".envrc" ||
+        (base.ends_with(".env") && base.contains("=") == false) {
         return 2
     }
     if has_segment(cleaned, ".ssh") || has_segment(cleaned, ".gnupg") ||
@@ -790,10 +881,16 @@ pub fn classify_path(normalized: str) -> u64 {
         return 2
     }
     if cleaned.ends_with("/.aws/credentials") || cleaned == "/etc/shadow" ||
-        cleaned == "/etc/gshadow" || cleaned.contains("/proc/") && cleaned.ends_with("/environ") {
+        cleaned == "/etc/gshadow" || cleaned.starts_with("/etc/shadow-") ||
+        cleaned.starts_with("/etc/gshadow-") ||
+        cleaned.contains("/.aws/cli/cache/") || cleaned.ends_with("/.aws/cli/cache") ||
+        cleaned.contains("/proc/") && cleaned.ends_with("/environ") {
         return 2
     }
-    if base.ends_with(".pem") || base.starts_with("id_") {
+    if base == ".pgpass" || base == ".my.cnf" || base.ends_with(".keyring") {
+        return 2
+    }
+    if base.ends_with(".pem") || is_id_key_file(base) {
         return 2
     }
     if base.ends_with(".p12") || base.ends_with(".pfx") || base == ".git-credentials" ||
@@ -851,13 +948,29 @@ pub fn classify_path(normalized: str) -> u64 {
     0
 }
 
+// An allow entry matches the exact path or a directory
+// descendant at a segment boundary, never a sibling prefix
+// (/app/.env must not allow /app/.env.local) or mere
+// containment (/app must not allow /x/app/y). Relative entries
+// (.env.local, fixtures/) match at a boundary anywhere.
 pub fn path_allowed(normalized: str, cfg: Config) -> bool {
     let i: u64 = 0
     while (i < cfg.allow_paths.len()) {
         let p = cfg.allow_paths.get_view(i)
-        if p is .Some(allowed) {
-            if allowed.len() > 0 && normalized.contains(allowed) {
-                return true
+        if p is .Some(entry) {
+            let allowed = entry.trim().clone()
+            while (allowed.len() > 1 && allowed.ends_with("/")) {
+                allowed = allowed[0..allowed.len() - 1].clone()
+            }
+            if allowed.len() > 0 {
+                if allowed == "/" || normalized == allowed || normalized.starts_with("${allowed}/") {
+                    return true
+                }
+                if allowed.starts_with("/") == false &&
+                    (normalized.ends_with("/${allowed}") ||
+                     normalized.contains("/${allowed}/")) {
+                    return true
+                }
             }
         }
         i += 1
@@ -1432,12 +1545,18 @@ fn is_keyword(token: str) -> bool {
 }
 
 fn is_assignment(token: str) -> bool {
-    if token.starts_with("-") || basename(token) != token {
+    if token.starts_with("-") {
         return false
     }
     let eq = try token.find("=")
     if eq is .Ok(at) {
-        if at == 0 || at > 64 {
+        // NAME=value and NAME+=value (append). The value may
+        // contain slashes (f=/app/.env); only the name is checked.
+        let name_end = at
+        if at > 0 && token.byte(at - 1) == 43 {
+            name_end = at - 1
+        }
+        if name_end == 0 || name_end > 64 {
             return false
         }
         let first = token.byte(0)
@@ -1445,7 +1564,7 @@ fn is_assignment(token: str) -> bool {
             return false
         }
         let k: u64 = 1
-        while (k < at) {
+        while (k < name_end) {
             let c = token.byte(k)
             if bloodwall.redact.is_alnum(c) == false && c != 95 {
                 return false
@@ -1703,6 +1822,7 @@ fn secret_var_name(raw_name: str) -> bool {
     name.contains("api_key") || name.contains("apikey") ||
         name.contains("secret") || name.contains("token") ||
         name.contains("password") || name.contains("passwd") ||
+        name.contains("passphrase") || name.contains("pass_phrase") ||
         name.contains("credential") || name.contains("private") ||
         name.contains("access_key") || name == "auth" ||
         name.ends_with("_key") || name.starts_with("key_") || name == "key" ||
@@ -2076,11 +2196,14 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     if program != "echo" && program != "printf" && program != "print" &&
         program != "grep" && program != "egrep" && program != "fgrep" &&
         program != "rg" {
+        // The program word itself is not SQL: `truncate -s 0 f`
+        // runs the truncate program, not TRUNCATE TABLE.
+        let (sql_pidx, sql_pfound) = program_index(seg)
         let i: u64 = 0
         while (i < seg.tokens.len()) {
             let t = seg.tokens.get_cloned(i)
             if t is .Some(token) {
-                if sql_destructive_text(token) {
+                if (sql_pfound == false || i != sql_pidx) && sql_destructive_text(token) {
                     return ask("destructive", "bloodwall: destructive SQL detected. Confirm before running.")
                 }
             }
@@ -2106,6 +2229,17 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
 // The path a token explicitly references through = or @ syntax:
 // --file=.env, dd if=.env, curl -F file=@.env, --env-file=.env.
 // Returns "" when the token carries no such reference.
+// A grep pattern flag carries a regex, not a file:
+// grep --regexp=.env searches for the literal text .env.
+fn is_pattern_flag(program: str, token: str) -> bool {
+    if program != "grep" && program != "egrep" && program != "fgrep" && program != "rg" {
+        return false
+    }
+    token.starts_with("--regexp=") || token.starts_with("--regex=") ||
+        token.starts_with("--pattern=") || token == "--regexp" ||
+        token == "--regex" || token == "--pattern" || token == "-e"
+}
+
 fn explicit_ref(token: str) -> str {
     let eq = try token.find("=")
     if eq is .Ok(at) {
@@ -2133,19 +2267,49 @@ fn is_interpreter(program: str) -> bool {
         program == "lua" || program == "deno" || program == "bun"
 }
 
+// A .env reference with a boundary after it (end, dot-suffix,
+// quote, separator): .environment/.envoy do not count, .envrc
+// does. Template spellings (.env.example) do not count either.
+fn contains_env_ref(lowered: str) -> bool {
+    if lowered.contains(".envrc") {
+        return true
+    }
+    let i: u64 = 0
+    while (i + 4 <= lowered.len()) {
+        if lowered[i..i + 4] == ".env" {
+            let after = i + 4
+            if after >= lowered.len() {
+                return true
+            }
+            let b = lowered.byte(after)
+            if b == 46 {
+                // .env.<suffix>, but not the template spellings
+                let end = after + 1
+                while (end < lowered.len() && lowered.byte(end) != 34 &&
+                    lowered.byte(end) != 39 && lowered.byte(end) != 96) {
+                    end += 1
+                }
+                let base = lowered[i..end]
+                if base != ".env.example" && base != ".env.sample" && base != ".env.template" {
+                    return true
+                }
+            } else if bloodwall.redact.is_alnum(b) == false && b != 95 && b != 45 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 // Inline interpreter code that names a credential path. Ask, not
 // deny: the code may only mention the path, but it must not run
 // unseen either (audit round 1, BW1-04).
 fn code_references_credential(code: str) -> bool {
     let lowered = lower_str(code)
-    if lowered.contains(".env.example") && lowered.contains(".env") {
-        // fall through: other references may still exist
-    }
     lowered.contains("/.ssh/") || lowered.contains("id_rsa") ||
         lowered.contains("id_ed25519") || lowered.contains(".aws/credentials") ||
-        lowered.contains(".git-credentials") ||
-        (lowered.contains(".env") && lowered.contains(".env.example") == false) ||
-        lowered.contains(".env.local") || lowered.contains(".env.production")
+        lowered.contains(".git-credentials") || contains_env_ref(lowered)
 }
 
 // Cheap pre-filter: a token with no dot, slash or underscore
@@ -2181,12 +2345,13 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
     if parsed.ok == false {
         return out
     }
-    let assigns = augment_substitution_assigns(parsed.segments, collect_assigns(parsed.segments))
-    let segments = resolve_all(parsed.segments, assigns)
+    let snapshots = segment_snapshots(parsed.segments)
+    let segments = resolve_all(parsed.segments, snapshots)
     let i: u64 = 0
     while (i < segments.len()) {
         let seg_opt = segments.get_view(i)
         if seg_opt is .Some(seg) {
+            let assigns = snapshot_at(snapshots, i)
             let program = program_name(seg)
             let (pidx, pfound) = program_index(seg)
             if depth < 3 {
@@ -2244,11 +2409,24 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
                 }
             }
             let reader = is_reader(program) || program == "curl" || program == "wget"
+            let options = true
+            let pattern_pending = false
             let j: u64 = 0
             while (j < seg.tokens.len()) {
                 let t = seg.tokens.get_cloned(j)
                 if t is .Some(token) {
                     let after_herestring = false
+                    let skip_pattern = pattern_pending
+                    pattern_pending = false
+                    if skip_pattern == false && options && pfound && j > pidx {
+                        if token == "--" {
+                            options = false
+                            skip_pattern = true
+                        } else if is_pattern_flag(program, token) {
+                            pattern_pending = token.contains("=") == false
+                            skip_pattern = true
+                        }
+                    }
                     if j > 0 {
                         let prev_opt = seg.tokens.get_cloned(j - 1)
                         if prev_opt is .Some(prev_tok) {
@@ -2258,9 +2436,11 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
                         }
                     }
                     let ref_path = explicit_ref(token)
-                    if ref_path.len() > 0 && token.contains("=") && (token.starts_with("-") || token.contains("=@") || program == "dd" || program == "curl" || program == "wget") {
+                    if skip_pattern {
+                        // grep pattern text, not a file read
+                    } else if ref_path.len() > 0 && token.contains("=") && (token.starts_with("-") || token.contains("=@") || program == "dd" || program == "curl" || program == "wget") {
                         out.push(ref_path)
-                    } else if reader && after_herestring == false && token.starts_with("-") == false &&
+                    } else if reader && after_herestring == false && (options == false || token.starts_with("-") == false) &&
                         token != ">" && token != "<" && token != "<<<" &&
                         token != "<(" && token != ">(" && (pfound == false || j > pidx) {
                         // expand a variable path so symlink
@@ -2384,16 +2564,33 @@ fn flag_attached_ref(token: str) -> str {
     ""
 }
 
-// Substitute $NAME and ${NAME} from assignments seen in the
-// command, so concatenation resolves: x=.e; y=nv; cat $x$y and
-// cat ${x}nv both name .env (re-audit 3). Unknown variables are
-// left as-is; ${NAME:-default} forms keep their existing path.
-// A few rounds resolve chained values (a=$b, b=.env).
-fn expand_vars(token: str, assigns: Vec<str>) -> str {
-    expand_vars_depth(token, assigns, 0)
+// Substitute $NAME and ${NAME} from assignments in effect at
+// this point in the command, so concatenation resolves:
+// x=.e; y=nv; cat $x$y and cat ${x}nv both name .env
+// (re-audit 3). Unknown variables are left as-is;
+// ${NAME:-default} forms keep their existing path. A few
+// rounds resolve chained values (a=$b, b=.env).
+//
+// Total work is bounded: branching values (v1=$v0$v0... x50,
+// v2=$v1$v1... x50, ...) expand exponentially without a shared
+// budget, stalling the hook for seconds. Every substitution
+// charges the shared counter and the output is capped; on
+// exceeding either, expansion is unresolved (the sentinel
+// below, which still contains $) and callers ask instead of
+// hanging or allowing.
+fn expansion_limit_sentinel() -> str {
+    "$$__bloodwall_expansion_limit__"
 }
 
-fn expand_vars_depth(token: str, assigns: Vec<str>, depth: u64) -> str {
+fn expand_vars(token: str, assigns: Vec<str>) -> str {
+    let budget = std.bytes.Bytes.new()
+    expand_vars_depth(token, assigns, 0, mut budget)
+}
+
+fn expand_vars_depth(token: str, assigns: Vec<str>, depth: u64, mut budget: std.bytes.Bytes) -> str {
+    if budget.len() > 128 {
+        return expansion_limit_sentinel()
+    }
     if depth > 4 || token.contains("$") == false {
         return token.clone()
     }
@@ -2401,6 +2598,9 @@ fn expand_vars_depth(token: str, assigns: Vec<str>, depth: u64) -> str {
     let changed = false
     let i: u64 = 0
     while (i < token.len()) {
+        if budget.len() > 128 || out.len() > 4096 {
+            return expansion_limit_sentinel()
+        }
         if token.byte(i) == 36 && i + 1 < token.len() {
             let braced = token.byte(i + 1) == 123
             let name_start = if braced { i + 2 } else { i + 1 }
@@ -2468,37 +2668,24 @@ fn expand_vars_depth(token: str, assigns: Vec<str>, depth: u64) -> str {
             }
             if name_end > name_start && after > name_start {
                 let name = token[name_start..name_end].clone()
-                // Last assignment wins, like the shell.
-                let value = ""
-                let found = false
-                let vi: u64 = 0
-                while (vi < assigns.len()) {
-                    let a = assigns.get_cloned(vi)
-                    if a is .Some(assign) {
-                        let eq = try assign.find("=")
-                        if eq is .Ok(at) {
-                            if assign[0..at] == name {
-                                value = assign[at + 1..assign.len()].clone()
-                                found = true
-                            }
-                        }
+                let (value, found) = lookup_assign(assigns, name)
+                if found || op_kind == 1 {
+                    budget.push_byte(1)
+                    if budget.len() > 128 {
+                        return expansion_limit_sentinel()
                     }
-                    vi += 1
-                }
-                if found {
                     // Expand the value on its own before splicing:
                     // b=$a with ${b}nv must not reparse as $anv.
-                    if op_kind == 2 {
-                        out.push_str(expand_vars_depth(op_word, assigns, depth + 1))
+                    let piece = ""
+                    if found && op_kind != 2 {
+                        piece = expand_vars_depth(value, assigns, depth + 1, mut budget)
                     } else {
-                        out.push_str(expand_vars_depth(value, assigns, depth + 1))
+                        piece = expand_vars_depth(op_word, assigns, depth + 1, mut budget)
                     }
-                    changed = true
-                    i = after
-                    continue
-                }
-                if op_kind == 1 {
-                    out.push_str(expand_vars_depth(op_word, assigns, depth + 1))
+                    if piece == expansion_limit_sentinel() || out.len() + piece.len() > 4096 {
+                        return expansion_limit_sentinel()
+                    }
+                    out.push_str(piece)
                     changed = true
                     i = after
                     continue
@@ -2526,26 +2713,163 @@ fn expand_vars_depth(token: str, assigns: Vec<str>, depth: u64) -> str {
 
 // ---- re-audit 5: unresolved programs, inline code, hops ----
 
-fn collect_assigns(segments: Vec<Segment>) -> Vec<str> {
-    let assigns: Vec<str> = []
+// Record one assignment into an effective-value list
+// ("name=value", one entry per name). The value is expanded
+// against the assignments in effect before it, like the shell:
+// a=.e; b=$a; a=foo leaves b as .e. NAME+=value appends to the
+// previous effective value: f=.e; f+=nv names .env.
+fn record_assign(assigns: Vec<str>, token: str) -> Vec<str> {
+    let out = assigns.clone()
+    let eq_opt = try token.find("=")
+    if eq_opt is .Err(_) {
+        return out
+    }
+    let eq: u64 = 0
+    if eq_opt is .Ok(at) {
+        eq = at
+    }
+    let append = eq > 0 && token.byte(eq - 1) == 43
+    let name_end = if append { eq - 1 } else { eq }
+    let name = token[0..name_end].clone()
+    let raw_value = token[eq + 1..token.len()].clone()
+    let expanded = expand_vars(raw_value, assigns)
+    let value = expanded.clone()
+    if append {
+        let (old, found_old) = lookup_assign(assigns, name)
+        if found_old {
+            if old == expansion_limit_sentinel() || expanded == expansion_limit_sentinel() ||
+                old.len() + expanded.len() > 4096 {
+                value = expansion_limit_sentinel()
+            } else {
+                value = "${old}${expanded}"
+            }
+        }
+    }
+    let entry = "${name}=${value}"
     let i: u64 = 0
-    while (i < segments.len()) {
-        let seg_opt = segments.get_view(i)
-        if seg_opt is .Some(seg) {
-            let j: u64 = 0
-            while (j < seg.tokens.len()) {
-                let t = seg.tokens.get_cloned(j)
-                if t is .Some(token) {
-                    if is_assignment(token) {
-                        assigns.push(token)
-                    }
+    while (i < out.len()) {
+        let a = out.get_cloned(i)
+        if a is .Some(existing) {
+            let eeq = try existing.find("=")
+            if eeq is .Ok(at) {
+                if existing[0..at] == name {
+                    out[i] = entry
+                    return out
                 }
-                j += 1
             }
         }
         i += 1
     }
-    assigns
+    out.push(entry)
+    out
+}
+
+// Assignments in effect for each segment, in execution order.
+// A segment sees assignments from earlier bare-assignment and
+// export/declare segments plus its own prefix assignments
+// (F=.env cat $F); a later reassignment must not rewrite an
+// earlier use: f=.env; cat $f; f=foo still reads .env, and
+// x=rm; $x -rf src; x=echo still runs rm.
+fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
+    let (snapshots, _) = collect_snapshots(segments, [], 0)
+    snapshots
+}
+
+fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (Vec<Vec<str>>, Vec<str>) {
+    let snapshots: Vec<Vec<str>> = []
+    let evolving = initial.clone()
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let seg_opt = segments.get_view(i)
+        if seg_opt is .Some(seg) {
+            let (pidx, pfound) = program_index(seg)
+            let prefix_end = if pfound { pidx } else { seg.tokens.len() }
+            let use_assigns = evolving.clone()
+            let j: u64 = 0
+            while (j < prefix_end) {
+                let t = seg.tokens.get_cloned(j)
+                if t is .Some(token) {
+                    if is_assignment(token) {
+                        use_assigns = record_assign(use_assigns, token)
+                    }
+                }
+                j += 1
+            }
+            snapshots.push(use_assigns.clone())
+            if pfound == false {
+                // Bare assignments persist. x=$(echo .env): the
+                // substitution segment prints the value, so the
+                // effective assignment carries it.
+                let augmented = ""
+                if seg.tokens.len() == 1 && i + 1 < segments.len() {
+                    let t = seg.tokens.get_cloned(0)
+                    let next_opt = segments.get_view(i + 1)
+                    if t is .Some(token) {
+                        if next_opt is .Some(next_seg) {
+                            if next_seg.from_substitution && is_assignment(token) && token.ends_with("=") {
+                                let next_program = program_name(next_seg)
+                                if next_program == "echo" || next_program == "printf" {
+                                    let (nidx, nfound) = program_index(next_seg)
+                                    if nfound && nidx + 2 == next_seg.tokens.len() {
+                                        let value_opt = next_seg.tokens.get_cloned(nidx + 1)
+                                        if value_opt is .Some(value) {
+                                            if value.starts_with("-") == false {
+                                                augmented = "${token}${value}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if augmented.len() > 0 {
+                    evolving = record_assign(evolving, augmented)
+                } else {
+                    evolving = use_assigns
+                }
+            } else {
+                let resolved = resolve_segment(seg, use_assigns)
+                let program = program_name(resolved)
+                let (arg_idx, _) = program_index(resolved)
+                if program == "eval" && depth < 4 {
+                    let code = expand_vars(join_raw_from(resolved, arg_idx + 1), use_assigns)
+                    if code.len() > 0 && code.contains("$") == false {
+                        let inner = tokenize(code)
+                        if inner.ok {
+                            let (_, updated) = collect_snapshots(inner.segments, evolving, depth + 1)
+                            evolving = updated
+                        }
+                    }
+                } else if program == "export" || program == "declare" ||
+                    program == "typeset" || program == "readonly" ||
+                    program == "local" {
+                    let k = arg_idx + 1
+                    while (k < resolved.tokens.len()) {
+                        let t = resolved.tokens.get_cloned(k)
+                        if t is .Some(token) {
+                            if is_assignment(token) {
+                                evolving = record_assign(evolving, token)
+                            }
+                        }
+                        k += 1
+                    }
+                }
+            }
+        } else {
+            snapshots.push(evolving.clone())
+        }
+        i += 1
+    }
+    (snapshots, evolving)
+}
+
+fn snapshot_at(snapshots: Vec<Vec<str>>, index: u64) -> Vec<str> {
+    let s = snapshots.get_cloned(index)
+    if s is .Some(assigns) {
+        return assigns
+    }
+    []
 }
 
 fn lookup_assign(assigns: Vec<str>, name: str) -> (str, bool) {
@@ -2774,13 +3098,13 @@ fn resolve_segment(seg: Segment, assigns: Vec<str>) -> Segment {
 // When the following segment cannot stand alone (flag-first,
 // credential-path-first, variable-first) and the previous
 // segment prints one program name, judge them together (A5-3).
-fn resolve_all(segments: Vec<Segment>, assigns: Vec<str>) -> Vec<Segment> {
+fn resolve_all(segments: Vec<Segment>, snapshots: Vec<Vec<str>>) -> Vec<Segment> {
     let out: Vec<Segment> = []
     let i: u64 = 0
     while (i < segments.len()) {
         let seg_opt = segments.get_cloned(i)
         if seg_opt is .Some(seg) {
-            let resolved = resolve_segment(seg, assigns)
+            let resolved = resolve_segment(seg, snapshot_at(snapshots, i))
             let (idx, found) = program_index(resolved)
             if found && out.len() > 0 && resolved.pipe_from_prev == false {
                 let first_opt = resolved.tokens.get_cloned(idx)
@@ -3197,52 +3521,16 @@ fn piped_code_text(seg: Segment) -> str {
 }
 
 
-// x=$(echo .env) assigns the printed word: record it so later
-// cat $x / $x -rf src resolve like a literal assignment.
-fn augment_substitution_assigns(segments: Vec<Segment>, assigns: Vec<str>) -> Vec<str> {
-    let out = assigns.clone()
-    let i: u64 = 0
-    while (i + 1 < segments.len()) {
-        let seg_opt = segments.get_view(i)
-        let next_opt = segments.get_view(i + 1)
-        if seg_opt is .Some(seg) {
-            if next_opt is .Some(next_seg) {
-                if next_seg.from_substitution && seg.tokens.len() == 1 {
-                    let t = seg.tokens.get_cloned(0)
-                    if t is .Some(token) {
-                        if is_assignment(token) && token.ends_with("=") {
-                            let next_program = program_name(next_seg)
-                            if next_program == "echo" || next_program == "printf" {
-                                let (nidx, nfound) = program_index(next_seg)
-                                if nfound && nidx + 2 == next_seg.tokens.len() {
-                                    let value_opt = next_seg.tokens.get_cloned(nidx + 1)
-                                    if value_opt is .Some(value) {
-                                        if value.starts_with("-") == false {
-                                            out.push("${token}${value}")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        i += 1
-    }
-    out
-}
-
 fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64) -> Decision {
     let parsed = tokenize(command)
     if parsed.ok == false {
         return ask("unparseable", "bloodwall could not tokenize this command with confidence, so it needs your confirmation instead of running unseen.")
     }
-    // Variable assignments anywhere in the command, for
-    // indirection resolution: F=.env; cat $F (BW4-02), and
-    // program resolution x=rm; $x -rf src (A5-3).
-    let assigns = augment_substitution_assigns(parsed.segments, collect_assigns(parsed.segments))
-    let segments = resolve_all(parsed.segments, assigns)
+    // Assignments in effect at each segment, in execution
+    // order, for indirection resolution: F=.env; cat $F
+    // (BW4-02), and program resolution x=rm; $x -rf src (A5-3).
+    let snapshots = segment_snapshots(parsed.segments)
+    let segments = resolve_all(parsed.segments, snapshots)
     // Cross-segment download execution (A5-6): process
     // substitution feeding a shell/interpreter/eval, spaced or
     // not: sh <( curl ... ), source <(curl ...), curl > >(sh).
@@ -3284,10 +3572,26 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
     while (i < segments.len()) {
         let seg_opt = segments.get_cloned(i)
         if seg_opt is .Some(seg) {
+            let assigns = snapshot_at(snapshots, i)
             let program = program_name(seg)
             let ptoken = program_token(seg)
             let (pidx, pfound) = program_index(seg)
             let mention = is_mention_program(program)
+            // Expansion over the work budget is unresolved:
+            // ask, never hang and never allow unseen.
+            if ask_decision.action == ALLOW {
+                let ej: u64 = 0
+                while (ej < seg.tokens.len() && ask_decision.action == ALLOW) {
+                    let et = seg.tokens.get_cloned(ej)
+                    if et is .Some(token) {
+                        if token.contains("$") &&
+                            expand_vars(token, assigns) == expansion_limit_sentinel() {
+                            ask_decision = ask("unparseable", "bloodwall: variable expansion in this command is too large to resolve safely. Confirm before running.")
+                        }
+                    }
+                    ej += 1
+                }
+            }
             // Heredoc body judging (A5-5): code for a shell or
             // interpreter, SQL for a SQL client, plain data for
             // cat/tee/unknown programs. Unquoted bodies also
@@ -3361,6 +3665,9 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
             // literal code recurses, download substitution asks,
             // an unresolved variable asks, known shell-hook
             // generators (ssh-agent/direnv) pass.
+            if program == "eval" && depth >= 4 && ask_decision.action == ALLOW {
+                ask_decision = ask("destructive", "bloodwall: nested eval exceeds the analysis limit. Confirm before running.")
+            }
             if program == "eval" && depth < 4 {
                 if pfound == false || pidx + 1 >= seg.tokens.len() {
                     if has_download {
@@ -3611,11 +3918,24 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
             // above, and echo $(cat .env) denies via its inner
             // segment.
             if mention == false {
+                let options = true
+                let pattern_pending = false
                 let j: u64 = 0
                 while (j < seg.tokens.len()) {
                     let t = seg.tokens.get_cloned(j)
                     if t is .Some(token) {
                         let after_herestring = false
+                        let skip_pattern = pattern_pending
+                        pattern_pending = false
+                        if skip_pattern == false && options && pfound && j > pidx {
+                            if token == "--" {
+                                options = false
+                                skip_pattern = true
+                            } else if is_pattern_flag(program, token) {
+                                pattern_pending = token.contains("=") == false
+                                skip_pattern = true
+                            }
+                        }
                         if j > 0 {
                             let prev_tok_opt = seg.tokens.get_cloned(j - 1)
                             if prev_tok_opt is .Some(prev_tok) {
@@ -3625,7 +3945,8 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                             }
                         }
                         if token != ">" && token != "<" && token != "<<<" &&
-                            token != "<(" && token != ">(" && after_herestring == false {
+                            token != "<(" && token != ">(" && after_herestring == false &&
+                            skip_pattern == false {
                             // Explicit file reference via =/@ is a read
                             // regardless of the program (curl upload,
                             // grep --file=, dd if=).
@@ -3668,7 +3989,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                             if token.contains("$") {
                                 // ${x:-.env} / ${x:=.env} default value
                                 let lowered_tok = lower_str(token)
-                                if lowered_tok.contains(".env") || lowered_tok.contains(".ssh") ||
+                                if contains_env_ref(lowered_tok) || lowered_tok.contains(".ssh") ||
                                     lowered_tok.contains("credential") {
                                     candidates.push(".env")
                                 }
@@ -3754,7 +4075,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                                     ask_decision = ask("credential-path", "bloodwall: this glob can match hidden files including credentials. Confirm before running.")
                                 }
                             }
-                            if token.starts_with("-") == false && token_might_be_credential(token) {
+                            if (options == false || token.starts_with("-") == false) && token_might_be_credential(token) {
                                 let normalized = normalize_path(token, cwd, home)
                                 if path_allowed(normalized, cfg) == false {
                                     let level = classify_path(normalized)
@@ -4323,4 +4644,130 @@ test "reaudit5 destructive breadth" {
     assert decide_bash("kill -TERM 1234", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("echo \"drop table users\"", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("grep -r \"drop table\" docs", "/app", "/home/u", cfg).action == ALLOW
+}
+
+test "fix assignment order and append" {
+    let cfg = default_config()
+    let d = "$"
+    // Later reassignment must not rewrite an earlier use.
+    assert decide_bash("f=.env; cat ${d}f; f=foo", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("x=rm; ${d}x -rf src; x=echo", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("f=.e; f+=nv; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("f=.env; f=foo; cat ${d}f", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("x=echo; ${d}x hi; x=rm", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("a=.e; b=${d}a; a=foo; cat ${d}{b}nv", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("export f=.env; cat ${d}f; export f=foo", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("f=READ; f+=ME.md; cat ${d}f", "/app", "/home/u", cfg).action == ALLOW
+}
+
+test "fix expansion budget bounded" {
+    let cfg = default_config()
+    let d = "$"
+    // Branching values: each level references the previous 50x.
+    // Unbounded this is 50^4 expansions; bounded it asks fast.
+    let assigns: Vec<str> = ["v0=aaaaaaaaaa"]
+    let level: u64 = 1
+    while (level <= 4) {
+        let refs = ""
+        let k: u64 = 0
+        while (k < 50) {
+            refs = "${refs}${d}v${level - 1}"
+            k += 1
+        }
+        assigns.push("v${level}=${refs}")
+        level += 1
+    }
+    assert expand_vars("${d}v4", assigns) == expansion_limit_sentinel()
+    let limited = record_assign(assigns, "x=${d}v4")
+    let appended = record_assign(limited, "x+=suffix")
+    assert expand_vars("${d}x", appended) == expansion_limit_sentinel()
+    assert expand_vars("${d}v1", assigns).len() == 500
+    let refs0 = ""
+    let k: u64 = 0
+    while (k < 50) {
+        refs0 = "${refs0}${d}v0"
+        k += 1
+    }
+    let cmd = "v0=aaaaaaaaaa; v1=${refs0}; cat ${d}v1"
+    assert decide_bash(cmd, "/app", "/home/u", cfg).action == ALLOW
+    let big = "v0=aaaaaaaaaa; v1=${refs0}; v2=${d}v1${d}v1${d}v1${d}v1${d}v1${d}v1${d}v1${d}v1${d}v1${d}v1; cat ${d}v2"
+    assert decide_bash(big, "/app", "/home/u", cfg).action == ASK
+}
+
+test "fix allow paths boundary" {
+    let cfg = parse_config("allow_paths = [\"/app/.env\", \"/srv/fixtures\", \".env.local\"]", move default_config())
+    assert decide_read_path("/app/.env", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_read_path("/app/.env.local", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_read_path("/srv/fixtures/.env", "/app", "/home/u", cfg).action == ALLOW
+    // Sibling prefix and containment do not match.
+    let cfg2 = parse_config("allow_paths = [\"/app/.env\"]", move default_config())
+    assert decide_read_path("/app/.env.local", "/app", "/home/u", cfg2).action == DENY
+    let cfg3 = parse_config("allow_paths = [\"/app\"]", move default_config())
+    assert decide_read_path("/x/app/.env", "/app", "/home/u", cfg3).action == DENY
+    assert decide_read_path("/app2/.env", "/app", "/home/u", cfg3).action == DENY
+    assert decide_read_path("/app/.env", "/app", "/home/u", cfg3).action == ALLOW
+    let cfg4 = parse_config("allow_paths = [\"fixtures\"]", move default_config())
+    assert decide_read_path("/app/fixtures-evil/.env", "/app", "/home/u", cfg4).action == DENY
+    assert decide_read_path("/app/myfixtures/.env", "/app", "/home/u", cfg4).action == DENY
+    assert decide_read_path("/app/fixtures/.env", "/app", "/home/u", cfg4).action == ALLOW
+}
+
+test "fix config comments exact values presence merge" {
+    let coffee = parse_config("injection_mode = \"coffee\"", move default_config())
+    assert coffee.injection_off == false
+    let commented = parse_config("injection_mode = \"flag\" # off", move default_config())
+    assert commented.injection_off == false
+    let off = parse_config("injection_mode = \"off\" # disable", move default_config())
+    assert off.injection_off
+    let caps = parse_config("max_identical_calls = 3 # cap\nsession_cap_tokens = 1_000_000 # tokens\nwarn_at_percent = 75 # warn", move default_config())
+    assert caps.max_identical_calls == 3
+    assert caps.session_cap_tokens == 1000000
+    assert caps.warn_at_percent == 75
+    let user = parse_config("max_identical_calls = 10\nwarn_at_percent = 90", move default_config())
+    let merged_empty = merge_project_config(move user, "")
+    assert merged_empty.max_identical_calls == 10
+    assert merged_empty.warn_at_percent == 90
+    let user2 = parse_config("max_identical_calls = 10\nwarn_at_percent = 90", move default_config())
+    let merged_tight = merge_project_config(move user2, "max_identical_calls = 2\nwarn_at_percent = 50")
+    assert merged_tight.max_identical_calls == 2
+    assert merged_tight.warn_at_percent == 50
+    let user3 = parse_config("max_identical_calls = 2\nwarn_at_percent = 50", move default_config())
+    let merged_loose = merge_project_config(move user3, "max_identical_calls = 10\nwarn_at_percent = 90")
+    assert merged_loose.max_identical_calls == 2
+    assert merged_loose.warn_at_percent == 50
+}
+
+test "fix credential paths and fp boundaries" {
+    let cfg = default_config()
+    assert decide_read_path("/home/u/.pgpass", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.my.cnf", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/etc/shadow-", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/etc/shadow-20240101", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/etc/gshadow-", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.netrc~", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.netrc.swp", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/app/.env.swp", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.local/share/keyrings/login.keyring", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.aws/cli/cache/abc123.json", "/app", "/home/u", cfg).action == DENY
+    // False positives stay allowed.
+    assert decide_read_path("/app/.environment", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_read_path("/app/.envoy", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_read_path("/app/.envrc", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/app/id_generator.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_read_path("/app/id_rsa.py", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.ssh/id_deploy", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("grep --regexp=.env README.md", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -e .env README.md", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep --file=.env README.md", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("grep -e -e .env", "/app", "/home/u", cfg).action == DENY
+    assert bash_reader_paths("grep -e -e .env").len() == 1
+    assert decide_bash("grep -- -e .env", "/app", "/home/u", cfg).action == DENY
+    assert contains_env_ref("open('.env.sample.local')")
+    assert contains_env_ref("open('.env.sample')") == false
+    let d = "$"
+    assert decide_bash("c=export; ${d}c f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("eval f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("grep -e pattern .env", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("truncate -s 0 app.log", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("psql -c \"truncate table users\"", "/app", "/home/u", cfg).action == ASK
 }
