@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bloodwall completions <bash|zsh|fish|powershell>` prints a
+  shell completion script for the full CLI surface, and a man
+  page ships at `man/bloodwall.1`.
+
 - Injection flagging (flag-only): PostToolUse scores tool output
   on weighted signals after redaction; score 5+ adds an
   untrusted-content warning and a `quarantine` event, content
