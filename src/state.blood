@@ -49,6 +49,26 @@ pub fn user_home() -> str needs { std.sys.Env } {
     ""
 }
 
+// Missing vs unreadable must never merge (re-audit 1, C1): an
+// invalid-UTF8 settings file read as "absent" was overwritten
+// without backup. status: "missing" | "ok" | "unreadable".
+pub struct ReadState {
+    pub status: str
+    pub text: str
+}
+
+pub fn read_state(path: str) -> ReadState needs { std.sys.Fs } {
+    let info = path_info(path)
+    if info.kind == "missing" {
+        return ReadState { status: "missing", text: "" }
+    }
+    let result: Option<str> = try std.sys.Fs.read_text(path)
+    if result is .Some(text) {
+        return ReadState { status: "ok", text: text }
+    }
+    ReadState { status: "unreadable", text: "" }
+}
+
 pub fn read_opt(path: str) -> Option<str> needs { std.sys.Fs } {
     let result: Option<str> = try std.sys.Fs.read_text(path)
     if result is .Some(text) {

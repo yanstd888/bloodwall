@@ -229,7 +229,16 @@ pub fn shape_known(tool_name: str, raw: str) -> bool {
     if tool_name.starts_with("mcp__") {
         return first == 91 || first == 34
     }
-    false
+    // Any other tool (Grep, WebFetch, future tools): redaction is
+    // textual and shape-preserving, so an object/array/string
+    // response can be redacted without a recorded fixture
+    // (re-audit 1; closes the Grep/WebFetch fail-open residual).
+    // Image payloads are excluded: base64 image data must not be
+    // rewritten by the encoded-blob matcher.
+    if raw.contains("\"type\":\"image\"") || raw.contains("\"type\": \"image\"") {
+        return false
+    }
+    first == 123 || first == 91 || first == 34
 }
 
 pub fn context_note(kinds: Vec<str>) -> str {
@@ -500,8 +509,20 @@ pub fn json_escape(text: str) -> str {
             out.push_byte(b)
         } else if b == 10 {
             out.push_str("\\n")
+        } else if b == 9 {
+            out.push_str("\\t")
+        } else if b == 13 {
+            out.push_str("\\r")
+        } else if b == 8 {
+            out.push_str("\\b")
+        } else if b == 12 {
+            out.push_str("\\f")
         } else if b < 32 {
-            out.push_byte(32)
+            // \u00XX, never a lossy space (re-audit 1, H5)
+            let hex = "0123456789abcdef"
+            out.push_str("\\u00")
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
         } else {
             out.push_byte(b)
         }
@@ -564,7 +585,7 @@ test "clean broken unknown and pretooluse fail open" {
     assert process(fx("{\"tool_response\":{\"stdout\":\"sk_li","ve_abcdefghijklmnopqrstuvwx\"")) is .None
     assert process("not json") is .None
     assert process("") is .None
-    assert process(fx("{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Grep\",\"tool_response\":\"sk_li","ve_abcdefghijklmnopqrstuvwx\"}")) is .None
+    assert process(fx("{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Grep\",\"tool_response\":\"sk_li","ve_abcdefghijklmnopqrstuvwx\"}")) is .Some(_)
     assert process(fx("{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_response\":{\"stdout\":\"sk_li","ve_abcdefghijklmnopqrstuvwx\"}}")) is .None
     assert process("{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\"}") is .None
 }

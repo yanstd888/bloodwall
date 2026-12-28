@@ -268,8 +268,35 @@ fn is_dir(path: str) -> bool needs { std.sys.Fs } {
 }
 
 fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
-    let result = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text))
-    result is .Ok(_)
+    write_text_file_mode(path, text, 384)
+}
+
+// Settings/config/backup writes are owner-only (0600) unless the
+// existing file is stricter (re-audit 1, H6): write_atomic's
+// default mode widened a 0600 settings file to umask default.
+fn write_text_file_mode(path: str, text: str, mode: u64) -> bool needs { std.sys.Fs } {
+    let created = try std.sys.AtomicFile.create(path, mode.to_u32())
+    let .Ok(file) = created else {
+        return false
+    }
+    let written = try std.sys.AtomicFile.write_all(file, std.bytes.of_str(text))
+    if written is .Ok(_) {
+        let committed = try std.sys.AtomicFile.commit(move file)
+        return committed is .Ok(_)
+    }
+    std.sys.AtomicFile.abort(move file)
+    false
+}
+
+fn existing_mode(path: str) -> u64 needs { std.sys.Fs } {
+    let info = state.path_info(path)
+    if info.kind == "file" && info.mode % 512 > 0 {
+        let m = info.mode % 512
+        if m < 384 {
+            return m
+        }
+    }
+    384
 }
 
 // Advisory lock serializing mutating commands (init/setup/scan):
@@ -1011,17 +1038,27 @@ fn has_flag(args: Vec<str>, name: str) -> bool {
     false
 }
 
-fn cwd_path() -> str needs { std.sys.Env } {
+fn cwd_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    // PWD is only trusted when it names the same directory as
+    // "." (re-audit 1, H7): a spoofed PWD redirected project
+    // init into a victim directory.
     let pwd = std.sys.Env.var("PWD")
     if pwd is .Some(dir) {
         if dir.len() > 0 {
-            return dir
+            let here = state.file_identity(".")
+            let claimed = state.file_identity(dir)
+            if here.len() > 0 && here == claimed {
+                return dir
+            }
+            if here.len() == 0 {
+                return dir
+            }
         }
     }
     "."
 }
 
-fn settings_path(project: bool) -> str needs { std.sys.Env } {
+fn settings_path(project: bool) -> str needs { std.sys.Env, std.sys.Fs } {
     if project {
         return "${cwd_path()}/.claude/settings.json"
     }
@@ -1117,17 +1154,21 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let remove = has_flag(args, "--remove")
     let json_out = has_flag(args, "--json")
     let path = settings_path(project)
+    if state.is_symlink(parent_dir(path)) {
+        std.sys.Stdio.eprintln("bloodwall: ${parent_dir(path)} is a symlink; refusing to write through it into another directory.\n")
+        return 2
+    }
     if state.is_symlink(path) {
         std.sys.Stdio.eprintln("bloodwall: ${path} is a symlink; refusing to replace it with a regular file. Point init at the real file or replace the link yourself.\n")
         return 2
     }
-    let existing = state.read_opt(path)
-    let old_text = ""
-    let had_file = false
-    if existing is .Some(text) {
-        old_text = text
-        had_file = true
+    let existing = state.read_state(path)
+    if existing.status == "unreadable" {
+        std.sys.Stdio.eprintln("bloodwall: ${path} exists but is not readable UTF-8 text; refusing to overwrite it. Fix or move it, then re-run init.\n")
+        return 2
     }
+    let old_text = existing.text.clone()
+    let had_file = existing.status == "ok"
     let command = resolve_command(args)
     if install.is_bloodwall_command(command) == false {
         std.sys.Stdio.eprintln("bloodwall: --command must name a bloodwall binary (e.g. /opt/tools/bloodwall or 'bloodwall hook'); got '${command}'.\n")
@@ -1153,13 +1194,17 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let backup = ""
     if had_file && old_text != new_text {
         backup = backup_file(path, old_text)
+        if backup.len() == 0 {
+            std.sys.Stdio.eprintln("bloodwall: backup of ${path} failed; refusing to overwrite without one.\n")
+            return 2
+        }
     }
     let made = try std.sys.Fs.make_dir_all(parent_dir(path))
     if made is .Err(_) {
         std.sys.Stdio.eprintln("bloodwall: cannot create ${parent_dir(path)}\n")
         return 2
     }
-    if write_text_file(path, new_text) == false {
+    if write_text_file_mode(path, new_text, existing_mode(path)) == false {
         std.sys.Stdio.eprintln("bloodwall: cannot write ${path}\n")
         return 2
     }
@@ -1171,7 +1216,7 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     if remove == false {
         state.ensure_dirs(home)
     }
-    if remove == false && state.read_opt(config_path) is .None {
+    if remove == false && state.read_state(config_path).status == "missing" {
         if write_text_file(config_path, install.default_config_toml()) {
             config_created = true
         }
@@ -1345,17 +1390,21 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
     if config_flag is .Some(v) {
         config_path = v
     }
+    if state.is_symlink(parent_dir(config_path)) {
+        std.sys.Stdio.eprintln("bloodwall: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory.\n")
+        return 2
+    }
     if state.is_symlink(config_path) {
         std.sys.Stdio.eprintln("bloodwall: ${config_path} is a symlink; refusing to replace it with a regular file.\n")
         return 2
     }
-    let existing = state.read_opt(config_path)
-    let old_text = ""
-    let had_file = false
-    if existing is .Some(text) {
-        old_text = text
-        had_file = true
+    let existing = state.read_state(config_path)
+    if existing.status == "unreadable" {
+        std.sys.Stdio.eprintln("bloodwall: ${config_path} exists but is not readable UTF-8 text; refusing to overwrite it.\n")
+        return 2
     }
+    let old_text = existing.text.clone()
+    let had_file = existing.status == "ok"
     let schema = install.detect_opencode_schema(old_text)
     let schema_flag = flag_value(args, "--schema")
     if schema_flag is .Some(v) {
@@ -1381,13 +1430,17 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
     let backup = ""
     if had_file && old_text != new_text {
         backup = backup_file(config_path, old_text)
+        if backup.len() == 0 {
+            std.sys.Stdio.eprintln("bloodwall: backup of ${config_path} failed; refusing to overwrite without one.\n")
+            return 2
+        }
     }
     let made = try std.sys.Fs.make_dir_all(parent_dir(config_path))
     if made is .Err(_) {
         std.sys.Stdio.eprintln("bloodwall: cannot create ${parent_dir(config_path)}\n")
         return 2
     }
-    if write_text_file(config_path, new_text) == false {
+    if write_text_file_mode(config_path, new_text, existing_mode(config_path)) == false {
         std.sys.Stdio.eprintln("bloodwall: cannot write ${config_path}\n")
         return 2
     }
@@ -1482,8 +1535,12 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         let scope = scopes.get_view(i)
         if scope is .Some(name) {
             let path = settings_path(name == "project")
-            let text_opt = state.read_opt(path)
-            if text_opt is .Some(text) {
+            let read = state.read_state(path)
+            if read.status == "unreadable" {
+                problems += 1
+                lines.push("[problem] ${name} settings ${path} exists but is not readable UTF-8 text")
+            } else if read.status == "ok" {
+                let text = read.text.clone()
                 let st = install.hook_status(text)
                 if st.parse_ok == false {
                     problems += 1
@@ -1541,6 +1598,20 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     }
                 } else {
                     lines.push("[warn] no bloodwall hooks in ${name} settings ${path}")
+                }
+                if st.bad_matcher {
+                    problems += 1
+                    lines.push("[problem] ${name} bloodwall hook has a matcher or type that never runs as a command hook in ${path}; re-run init")
+                }
+                if st.command2.len() > 0 && st.command2 != st.command {
+                    let bin2 = st.command2.clone()
+                    if bin2.ends_with(" hook") {
+                        bin2 = bin2[0..bin2.len() - 5].clone()
+                    }
+                    if (bin2.contains("/") || bin2.contains("\\")) && state.path_info(bin2).kind == "missing" {
+                        problems += 1
+                        lines.push("[problem] PostToolUse hook binary not found: ${bin2}")
+                    }
                 }
             } else {
                 lines.push("[warn] no ${name} settings file at ${path}")
