@@ -1,0 +1,1 @@
+{"hooks": {"PreToolUse": [{"matcher": "Bash|Read|mcp__.*", "hooks": [{"type": "command", "command": "/home/hatch/workspace/bloodwall-repo/bloodwall hook"}]}], "PostToolUse": [{"matcher": "Bash|Read|mcp__.*", "hooks": [{"type": "command", "command": "/home/hatch/workspace/bloodwall-repo/bloodwall hook"}]}]}}
