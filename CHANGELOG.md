@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Injection flagging (flag-only): PostToolUse scores tool output
+  on weighted signals after redaction; score 5+ adds an
+  untrusted-content warning and a `quarantine` event, content
+  unchanged. `hook.injection_mode = "off"` disables it; project
+  config cannot turn it off. Wrapping/quarantine of the content
+  itself is not built yet.
+
 ## v0.3.1 — 2026-12-28
 
 Small release, no behaviour change in the hook itself.
