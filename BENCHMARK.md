@@ -1,0 +1,101 @@
+# Benchmark — bloodwall v0.1.0
+
+Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
+4 vCPU), Blood 0.0.25, binary built with `BLOOD_CPU=generic`,
+611,424 bytes. Corpus **corpus-v1**, seed 20261228, frozen for this
+release. Reproduce with one command from a clean checkout:
+
+```sh
+blood build -o bloodwall
+python3 benchmark/run_benchmark.py ./bloodwall
+```
+
+Raw output: [`benchmark/results.json`](benchmark/results.json).
+Fixture secrets are generated at runtime from split prefixes, so
+the corpus is the generator plus seed; no key-shaped literal and
+no real key exists in this repository. Rules were not tuned
+against corpus-v1 after freezing.
+
+This benchmark answers two of the four questions in the spec.
+The other two are listed under "Not measured" — they are not
+quietly dropped.
+
+## Q2 — How exact is the redaction? (corpus-v1, synthetic)
+
+One synthetic secret per payload, embedded in log text, sent
+through the real `bloodwall hook` PostToolUse path. A catch means
+the output was replaced, the secret value is absent, and the
+redaction marker is present.
+
+| Tier | Caught | Recall |
+| --- | --- | --- |
+| A — AI providers (12 fixtures) | 12/12 | 100% |
+| B — dev/infra tokens (18 fixtures) | 18/18 | 100% |
+| C — structural (5 fixtures) | 5/5 | 100% |
+
+Precision: 14 negative fixtures (identifiers like `hf_model_name`,
+publishable `pk_live_` examples, placeholders, git hashes,
+checksums) produced **0 false positives**. 10,000 generated clean
+log lines produced **0 flagged chunks** — 0 false positives per
+10k clean lines on this corpus.
+
+Honest scope: synthetic fixtures shaped like the rules they test
+will flatter recall. Real-world recall on obfuscated, split, or
+encoded secrets is lower and unmeasured; the known evasion limits
+are in the README. Treat 100% as "the catalog does what it says
+on its own shapes", not as a guarantee.
+
+## Q1 — How fast is the hook? (end to end, process spawn included)
+
+200 warm calls per bucket. Two full runs were made; this VM is
+shared, so p95/p99 carry neighbour noise (the same bucket's p95
+moved between 2.3 ms and 58 ms across runs at 16 KiB PreToolUse,
+while p50 stayed near 2–4 ms). Both runs are reported; neither
+was cherry-picked.
+
+Run 2 (in `results.json`):
+
+| Bucket | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| PostToolUse 1 KiB | 1.56 ms | 3.55 ms | 15.89 ms |
+| PreToolUse 1 KiB | 1.86 ms | 12.37 ms | 52.53 ms |
+| PostToolUse 16 KiB | 3.81 ms | 66.92 ms | 71.38 ms |
+| PreToolUse 16 KiB | 3.26 ms | 58.25 ms | 71.24 ms |
+| PostToolUse 256 KiB | 57.74 ms | 105.19 ms | 186.66 ms |
+| PreToolUse 256 KiB | 12.83 ms | 74.01 ms | 93.38 ms |
+
+Run 1, same script and corpus: PostToolUse p50 1.58 / 2.72 /
+72.71 ms and p95 3.61 / 3.57 / 108.08 ms at 1 / 16 / 256 KiB;
+PreToolUse p50 1.94 / 1.96 / 11.82 ms, p95 42.65 / 2.30 /
+78.06 ms.
+
+What this means, without varnish:
+
+- Typical (p50) hook cost is about **2–4 ms** for ordinary
+  payloads up to 16 KiB. You will not feel it.
+- The release target "warm p95 under 50 ms up to 256 KiB" is
+  **not met** on this machine: PostToolUse at 256 KiB runs
+  p50 ≈ 58–73 ms, p95 ≈ 105–108 ms in both runs. Large tool
+  output is where bloodwall is slow, and that is a v0.2
+  optimisation target, not a rounding error.
+- Cold-ish first call with a fresh state directory (16 KiB,
+  n=20): p50 2.38 ms, p95 4.23 ms in run 2 (run 1 p95 was
+  55.52 ms under neighbour load).
+- `scan` over a 50-file fixture directory: p50 6.65 ms,
+  p95 7.62 ms (n=50, run 2).
+
+## Not measured in v0.1.0
+
+- **Q3 cost delta** — needs consented, anonymised real sessions
+  replayed counterfactually (spec §24.4). Corpus-v1 has none, so
+  bloodwall publishes no savings percentage. Anyone quoting one
+  for bloodwall is inventing it.
+- **Q4 task success** — needs repeated model runs with and
+  without bloodwall (§24.5). Not run yet. The Claude Code mock
+  harness proves the hook mechanism, not task outcomes.
+- **Injection recall** — hook quarantine is not built yet; `scan`
+  findings are heuristic and unbenchmarked.
+- **Competitors** — RTK, Headroom, and agent-warden were not run
+  on this corpus. No comparative claim is made.
+- **macOS arm64** — no binary was built or tested on macOS for
+  v0.1.0. The release artifact is Linux x86_64 only.
