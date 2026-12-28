@@ -367,27 +367,29 @@ pub struct Processed {
     pub response_len: u64
     pub redacted_len: u64
     pub shape_known: bool
+    pub inject_score: u64
+    pub inject_signals: Vec<str>
 }
 
 // PostToolUse processing with the redaction summary attached, so
 // the state layer does not scan the response a second time just
 // to record the event (audit round 1, BW1-07).
-pub fn process_full(raw_payload: str) -> Processed {
+pub fn process_full(raw_payload: str, injection_enabled: bool) -> Processed {
     let payload = bloodwall.redact.strip_zero_width(raw_payload)
     let empty: Vec<str> = []
     let trimmed = payload.trim()
     if trimmed.len() < 2 || trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
-        return Processed { output: .None, kinds: empty, response_len: 0, redacted_len: 0, shape_known: false }
+        return Processed { output: .None, kinds: [], response_len: 0, redacted_len: 0, shape_known: false, inject_score: 0, inject_signals: [] }
     }
     let event_opt = extract_string_field(payload, "hook_event_name")
     if event_opt is .Some(event) {
         if event != "PostToolUse" {
-            return Processed { output: .None, kinds: empty, response_len: 0, redacted_len: 0, shape_known: false }
+            return Processed { output: .None, kinds: [], response_len: 0, redacted_len: 0, shape_known: false, inject_score: 0, inject_signals: [] }
         }
     }
     let tool_opt = extract_string_field(payload, "tool_name")
     if tool_opt is .None {
-        return Processed { output: .None, kinds: empty, response_len: 0, redacted_len: 0, shape_known: false }
+        return Processed { output: .None, kinds: [], response_len: 0, redacted_len: 0, shape_known: false, inject_score: 0, inject_signals: [] }
     }
     let tool_name = ""
     if tool_opt is .Some(t) {
@@ -395,35 +397,56 @@ pub fn process_full(raw_payload: str) -> Processed {
     }
     let raw_opt = extract_field(payload, "tool_response")
     if raw_opt is .None {
-        return Processed { output: .None, kinds: empty, response_len: 0, redacted_len: 0, shape_known: false }
+        return Processed { output: .None, kinds: [], response_len: 0, redacted_len: 0, shape_known: false, inject_score: 0, inject_signals: [] }
     }
     let raw = ""
     if raw_opt is .Some(r) {
         raw = r
     }
     if shape_known(tool_name, raw) == false {
-        return Processed { output: .None, kinds: empty, response_len: raw.len(), redacted_len: raw.len(), shape_known: false }
+        return Processed { output: .None, kinds: [], response_len: raw.len(), redacted_len: raw.len(), shape_known: false, inject_score: 0, inject_signals: [] }
     }
     let decoded = decode_json_escapes(raw)
     let redaction = bloodwall.redact.scan(decoded)
-    if redaction.changed == false {
-        return Processed { output: .None, kinds: empty, response_len: raw.len(), redacted_len: raw.len(), shape_known: true }
+    // Injection assessment runs on the redacted text, after
+    // redaction (spec order). Flag-only: content is never wrapped
+    // or rewritten here, only an additionalContext warning.
+    let report = bloodwall.inject.Report { score: 0, signals: [] }
+    if injection_enabled {
+        report = bloodwall.inject.assess(redaction.text)
+    }
+    let inject_flagged = bloodwall.inject.flagged(report)
+    if redaction.changed == false && inject_flagged == false {
+        return Processed { output: .None, kinds: [], response_len: raw.len(), redacted_len: raw.len(), shape_known: true, inject_score: report.score, inject_signals: report.signals }
+    }
+    let note = ""
+    if redaction.changed {
+        note = context_note(redaction.kinds)
+    }
+    if inject_flagged {
+        if note.len() > 0 {
+            note = "${note} "
+        }
+        note = "${note}${bloodwall.inject.warning_note(report)}"
     }
     let out = std.bytes.Bytes.new()
     out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"")
-    out.push_str(context_note(redaction.kinds))
-    out.push_str("\",\"updatedToolOutput\":")
-    out.push_str(redaction.text)
+    out.push_str(json_escape(note))
+    out.push_str("\"")
+    if redaction.changed {
+        out.push_str(",\"updatedToolOutput\":")
+        out.push_str(redaction.text)
+    }
     out.push_str("}}\n")
     let result = try out.to_str()
     if result is .Ok(text) {
-        return Processed { output: .Some(text), kinds: redaction.kinds, response_len: raw.len(), redacted_len: redaction.text.len(), shape_known: true }
+        return Processed { output: .Some(text), kinds: redaction.kinds, response_len: raw.len(), redacted_len: redaction.text.len(), shape_known: true, inject_score: report.score, inject_signals: report.signals }
     }
-    Processed { output: .None, kinds: empty, response_len: raw.len(), redacted_len: raw.len(), shape_known: true }
+    Processed { output: .None, kinds: [], response_len: raw.len(), redacted_len: raw.len(), shape_known: true, inject_score: report.score, inject_signals: report.signals }
 }
 
 priv fn process(payload: str) -> Option<str> {
-    process_full(payload).output
+    process_full(payload, true).output
 }
 
 // Unescape a JSON string body (the part between the quotes).
