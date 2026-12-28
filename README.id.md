@@ -30,7 +30,7 @@ didukung (lihat FAQ).
 > mingguan di CI, di atas lima pengulangan re-audit yang dikirim
 > dalam v0.3.0 (laporan `REAUDIT-1.md` sampai
 > `REAUDIT-5.md`). `bloodwall version` melaporkan `0.3.1`.
-> Build dari source membutuhkan Blood 0.0.25 dan Clang 16+.
+> Build dari source membutuhkan Blood 0.0.26 dan Clang 16+.
 
 | Platform | Verifikasi |
 |---|---|

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Toolchain: Blood 0.0.25 -> 0.0.26 in CI, release, and
+  harness workflows (pinned archives with official SHA-256
+  from the v0.0.26 release notes). Audited the silent
+  `{ CONST }` pattern change: no struct/variant shorthand
+  pattern in `src/` binds a constant name, so no source
+  change was needed.
+
 ## v0.3.2 — 2026-12-28
 
 Injection flagging, completions and man page, report timezone

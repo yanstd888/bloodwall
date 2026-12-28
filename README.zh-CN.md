@@ -33,7 +33,7 @@ telemetry，而且这个 build 完全不发起任何 network calls。
 > build、test 和 smoke-run 均为 green，release binaries 就是
 > 那些 CI artifacts。Blood 在 upstream 将 Windows target
 > 称为 experimental。从 source build 需要 Blood
-> 0.0.25 和 Clang 16+。
+> 0.0.26 和 Clang 16+。
 
 ## 目录
 

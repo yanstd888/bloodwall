@@ -1,6 +1,7 @@
 # Benchmark — bloodwall
 
-Latest run: v0.3.2 release binary (see below). Earlier tables
+Latest run: Blood 0.0.26 toolchain check on main (see below);
+the v0.3.2 release-binary run is kept as its own section. Earlier tables
 are historical, including the v0.1.0 loss.
 
 Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
@@ -213,6 +214,18 @@ with no false positives on 6 negatives.
 
 Cold PostToolUse (16 KiB, fresh state, n=20): p50 3.24 ms,
 p95 4.07 ms. Scan of 50 files: p50 10.12 ms, p95 14.07 ms.
+
+## Blood 0.0.26 toolchain run (2026-12-29, unreleased)
+
+Same source as v0.3.2, rebuilt with Blood 0.0.26
+(`BLOOD_CPU=generic`, 1,277,320 bytes) to verify the toolchain
+upgrade. One run on the shared VM. Corpus-v1 caught 35/35 and
+corpus-v2 18/18, no false positives. PostToolUse 256 KiB
+p50 29.19 ms / p95 35.90 ms;
+PreToolUse 256 KiB p50 20.49 ms. Scan of
+50 files p50 10.03 ms. Raw output in
+`benchmark/results.json` / `results-v2.json` now records this
+run; the v0.3.2 numbers above are the release record.
 
 ## Not measured
 

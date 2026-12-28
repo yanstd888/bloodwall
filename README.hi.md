@@ -34,7 +34,7 @@ network call नहीं करता।
 > build, test, और smoke-run green हैं, और release binaries
 > वही CI artifacts हैं। Blood Windows target को upstream
 > experimental कहता है। Source से build करने के लिए Blood
-> 0.0.25 और Clang 16+ चाहिए।
+> 0.0.26 और Clang 16+ चाहिए।
 
 ## विषय-सूची
 

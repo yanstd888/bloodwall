@@ -29,7 +29,7 @@ supported yet (see FAQ).
 > and a man page, report timezone and USD budget cap, and a
 > full external review hardening pass, on top of v0.3.1.
 > `bloodwall version` reports `0.3.2`.
-> Building from source needs Blood 0.0.25 and Clang 16+.
+> Building from source needs Blood 0.0.26 and Clang 16+.
 
 | Platform | Verification |
 |---|---|

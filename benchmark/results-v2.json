@@ -2,7 +2,7 @@
   "corpus": "corpus-v2-evasion",
   "corpus_sha256": "0a4123cf9e1982253ae90168822a7208721e2bd463b67ad66cf55f05700864a9",
   "binary": "bloodwall",
-  "binary_bytes": 1240664,
+  "binary_bytes": 1277320,
   "binary_version": "0.3.2",
   "commit": null,
   "positives": 18,
