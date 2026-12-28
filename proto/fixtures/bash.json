@@ -1,0 +1,1 @@
+{"session_id":"s1","cwd":"/app","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"env | grep STRIPE"},"tool_response":{"stdout":"STRIPE_KEY=sk_live_abcdefghijklmnopqrstuvwx done\n","stderr":"","interrupted":false,"isImage":false}}
