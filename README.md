@@ -13,10 +13,11 @@ session cost get a brake, and MCP servers and skills get scanned
 before you install them. No account, no telemetry, no network calls
 you did not ask for.
 
-> Status: **MVP step 1 built, v0.1 in progress.** The CLI and the
-> PostToolUse redaction hook work today (see below). `init`, `scan`,
-> `report`, `setup`, and `doctor` are not implemented yet and say so
-> when called. Star/watch if you want the v0.1 announcement.
+> Status: **MVP steps 1-2 built, v0.1 in progress.** The CLI, the
+> PreToolUse guard, and the PostToolUse redaction hook work today
+> (see below). `init`, `scan`, `report`, `setup`, and `doctor` are
+> not implemented yet and say so when called. Star/watch if you
+> want the v0.1 announcement.
 
 ## Proven so far (gate 0, 2026-12-28)
 
@@ -59,6 +60,47 @@ you did not ask for.
   pattern is guessed), Grep/WebFetch shapes (no recorded real
   fixture yet, so they are not replaced), injection quarantine,
   and the commands below.
+
+## What works today (step 2, 2026-12-28)
+
+- PreToolUse guard: reading a clear credential file (`.env*` except
+  `.env.example`, `~/.ssh/`, `~/.aws/credentials`, `*.pem`, `id_*`,
+  known token stores) is denied before the tool runs, through both
+  the Read tool and obvious shell reads (`cat`, `grep`, `head`, ...).
+  Shell commands are tokenized with quotes, pipes, and separators
+  respected; a command bloodwall cannot tokenize with confidence
+  asks instead of running unseen.
+- Destructive commands ask first: recursive delete outside build
+  directories (`node_modules`, `target`, `dist`, ... stay allowed),
+  `git reset --hard`, `git push --force` (`--force-with-lease` stays
+  allowed), recursive `chmod 777`, destructive SQL, and piping a
+  download into a shell.
+- Runaway-loop brake: the same tool with byte-identical arguments
+  more than 4 times in one session (configurable) is denied with
+  the reason and the way out. A changed tool result resets the
+  count, so polling that actually changes is not punished.
+- Token budget guard: set `budget.session_cap_tokens` in
+  `~/.bloodwall/config.toml` and bloodwall measures the session
+  from the Claude Code transcript (four usage classes, deduplicated
+  by message id), warns once at 80%, and denies past your cap. The
+  cap is in tokens, not dollars: no price table is invented. No cap
+  is set by default.
+- Every guard event is one JSON line in `~/.bloodwall/events.jsonl`
+  (deny, ask, loop stop, budget warn/stop, redaction, unknown
+  shape) with no tool output and no secret values. State lives in
+  `~/.bloodwall/`; `BLOODWALL_HOME` overrides it. Per-project
+  relaxation lives in `.bloodwall.toml` (`allow_paths`).
+- Verified against real Claude Code 2.1.358 with a local mock
+  Anthropic server, five scenarios: Bash/Read/MCP redaction,
+  `.env` read denied before execution, destructive `rm` asked and
+  not executed. 26 package tests, binary 315,072 bytes, hook
+  latency p95 about 2.0 ms (PreToolUse) and 2.7 ms (PostToolUse,
+  16 KiB payload).
+- Known limits: symlinks into credential paths are matched
+  lexically, not resolved; loop fingerprints compare the raw
+  argument JSON, so reordered keys count as a different call; the
+  budget reads the whole transcript each call until incremental
+  offsets land with `report`.
 
 ## What v0.1 will add
 

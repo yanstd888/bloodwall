@@ -2,5 +2,5 @@ Package {
     name: "bloodwall"
     version: "0.1.0-dev"
     entry: "bloodwall.main"
-    caps: [.Stdio, .Env]
+    caps: [.Stdio, .Env, .Fs, .Clock]
 }
