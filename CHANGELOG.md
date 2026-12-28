@@ -37,8 +37,7 @@ safely and proving it stays honest.
 Five full re-audit repetitions after v0.2.0, critical/high
 first, every finding reproduced before fixing, each
 repetition merged only after the previous one was checked
-and fixed (PRs #5, #6, #12, #13, #14; full reports
-`REAUDIT-1.md` to `REAUDIT-5.md`). Tests grew 62 to 94.
+and fixed (PRs #5, #6, #12, #13, #14). Tests grew 62 to 94.
 This release ships that hardening; v0.2.0 binaries predate
 all of it. Four platform binaries (Linux x86_64, Linux
 arm64, macOS arm64, Windows x86_64), CI-built per platform,
@@ -277,7 +276,6 @@ below, which were unreleased until now.
 
 Final round of the three-round adversarial series; residuals
 from rounds 1–2 closed, then concurrency, fuzzing, and docs.
-Full report: `AUDIT-ROUND3.md`.
 
 ### Security fixes
 
@@ -316,7 +314,7 @@ Full report: `AUDIT-ROUND3.md`.
 ## Audit round 2 (2026-12-28)
 
 Second adversarial round; findings reproduced first, then fixed
-with regression tests. Full report: `AUDIT-ROUND2.md`.
+with regression tests.
 
 ### Security fixes
 
@@ -368,8 +366,7 @@ with regression tests. Full report: `AUDIT-ROUND2.md`.
 
 Adversarial self-audit of v0.1.0; every item below was reproduced
 against the release binary first, then fixed with a regression
-test. Full report: `AUDIT-ROUND1.md` in the repository root
-(local audit record).
+test.
 
 ### Security fixes
 

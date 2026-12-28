@@ -28,8 +28,7 @@ supported yet (see FAQ).
 > Status: **v0.3.1.** Verified install scripts, release
 > provenance attestation, a demo GIF, and the Claude Code
 > harness running weekly in CI, on top of the five re-audit
-> repetitions shipped in v0.3.0 (reports `REAUDIT-1.md` to
-> `REAUDIT-5.md`). `bloodwall version` reports `0.3.1`.
+> repetitions shipped in v0.3.0. `bloodwall version` reports `0.3.1`.
 > Building from source needs Blood 0.0.25 and Clang 16+.
 
 | Platform | Verification |
