@@ -311,6 +311,19 @@ guard events (measured): 0 total
 ```
 
 
+## Shell completions and man page
+
+```sh
+bloodwall completions bash > ~/.local/share/bash-completion/completions/bloodwall
+bloodwall completions zsh > "${fpath[1]}/_bloodwall"
+bloodwall completions fish > ~/.config/fish/completions/bloodwall.fish
+bloodwall completions powershell >> $PROFILE
+```
+
+A man page ships in the repository at `man/bloodwall.1`; install
+it with `install -Dm644 man/bloodwall.1 ~/.local/share/man/man1/bloodwall.1`
+and read it with `man bloodwall`.
+
 ## Setup presets
 
 `bloodwall setup --target opencode --preset 9routerx --model <id>`
