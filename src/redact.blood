@@ -1,0 +1,760 @@
+namespace bloodwall.redact
+
+// Pure secret scanner (needs {}): text in, redacted text plus the
+// kinds found out. One left-to-right pass; at each position the
+// structural matchers run first, then the prefix catalog
+// (bloodwall.rules), then the generic env-assignment rule, so a
+// specific provider kind always wins over the generic one.
+// A hit never carries any part of the original value.
+
+pub struct Hit {
+    pub kind: str
+    pub start: u64
+    pub end: u64
+}
+
+pub struct Redaction {
+    pub text: str
+    pub kinds: Vec<str>
+    pub changed: bool
+}
+
+pub fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+pub fn is_upper(b: u8) -> bool {
+    b >= 65 && b <= 90
+}
+
+pub fn is_lower(b: u8) -> bool {
+    b >= 97 && b <= 122
+}
+
+pub fn is_alpha(b: u8) -> bool {
+    is_upper(b) || is_lower(b)
+}
+
+pub fn is_alnum(b: u8) -> bool {
+    is_alpha(b) || is_digit(b)
+}
+
+pub fn is_hex(b: u8) -> bool {
+    is_digit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+pub fn is_ident(b: u8) -> bool {
+    is_alnum(b) || b == 95 || b == 45
+}
+
+pub fn lower_byte(b: u8) -> u8 {
+    if is_upper(b) {
+        return b + 32
+    }
+    b
+}
+
+pub fn charset_ok(charset: u64, b: u8) -> bool {
+    if charset == bloodwall.rules.CS_ALNUM {
+        return is_alnum(b)
+    }
+    if charset == bloodwall.rules.CS_TOKEN {
+        return is_alnum(b) || b == 95 || b == 45
+    }
+    if charset == bloodwall.rules.CS_UPPER_DIGIT {
+        return is_upper(b) || is_digit(b)
+    }
+    if charset == bloodwall.rules.CS_HEX {
+        return is_hex(b)
+    }
+    if charset == bloodwall.rules.CS_ALNUM_UNDERSCORE {
+        return is_alnum(b) || b == 95
+    }
+    if charset == bloodwall.rules.CS_SLACK {
+        return is_alnum(b) || b == 45
+    }
+    if charset == bloodwall.rules.CS_TOKEN_DOT {
+        return is_alnum(b) || b == 95 || b == 45 || b == 46
+    }
+    false
+}
+
+pub fn starts_with_at(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() {
+        return false
+    }
+    let i: u64 = 0
+    while (i < prefix.len()) {
+        if s.byte(at + i) != prefix.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn starts_with_ci_at(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() {
+        return false
+    }
+    let i: u64 = 0
+    while (i < prefix.len()) {
+        if lower_byte(s.byte(at + i)) != lower_byte(prefix.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn contains_ci(s: str, start: u64, end: u64, needle: str) -> bool {
+    if end > s.len() || start > end || needle.len() > end - start {
+        return false
+    }
+    let i = start
+    while (i + needle.len() <= end) {
+        if starts_with_ci_at(s, i, needle) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn boundary_before(s: str, at: u64) -> bool {
+    if at == 0 {
+        return true
+    }
+    is_ident(s.byte(at - 1)) == false
+}
+
+pub fn run_end(s: str, at: u64, charset: u64) -> u64 {
+    let j = at
+    while (j < s.len() && charset_ok(charset, s.byte(j))) {
+        j += 1
+    }
+    j
+}
+
+pub fn is_placeholder(s: str, start: u64, end: u64) -> bool {
+    if starts_with_ci_at(s, start, "example") {
+        return true
+    }
+    let words: Vec<str> = ["placeholder", "changeme", "your-", "your_", "xxxx", "dummy", "redacted"]
+    let i: u64 = 0
+    while (i < words.len()) {
+        let w = words.get_view(i)
+        if w is .Some(word) {
+            if contains_ci(s, start, end, word) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn entropy(s: str, start: u64, end: u64) -> f64 {
+    if end <= start {
+        return 0.0
+    }
+    let counts: Vec<u64> = Vec.filled(256, 0)
+    let i = start
+    while (i < end) {
+        let b = s.byte(i).to_u64()
+        let c = counts.get_view(b)
+        if c is .Some(n) {
+            let replaced = try counts.replace(b, n + 1)
+            if replaced is .Err(_) {
+                return 0.0
+            }
+        }
+        i += 1
+    }
+    let total = (end - start).to_f64()
+    let h: f64 = 0.0
+    let k: u64 = 0
+    while (k < 256) {
+        let c = counts.get_view(k)
+        if c is .Some(n) {
+            if n > 0 {
+                let p = n.to_f64() / total
+                h = h - p * std.f64.log2(p)
+            }
+        }
+        k += 1
+    }
+    h
+}
+
+pub fn match_prefix_rule(s: str, at: u64, rule: bloodwall.rules.Rule) -> Option<Hit> {
+    if starts_with_at(s, at, rule.prefix) == false {
+        return .None
+    }
+    let tail_start = at + rule.prefix.len()
+    let tail_end = run_end(s, tail_start, rule.charset)
+    let tail_len = tail_end - tail_start
+    if tail_len < rule.min_tail {
+        return .None
+    }
+    if rule.exact_tail && tail_len != rule.min_tail {
+        return .None
+    }
+    if is_placeholder(s, tail_start, tail_end) {
+        return .None
+    }
+    .Some(Hit { kind: rule.kind.clone(), start: at, end: tail_end })
+}
+
+pub fn match_catalog(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -> Option<Hit> {
+    let i: u64 = 0
+    while (i < table.len()) {
+        let r = table.get_view(i)
+        if r is .Some(rule) {
+            let hit = match_prefix_rule(s, at, rule)
+            if hit is .Some(h) {
+                return .Some(h)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn find_from(s: str, start: u64, needle: str) -> Option<u64> {
+    let i = start
+    while (i + needle.len() <= s.len()) {
+        if starts_with_at(s, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "-----BEGIN ") == false {
+        return .None
+    }
+    let header = find_from(s, at, "PRIVATE KEY-----")
+    if header is .Some(h) {
+        if h - at > 48 {
+            return .None
+        }
+        let body_start = h + 16
+        let footer = find_from(s, body_start, "-----END ")
+        if footer is .Some(f) {
+            let tail = find_from(s, f, "PRIVATE KEY-----")
+            if tail is .Some(t) {
+                if t - f <= 48 {
+                    return .Some(Hit { kind: "private-key-block", start: at, end: t + 16 })
+                }
+            }
+        }
+        let j = body_start
+        while (j < s.len() && s.byte(j) != 34) {
+            j += 1
+        }
+        return .Some(Hit { kind: "private-key-block", start: at, end: j })
+    }
+    .None
+}
+
+pub fn match_url_password(s: str, at: u64) -> Option<Hit> {
+    let schemes: Vec<str> = ["postgresql", "postgres", "mongodb+srv", "mongodb", "mysql", "redis", "amqp", "https", "http", "ftp"]
+    let i: u64 = 0
+    while (i < schemes.len()) {
+        let sc = schemes.get_view(i)
+        if sc is .Some(scheme) {
+            if starts_with_ci_at(s, at, scheme) && starts_with_at(s, at + scheme.len(), "://") {
+                let auth_start = at + scheme.len() + 3
+                let j = auth_start
+                let colon: u64 = 0
+                let has_colon = false
+                while (j < s.len()) {
+                    let b = s.byte(j)
+                    if b == 64 {
+                        if has_colon && j > colon + 1 {
+                            if is_placeholder(s, colon + 1, j) {
+                                return .None
+                            }
+                            let kind = if scheme == "https" || scheme == "http" || scheme == "ftp" { "basic-auth-password" } else { "connection-string-password" }
+                            return .Some(Hit { kind: kind, start: colon + 1, end: j })
+                        }
+                        return .None
+                    }
+                    if b == 47 || b == 63 || b == 35 || b == 32 || b == 34 || b == 39 || b == 60 {
+                        return .None
+                    }
+                    if b == 58 {
+                        colon = j
+                        has_colon = true
+                    }
+                    j += 1
+                }
+                return .None
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn skip_spaces(s: str, at: u64) -> u64 {
+    let j = at
+    while (j < s.len() && (s.byte(j) == 32 || s.byte(j) == 9)) {
+        j += 1
+    }
+    j
+}
+
+pub fn value_run_end(s: str, at: u64) -> u64 {
+    let j = at
+    while (j < s.len()) {
+        let b = s.byte(j)
+        if is_alnum(b) || b == 95 || b == 45 || b == 46 || b == 126 || b == 43 || b == 47 || b == 61 {
+            j += 1
+        } else {
+            break
+        }
+    }
+    j
+}
+
+pub fn match_bearer(s: str, at: u64) -> Option<Hit> {
+    if starts_with_ci_at(s, at, "bearer") == false {
+        return .None
+    }
+    let after = at + 6
+    if after >= s.len() || (s.byte(after) != 32 && s.byte(after) != 9) {
+        return .None
+    }
+    let vstart = skip_spaces(s, after)
+    let vend = value_run_end(s, vstart)
+    if vend - vstart < 16 || is_placeholder(s, vstart, vend) {
+        return .None
+    }
+    .Some(Hit { kind: "bearer-token", start: vstart, end: vend })
+}
+
+pub fn match_api_key_header(s: str, at: u64) -> Option<Hit> {
+    if starts_with_ci_at(s, at, "x-api-key") == false {
+        return .None
+    }
+    let j = skip_spaces(s, at + 9)
+    if j >= s.len() || (s.byte(j) != 58 && s.byte(j) != 61) {
+        return .None
+    }
+    let vstart0 = skip_spaces(s, j + 1)
+    let vstart = vstart0
+    if vstart < s.len() && (s.byte(vstart) == 34 || s.byte(vstart) == 39) {
+        vstart += 1
+    }
+    let vend = value_run_end(s, vstart)
+    if vend - vstart < 16 || is_placeholder(s, vstart, vend) {
+        return .None
+    }
+    .Some(Hit { kind: "api-key-header", start: vstart, end: vend })
+}
+
+pub fn b64url_value(b: u8) -> Option<u64> {
+    if b >= 65 && b <= 90 {
+        return .Some((b - 65).to_u64())
+    }
+    if b >= 97 && b <= 122 {
+        return .Some((b - 97 + 26).to_u64())
+    }
+    if b >= 48 && b <= 57 {
+        return .Some((b - 48 + 52).to_u64())
+    }
+    if b == 45 {
+        return .Some(62)
+    }
+    if b == 95 {
+        return .Some(63)
+    }
+    .None
+}
+
+pub fn jwt_header_ok(s: str, start: u64, end: u64) -> bool {
+    let want = "{\"alg\""
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let out_i: u64 = 0
+    let i = start
+    while (i < end && out_i < want.len()) {
+        let v = b64url_value(s.byte(i))
+        if v is .Some(n) {
+            acc = acc * 64 + n
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                let shift = bits
+                let byte_val = (acc / pow2(shift)) % 256
+                if byte_val != want.byte(out_i).to_u64() {
+                    return false
+                }
+                out_i += 1
+            }
+        } else {
+            return false
+        }
+        i += 1
+    }
+    out_i == want.len()
+}
+
+pub fn pow2(n: u64) -> u64 {
+    let r: u64 = 1
+    let i: u64 = 0
+    while (i < n) {
+        r = r * 2
+        i += 1
+    }
+    r
+}
+
+pub fn match_jwt(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "eyJ") == false {
+        return .None
+    }
+    let seg1_end = run_end(s, at, bloodwall.rules.CS_TOKEN)
+    if seg1_end - at < 10 || seg1_end >= s.len() || s.byte(seg1_end) != 46 {
+        return .None
+    }
+    let seg2_start = seg1_end + 1
+    let seg2_end = run_end(s, seg2_start, bloodwall.rules.CS_TOKEN)
+    if seg2_end - seg2_start < 10 || seg2_end >= s.len() || s.byte(seg2_end) != 46 {
+        return .None
+    }
+    let seg3_start = seg2_end + 1
+    let seg3_end = run_end(s, seg3_start, bloodwall.rules.CS_TOKEN)
+    if seg3_end - seg3_start < 10 {
+        return .None
+    }
+    if jwt_header_ok(s, at, seg1_end) == false {
+        return .None
+    }
+    .Some(Hit { kind: "jwt", start: at, end: seg3_end })
+}
+
+pub fn match_telegram(s: str, at: u64) -> Option<Hit> {
+    if is_digit(s.byte(at)) == false {
+        return .None
+    }
+    let j = at
+    while (j < s.len() && is_digit(s.byte(j))) {
+        j += 1
+    }
+    let digits = j - at
+    if digits < 8 || digits > 10 {
+        return .None
+    }
+    if j >= s.len() || s.byte(j) != 58 {
+        return .None
+    }
+    let tail_end = run_end(s, j + 1, bloodwall.rules.CS_TOKEN)
+    if tail_end - (j + 1) < 35 {
+        return .None
+    }
+    .Some(Hit { kind: "telegram-bot-token", start: at, end: tail_end })
+}
+
+pub fn match_twilio(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "SK") == false {
+        return .None
+    }
+    let tail_end = run_end(s, at + 2, bloodwall.rules.CS_HEX)
+    if tail_end - (at + 2) != 32 {
+        return .None
+    }
+    if tail_end < s.len() && is_alnum(s.byte(tail_end)) {
+        return .None
+    }
+    .Some(Hit { kind: "twilio-api-key", start: at, end: tail_end })
+}
+
+pub fn match_sendgrid(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "SG.") == false {
+        return .None
+    }
+    let seg1_end = run_end(s, at + 3, bloodwall.rules.CS_TOKEN)
+    if seg1_end - (at + 3) < 16 || seg1_end >= s.len() || s.byte(seg1_end) != 46 {
+        return .None
+    }
+    let seg2_end = run_end(s, seg1_end + 1, bloodwall.rules.CS_TOKEN)
+    if seg2_end - (seg1_end + 1) < 20 {
+        return .None
+    }
+    .Some(Hit { kind: "sendgrid-api-key", start: at, end: seg2_end })
+}
+
+pub fn match_hex_wallet(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "0x") == false {
+        return .None
+    }
+    let tail_end = run_end(s, at + 2, bloodwall.rules.CS_HEX)
+    if tail_end - (at + 2) != 64 {
+        return .None
+    }
+    if tail_end < s.len() && is_alnum(s.byte(tail_end)) {
+        return .None
+    }
+    let ctx_start = if at > 96 { at - 96 } else { 0 }
+    let ctx_end = if tail_end + 96 < s.len() { tail_end + 96 } else { s.len() }
+    if contains_ci(s, ctx_start, ctx_end, "private") || contains_ci(s, ctx_start, ctx_end, "wallet") {
+        return .Some(Hit { kind: "hex-private-key", start: at, end: tail_end })
+    }
+    .None
+}
+
+pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -> Option<Hit> {
+    if is_alpha(s.byte(at)) == false && s.byte(at) != 95 {
+        return .None
+    }
+    let ident_end = run_end(s, at, bloodwall.rules.CS_TOKEN)
+    if ident_end - at < 3 {
+        return .None
+    }
+    let keywords: Vec<str> = ["api_key", "apikey", "api-key", "secret", "token", "password", "passwd", "credential", "private_key", "access_key"]
+    let found = false
+    let i: u64 = 0
+    while (i < keywords.len() && found == false) {
+        let k = keywords.get_view(i)
+        if k is .Some(word) {
+            if contains_ci(s, at, ident_end, word) {
+                found = true
+            }
+        }
+        i += 1
+    }
+    if found == false {
+        return .None
+    }
+    let j = ident_end
+    if j < s.len() && (s.byte(j) == 34 || s.byte(j) == 39) {
+        j += 1
+    }
+    j = skip_spaces(s, j)
+    if j >= s.len() || (s.byte(j) != 61 && s.byte(j) != 58) {
+        return .None
+    }
+    let vstart0 = skip_spaces(s, j + 1)
+    let vstart = vstart0
+    if vstart < s.len() && (s.byte(vstart) == 34 || s.byte(vstart) == 39) {
+        vstart += 1
+    }
+    if vstart < s.len() && s.byte(vstart) == 36 {
+        return .None
+    }
+    let vend = value_run_end(s, vstart)
+    if vend - vstart < 12 {
+        return .None
+    }
+    if is_placeholder(s, vstart, vend) {
+        return .None
+    }
+    let specific = match_catalog(s, vstart, table)
+    if specific is .Some(_) {
+        return .None
+    }
+    if entropy(s, vstart, vend) < 3.5 {
+        return .None
+    }
+    .Some(Hit { kind: "generic-secret", start: vstart, end: vend })
+}
+
+pub fn hit_at(s: str, at: u64, table: Vec<bloodwall.rules.Rule>) -> Option<Hit> {
+    if boundary_before(s, at) == false {
+        return .None
+    }
+    let h = match_private_key(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_url_password(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_bearer(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_api_key_header(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_jwt(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_telegram(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_twilio(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_sendgrid(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_hex_wallet(s, at)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    h = match_catalog(s, at, table)
+    if h is .Some(hit) {
+        return .Some(hit)
+    }
+    match_env_assignment(s, at, table)
+}
+
+pub fn scan(text: str) -> Redaction {
+    let table = bloodwall.rules.table()
+    let out = std.bytes.Bytes.new()
+    let kinds: Vec<str> = []
+    let changed = false
+    let i: u64 = 0
+    while (i < text.len()) {
+        let hit_opt = hit_at(text, i, table)
+        if hit_opt is .Some(hit) {
+            let j = i
+            while (j < hit.start) {
+                out.push_byte(text.byte(j))
+                j += 1
+            }
+            out.push_str("[bloodwall: redacted ")
+            out.push_str(hit.kind)
+            out.push_str("]")
+            kinds.push(hit.kind.clone())
+            changed = true
+            i = hit.end
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    if changed == false {
+        return Redaction { text: text.clone(), kinds: kinds, changed: false }
+    }
+    let result = try out.to_str()
+    if result is .Ok(s) {
+        return Redaction { text: s, kinds: kinds, changed: true }
+    }
+    Redaction { text: text.clone(), kinds: [], changed: false }
+}
+
+priv fn assert_redacts(input: str, kind: str) {
+    let r = scan(input)
+    assert r.changed
+    assert r.text.contains("[bloodwall: redacted ${kind}]")
+}
+
+priv fn assert_clean(input: str) {
+    let r = scan(input)
+    assert r.changed == false
+    assert r.text == input
+}
+
+// Fixture secrets are assembled at runtime so no key-shaped literal
+// sits in the source tree for secret scanners to flag.
+priv fn fx(a: str, b: str) -> str {
+    "${a}${b}"
+}
+
+test "tier a provider keys" {
+    assert_redacts(fx("k=sk-ant-api","03-abcdefghijklmnopqrstuvwxyz0123456789ABCD"), "anthropic-api-key")
+    assert_redacts(fx("k=sk-ant-admin","01-abcdefghijklmnopqrstuvwxyz0123456789ABCD"), "anthropic-admin-key")
+    assert_redacts(fx("k=sk-pro","j-abcdefghijklmnopqrstuvwxyz0123456789"), "openai-api-key")
+    assert_redacts(fx("k=sk-svc","acct-abcdefghijklmnopqrstuvwxyz0123456789"), "openai-api-key")
+    assert_redacts(fx("k=sk-or-","v1-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ"), "openrouter-api-key")
+    assert_redacts(fx("k=gs","k_abcdefghijklmnopqrstuvwxyz0123456789ABCD"), "groq-api-key")
+    assert_redacts(fx("k=AI","zaSyAabcdefghijklmnopqrstuvwxyz0123456789"), "google-api-key")
+    assert_redacts(fx("k=h","f_abcdefghijklmnopqrstuvwxyz0123456789"), "huggingface-token")
+    assert_redacts(fx("k=xa","i-abcdefghijklmnopqrstuvwxyz0123456789"), "xai-api-key")
+    assert_redacts(fx("k=r","8_abcdefghijklmnopqrstuvwxyz0123456789"), "replicate-token")
+    assert_redacts(fx("k=f","w-abcdefghijklmnopqrstuvwxyz0123456789"), "fireworks-api-key")
+    assert_redacts("k=sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKL", "openai-legacy-key")
+}
+
+test "tier a identifiers stay clean" {
+    assert_clean("hf_model_name = load_model()")
+    assert_clean("gsk_api_key is read from the environment")
+    assert_clean("the r8_ prefix names a replicate token")
+    assert_clean("st-1234567890abcdefghijklmnopqrstuvwxyz is not guessed")
+    assert_clean(fx("xh","f_abcdefghijklmnopqrstuvwxyz0123456789 in a longer identifier"))
+}
+
+test "tier b dev infra keys" {
+    assert_redacts(fx("t=gh","p_abcdefghijklmnopqrstuvwxyz0123456789ABCD"), "github-token")
+    assert_redacts("t=gho_abcdefghijklmnopqrstuvwxyz0123456789ABCD", "github-token")
+    assert_redacts(fx("t=github_","pat_abcdefghijklmnopqrstuvwxyz0123456789"), "github-fine-grained-pat")
+    assert_redacts(fx("t=gl","pat-abcdefghijklmnopqrstuvwxyz0123"), "gitlab-token")
+    assert_redacts(fx("t=np","m_abcdefghijklmnopqrstuvwxyz0123456789ABCD"), "npm-token")
+    assert_redacts(fx("t=py","pi-AgEIcHlwaS5vcmcabcdefghijklmnopqrstuvwxyz"), "pypi-token")
+    assert_redacts(fx("id=AK","IAIOSFODNN7EXAMPLE"), "aws-access-key-id")
+    assert_redacts("id=ASIA1234567890ABCDEF", "aws-access-key-id")
+    assert_redacts(fx("k=sk_li","ve_abcdefghijklmnopqrstuvwx"), "stripe-secret-key")
+    assert_redacts(fx("k=rk_li","ve_abcdefghijklmnopqrstuvwx"), "stripe-restricted-key")
+    assert_redacts("k=sk_test_abcdefghijklmnopqrstuvwx", "stripe-test-key")
+    assert_redacts(fx("t=xo","xb-1234567890-abcdefghijkl"), "slack-token")
+    assert_redacts(fx("k=S","G.abcdefghijklmnopqrstuv.abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"), "sendgrid-api-key")
+    assert_redacts(fx("k=S","K0123456789abcdef0123456789abcdef"), "twilio-api-key")
+    assert_redacts(fx("bot 123456789:A","AEabcdefghijklmnopqrstuvwxyz0123456789"), "telegram-bot-token")
+    assert_redacts(fx("t=shp","at_0123456789abcdef0123456789abcdef"), "shopify-token")
+    assert_redacts(fx("t=dop_","v1_abcdefghijklmnopqrstuvwxyz0123456789"), "digitalocean-token")
+    assert_redacts(fx("s=whs","ec_abcdefghijklmnopqrstuvwxyz0123456789"), "webhook-secret")
+}
+
+test "tier b publishable and placeholders stay clean" {
+    assert_clean("k=pk_live_abcdefghijklmnopqrstuvwx")
+    assert_clean(fx("docs use sk_li","ve_example1234567890 as a placeholder"))
+    assert_clean("AKIA is only a prefix here")
+    assert_clean("npm_install runs the installer")
+    assert_clean("call me at 12345678:30 tomorrow")
+}
+
+test "tier c structural" {
+    assert_redacts("-----BEGIN RSA PRIVATE KEY-----\nMIIabc123\n-----END RSA PRIVATE KEY-----", "private-key-block")
+    assert_redacts("-----BEGIN PRIVATE KEY-----\\nMIIabc123\\n-----END PRIVATE KEY-----", "private-key-block")
+    assert_redacts("h=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
+    assert_redacts("db postgres://app:s3cr3tpassw0rd@db.internal:5432/prod", "connection-string-password")
+    assert_redacts("curl https://user:hunter2pass@example.org/path", "basic-auth-password")
+    assert_redacts("Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789", "bearer-token")
+    assert_redacts("x-api-key: abcdefghijklmnopqrstuvwxyz0123456789", "api-key-header")
+    assert_redacts("MY_API_KEY=Zx9Qw8Er7Ty6Ui5Op4As3Df2", "generic-secret")
+    assert_redacts("\"api_key\": \"Zx9Qw8Er7Ty6Ui5Op4As3Df2\"", "generic-secret")
+    assert_redacts("wallet private key 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "hex-private-key")
+}
+
+test "tier c negatives stay clean" {
+    assert_clean("version 1.2.3 and file.name.tar.gz are not tokens")
+    assert_clean("postgres://app@db.internal:5432/prod has no password")
+    assert_clean("https://example.org/path?x=1")
+    assert_clean("password=changeme")
+    assert_clean("api_key=$$MY_API_KEY")
+    assert_clean("token = 12345678901234567890")
+    assert_clean("git hash 0123456789abcdef0123456789abcdef01234567 and checksum 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert_clean("the bearer of this letter")
+}
+
+test "specific kind wins over generic" {
+    let r = scan(fx("STRIPE_SECRET_KEY=sk_li","ve_abcdefghijklmnopqrstuvwx"))
+    assert r.text == "STRIPE_SECRET_KEY=[bloodwall: redacted stripe-secret-key]"
+}
+
+test "connection string keeps host visible" {
+    let r = scan("postgres://app:s3cr3tpassw0rd@db.internal:5432/prod")
+    assert r.text == "postgres://app:[bloodwall: redacted connection-string-password]@db.internal:5432/prod"
+}
+
+test "redaction is idempotent and clean text untouched" {
+    let once = scan(fx(fx("k=sk_li","ve_abcdefghijklmnopqrstuvwx and gh"),"p_abcdefghijklmnopqrstuvwxyz0123456789ABCD"))
+    let twice = scan(once.text)
+    assert twice.changed == false
+    assert twice.text == once.text
+    assert_clean("all 42 tests passed in 1.3s, no secrets here")
+    assert_clean("")
+}
