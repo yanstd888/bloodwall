@@ -1,0 +1,145 @@
+namespace bloodwall
+
+// CLI shell. Step 1 ships: version, help, and the PostToolUse hook.
+// init/scan/report/setup/doctor are named honestly as not
+// implemented in this build (exit 2) until their steps land.
+
+pub const VERSION: str = "0.1.0-dev"
+
+pub fn help_text() -> str {
+    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       PostToolUse hook mode: reads a Claude Code hook payload\n             on stdin, prints updatedToolOutput only when a secret\n             was redacted (fail-open otherwise)\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nNot implemented in this build yet: init, scan, report, setup, doctor.\nThey arrive in later MVP steps; calling one exits 2.\n\nLocal only. No account, no telemetry, no network.\n"
+}
+
+pub fn not_implemented(cmd: str) -> str {
+    "bloodwall: '${cmd}' is not implemented in this build (step 1: CLI + PostToolUse redaction). Run 'bloodwall help'.\n"
+}
+
+pub fn unknown(cmd: str) -> str {
+    "bloodwall: unknown command '${cmd}'. Run 'bloodwall help'.\n"
+}
+
+pub enum Action {
+    Help,
+    Version,
+    VersionJson,
+    Hook,
+    NotImplemented(str),
+    Unknown(str),
+}
+
+pub fn parse(args: Vec<str>) -> Action {
+    if args.len() == 0 {
+        return .Help
+    }
+    let first = args.get_view(0)
+    if first is .Some(cmd) {
+        if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            if args.len() == 1 {
+                return .Help
+            }
+            return .Unknown(cmd.to_owned())
+        }
+        if cmd == "version" || cmd == "--version" || cmd == "-V" {
+            if args.len() == 1 {
+                return .Version
+            }
+            if args.len() == 2 {
+                let second = args.get_view(1)
+                if second is .Some(flag) {
+                    if flag == "--json" {
+                        return .VersionJson
+                    }
+                }
+            }
+            return .Unknown(cmd.to_owned())
+        }
+        if cmd == "hook" {
+            if args.len() == 1 {
+                return .Hook
+            }
+            return .Unknown(cmd.to_owned())
+        }
+        if cmd == "init" || cmd == "scan" || cmd == "report" || cmd == "setup" || cmd == "doctor" {
+            return .NotImplemented(cmd.to_owned())
+        }
+        return .Unknown(cmd.to_owned())
+    }
+    .Help
+}
+
+pub fn run_hook() -> u8 needs { std.sys.Stdio } {
+    let data = try std.sys.Stdio.read_all_bytes(std.u64.MAX)
+    if data is .Ok(bytes) {
+        let text = try bytes.to_str()
+        if text is .Ok(payload) {
+            let out_opt = hook.process(payload)
+            if out_opt is .Some(out) {
+                let written = try std.sys.Stdio.write_out(out)
+                if written is .Ok(_) {
+                    return 0
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let action = parse(std.os.args())
+    if action is .Help {
+        let written = try std.sys.Stdio.write_out(help_text())
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    if action is .Version {
+        let written = try std.sys.Stdio.write_out("bloodwall ${VERSION} (ruleset ${rules.RULESET_VERSION})\n")
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    if action is .VersionJson {
+        let written = try std.sys.Stdio.write_out("{\"name\":\"bloodwall\",\"version\":\"${VERSION}\",\"ruleset\":${rules.RULESET_VERSION}}\n")
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    if action is .Hook {
+        return run_hook()
+    }
+    if action is .NotImplemented(cmd) {
+        std.sys.Stdio.eprintln(not_implemented(cmd))
+        return 2
+    }
+    if action is .Unknown(cmd) {
+        std.sys.Stdio.eprintln(unknown(cmd))
+        return 2
+    }
+    2
+}
+
+test "cli parse" {
+    assert parse([]) is .Help
+    assert parse(["help"]) is .Help
+    assert parse(["--help"]) is .Help
+    assert parse(["version"]) is .Version
+    assert parse(["version", "--json"]) is .VersionJson
+    assert parse(["hook"]) is .Hook
+    assert parse(["scan"]) is .NotImplemented(_)
+    assert parse(["init", "--project"]) is .NotImplemented(_)
+    assert parse(["report", "--days", "7"]) is .NotImplemented(_)
+    assert parse(["setup"]) is .NotImplemented(_)
+    assert parse(["doctor"]) is .NotImplemented(_)
+    assert parse(["frobnicate"]) is .Unknown(_)
+    assert parse(["hook", "extra"]) is .Unknown(_)
+    assert parse(["version", "extra"]) is .Unknown(_)
+}
+
+test "cli texts are honest" {
+    assert help_text().contains("Not implemented in this build yet")
+    assert not_implemented("scan").contains("not implemented in this build")
+    assert unknown("xyz").contains("unknown command")
+}
