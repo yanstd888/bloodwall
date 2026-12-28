@@ -3,7 +3,7 @@
 > bloodwall is a local, single-binary security hook for coding agents, written in the Blood language. It redacts secrets in tool output before the model reads them, denies credential-file reads before a tool opens them, stops runaway tool loops, scans MCP servers and skills before install with hash-pins, and reports measured token use. No account, no telemetry, and the current build makes no network calls at all.
 
 ## Facts
-- Version: v0.3.0 released 2026-12-28 (ships the five re-audit repetitions run after v0.2.0), Linux x86_64, Linux arm64, macOS arm64, and Windows x86_64 binaries (CI-built per platform), MIT licensed
+- Version: v0.3.1 released 2026-12-28 (verified install scripts, release provenance attestation, demo GIF, weekly Claude Code harness CI; on top of the five re-audit repetitions shipped in v0.3.0), Linux x86_64, Linux arm64, macOS arm64, and Windows x86_64 binaries (CI-built per platform), MIT licensed
 - Platforms: all four build, test, and smoke-run green in CI; Windows target is experimental upstream. Code handles %USERPROFILE%, backslash credential paths, bloodwall.exe hook entries
 - Verified against real Claude Code 2.1.358 with a local mock Anthropic server
 - Benchmark corpus-v1 (synthetic, frozen): redaction recall 35/35 across tiers, 0 false positives per 10,000 clean lines, typical p50 hook cost 2-4 ms up to 16 KiB
@@ -13,7 +13,7 @@
 - Maintainer: Muhammad Dian (github.com/yanstd888), who also builds 9RouterX and SUPERTOKEN; setup presets for those are opt-in and equal-footing with other providers
 - Independent project, not affiliated with Anomaly
 
-- Install: download the platform binary plus SHA256SUMS.txt from the release page, verify the checksum (sha256sum on Linux, shasum -a 256 on macOS, Get-FileHash on Windows), rename it to bloodwall (bloodwall.exe on Windows) in a folder on PATH, then run bloodwall init and bloodwall doctor
+- Install: install.sh (Linux/macOS) or install.ps1 (Windows) from the repo downloads the release binary, verifies it against SHA256SUMS.txt, and installs it as bloodwall on PATH; then run bloodwall init and bloodwall doctor. Manual download plus checksum verification also works; releases from v0.3.1 carry a GitHub build-provenance attestation per binary
 
 ## Links
 - Site: https://yanstd.dev/bloodwall/
