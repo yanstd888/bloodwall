@@ -112,17 +112,21 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
 - The budget cap counts measured tokens, not dollars. No price
   table is invented, and no savings percentage is claimed;
   cost-delta and task-success benchmarks are not measured yet.
-- Symlinks into credential paths are matched lexically, not
-  resolved. Loop fingerprints compare raw argument JSON, so
-  reordered keys count as a different call.
+- Symlink targets are resolved for Read/Edit/Write and for
+  shell reader commands in the audit build; a path that does
+  not exist yet is judged lexically. Loop fingerprints compare
+  raw argument JSON, so reordered keys count as a different
+  call.
 - Grep/WebFetch output shapes fail open until a recorded real
   fixture exists. `report --days` boundaries are UTC.
 - Old transcripts on disk may still hold pre-bloodwall tool
   output; `doctor` warns, bloodwall does not rewrite history.
 - Large output at 256 KiB measured p50 about 58–73 ms in
-  v0.1.0, missing the 50 ms p95 target; audit round 1 cut the
-  median to about 16 ms on the same corpus, with p95 still
-  noisy on a shared VM. Numbers and method in
+  v0.1.0, missing the 50 ms p95 target. The post-v0.1.0 audit
+  build re-ran the same corpus at p50 12.81 ms / p95 16.68 ms
+  (one run, shared VM — reported, not guaranteed). At 1 MiB,
+  word-shaped output probes at about 58 ms median; no 1 MiB
+  target is claimed. Numbers and method in
   [BENCHMARK.md](BENCHMARK.md).
 
 ## Setup presets

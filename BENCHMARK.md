@@ -40,9 +40,10 @@ log lines produced **0 flagged chunks** — 0 false positives per
 10k clean lines on this corpus.
 
 Honest scope: synthetic fixtures shaped like the rules they test
-will flatter recall. Real-world recall on obfuscated, split, or
-encoded secrets is lower and unmeasured; the known evasion limits
-are in the README. Treat 100% as "the catalog does what it says
+will flatter recall. Line-split and base64/hex-encoded secrets are now redacted
+(audit round 3) but are not part of corpus-v1, so that recall
+is unmeasured here; other obfuscation remains a known limit
+in the README. Treat 100% as "the catalog does what it says
 on its own shapes", not as a guarantee.
 
 ## Q1 — How fast is the hook? (end to end, process spawn included)
@@ -83,6 +84,31 @@ What this means, without varnish:
   55.52 ms under neighbour load).
 - `scan` over a 50-file fixture directory: p50 6.65 ms,
   p95 7.62 ms (n=50, run 2).
+
+## Audit-round re-run (post-v0.1.0, 2026-12-28)
+
+After three adversarial audit rounds the same corpus-v1 script
+was re-run unchanged against the audit build (716,288 bytes,
+`BLOOD_CPU=generic`, same shared VM). Raw output in
+`benchmark/results.json` is this run; the v0.1.0 numbers above
+are kept as the release record.
+
+| Bucket | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| PostToolUse 1 KiB | 1.57 ms | 2.09 ms | 3.41 ms |
+| PreToolUse 1 KiB | 1.62 ms | 2.73 ms | 7.87 ms |
+| PostToolUse 16 KiB | 2.32 ms | 3.26 ms | 4.79 ms |
+| PreToolUse 16 KiB | 2.39 ms | 3.04 ms | 3.86 ms |
+| PostToolUse 256 KiB | 12.81 ms | 16.68 ms | 23.08 ms |
+| PreToolUse 256 KiB | 13.52 ms | 16.71 ms | 21.17 ms |
+
+Recall stayed A 12/12, B 18/18, C 5/5 with 0 false positives
+(14 negatives, 10k clean lines). Scan 50 files: p50 6.98 ms,
+p95 13.97 ms. The 50 ms p95 target at 256 KiB was met in this
+run; it is one run on a shared VM, so it is reported, not
+guaranteed. A separate 1 MiB probe (not corpus-v1) measured
+median about 58 ms for word-shaped output and about 39 ms for
+dense base64; no 1 MiB target is claimed.
 
 ## Not measured in v0.1.0
 
