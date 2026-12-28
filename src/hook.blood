@@ -376,7 +376,6 @@ pub struct Processed {
 // to record the event (audit round 1, BW1-07).
 pub fn process_full(raw_payload: str, injection_enabled: bool) -> Processed {
     let payload = bloodwall.redact.strip_zero_width(raw_payload)
-    let empty: Vec<str> = []
     let trimmed = payload.trim()
     if trimmed.len() < 2 || trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
         return Processed { output: .None, kinds: [], response_len: 0, redacted_len: 0, shape_known: false, inject_score: 0, inject_signals: [] }
