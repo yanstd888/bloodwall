@@ -67,7 +67,10 @@ pub fn now_iso() -> str needs { std.sys.Clock } {
 
 pub fn record_event(home: str, session: str, event: str, tool: str, kind: str, detail: str) needs { std.sys.Fs, std.sys.Clock } {
     ensure_dirs(home)
-    let line = "{\"ts\":\"${now_iso()}\",\"session\":\"${bloodwall.hook.json_escape(session)}\",\"event\":\"${event}\",\"tool\":\"${bloodwall.hook.json_escape(tool)}\",\"kind\":\"${bloodwall.hook.json_escape(kind)}\",\"detail\":\"${bloodwall.hook.json_escape(detail)}\",\"ruleset_version\":${bloodwall.rules.RULESET_VERSION}}"
+    // Reasons can embed command fragments; never persist a secret
+    // that happened to ride along in one (BW1-06).
+    let safe_detail = bloodwall.redact.scan(detail).text
+    let line = "{\"ts\":\"${now_iso()}\",\"session\":\"${bloodwall.hook.json_escape(session)}\",\"event\":\"${event}\",\"tool\":\"${bloodwall.hook.json_escape(tool)}\",\"kind\":\"${bloodwall.hook.json_escape(kind)}\",\"detail\":\"${bloodwall.hook.json_escape(safe_detail)}\",\"ruleset_version\":${bloodwall.rules.RULESET_VERSION}}"
     if line.len() < 4096 {
         append_line("${home}/events.jsonl", line)
     }
@@ -82,7 +85,9 @@ fn load_config(home: str, cwd: str) -> bloodwall.policy.Config needs { std.sys.F
     if cwd.len() > 0 {
         let project = read_opt("${cwd}/.bloodwall.toml")
         if project is .Some(text) {
-            cfg = bloodwall.policy.parse_config(text, move cfg)
+            // Project config may only tighten; a shipped repo file
+            // must not relax credential denial (BW1-03).
+            cfg = bloodwall.policy.merge_project_config(move cfg, text)
         }
     }
     cfg
@@ -155,7 +160,8 @@ pub fn loop_count(log_text: str, fp: u64) -> u64 {
 
 fn decision_output(decision: bloodwall.policy.Decision) -> str {
     let verb = if decision.action == bloodwall.policy.DENY { "deny" } else { "ask" }
-    "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"${verb}\",\"permissionDecisionReason\":\"${bloodwall.hook.json_escape(decision.reason)}\"}}\n"
+    let safe_reason = bloodwall.redact.scan(decision.reason).text
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"${verb}\",\"permissionDecisionReason\":\"${bloodwall.hook.json_escape(safe_reason)}\"}}\n"
 }
 
 fn field_or(payload: str, field: str, fallback: str) -> str {
@@ -264,13 +270,12 @@ fn handle_post(payload: str, home: str, session: str, tool: str) -> Option<str> 
         let result_hash = bloodwall.policy.fingerprint(response_raw)
         append_line(session_path(home, session), "result ${fp} ${result_hash}")
     }
-    let out = bloodwall.hook.process(payload)
-    if out is .Some(text) {
-        let redaction = bloodwall.redact.scan(response_raw)
-        record_event(home, session, "redact", tool, std.text.join(redaction.kinds, ","), "bytes ${response_raw.len()} -> ${redaction.text.len()}")
+    let processed = bloodwall.hook.process_full(payload)
+    if processed.output is .Some(text) {
+        record_event(home, session, "redact", tool, std.text.join(processed.kinds, ","), "bytes ${processed.response_len} -> ${processed.redacted_len}")
         return .Some(text)
     }
-    if response_raw.len() > 0 && bloodwall.hook.shape_known(tool, response_raw) == false {
+    if response_raw.len() > 0 && processed.shape_known == false {
         record_event(home, session, "shape_unknown", tool, "", "response shape not replaced")
     }
     .None
