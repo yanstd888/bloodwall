@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
 
 env:
-  BLOOD_VERSION: "0.0.25"
+  BLOOD_VERSION: "0.0.26"
   CLAUDE_CODE_VERSION: "2.1.358"
 
 jobs:
@@ -48,7 +48,7 @@ jobs:
       - name: Install Blood (pinned archive, checksum verified)
         shell: bash
         run: |
-          SHA=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+          SHA=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
           ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
           ok=""
           for attempt in 1 2 3; do
