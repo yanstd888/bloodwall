@@ -1,0 +1,321 @@
+namespace bloodwall_gate0
+
+// bloodwall gate-0 prototype: Claude Code PostToolUse hook.
+// Reads the hook payload JSON on stdin, extracts the raw
+// "tool_response" JSON value, redacts known secret patterns inside
+// it, and prints updatedToolOutput with the exact same JSON shape.
+// Unchanged or malformed payload: exit 0, no output (fail-open).
+// The original secret is never written to stderr or any log.
+
+pub struct Pattern {
+    pub prefix: str
+    pub kind: str
+    pub min_tail: u64
+    pub aws_tail: bool
+}
+
+pub struct Hit {
+    pub kind: str
+    pub total_len: u64
+}
+
+pub fn is_token_byte(b: u8) -> bool {
+    if b >= 48 && b <= 57 {
+        return true
+    }
+    if b >= 65 && b <= 90 {
+        return true
+    }
+    if b >= 97 && b <= 122 {
+        return true
+    }
+    b == 95 || b == 45
+}
+
+pub fn is_aws_byte(b: u8) -> bool {
+    if b >= 48 && b <= 57 {
+        return true
+    }
+    b >= 65 && b <= 90
+}
+
+pub fn starts_with_at(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() {
+        return false
+    }
+    let i: u64 = 0
+    while (i < prefix.len()) {
+        if s.byte(at + i) != prefix.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn check_pattern(s: str, at: u64, p: Pattern) -> Option<Hit> {
+    if starts_with_at(s, at, p.prefix) == false {
+        return .None
+    }
+    let tail_start = at + p.prefix.len()
+    let j = tail_start
+    while (j < s.len()) {
+        let b = s.byte(j)
+        let ok = if p.aws_tail { is_aws_byte(b) } else { is_token_byte(b) }
+        if ok == false {
+            break
+        }
+        j += 1
+    }
+    if j - tail_start < p.min_tail {
+        return .None
+    }
+    .Some(Hit { kind: p.kind.clone(), total_len: j - at })
+}
+
+pub fn hit_at(s: str, at: u64) -> Option<Hit> {
+    let patterns: Vec<Pattern> = [
+        Pattern { prefix: "github_pat_", kind: "github-fine-grained-pat", min_tail: 22, aws_tail: false },
+        Pattern { prefix: "sk_live_", kind: "stripe-secret-key", min_tail: 16, aws_tail: false },
+        Pattern { prefix: "sk-ant-", kind: "anthropic-api-key", min_tail: 20, aws_tail: false },
+        Pattern { prefix: "ghp_", kind: "github-token", min_tail: 36, aws_tail: false },
+        Pattern { prefix: "AKIA", kind: "aws-access-key-id", min_tail: 16, aws_tail: true },
+    ]
+    let i: u64 = 0
+    while (i < patterns.len()) {
+        let p = patterns.get_view(i)
+        if p is .Some(pat) {
+            let hit = check_pattern(s, at, pat)
+            if hit is .Some(h) {
+                return .Some(h)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn redact(text: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let changed = false
+    let i: u64 = 0
+    while (i < text.len()) {
+        let hit = hit_at(text, i)
+        if hit is .Some(h) {
+            out.push_str("[bloodwall: redacted ")
+            out.push_str(h.kind)
+            out.push_str("]")
+            i += h.total_len
+            changed = true
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    if changed == false {
+        return .None
+    }
+    let result = try out.to_str()
+    if result is .Ok(s) {
+        return .Some(s)
+    }
+    .None
+}
+
+pub fn find_field_value_start(payload: str) -> Option<u64> {
+    let needle = "\"tool_response\""
+    let i: u64 = 0
+    while (i + needle.len() <= payload.len()) {
+        if starts_with_at(payload, i, needle) {
+            let j = i + needle.len()
+            while (j < payload.len() && payload.byte(j) != 58) {
+                j += 1
+            }
+            if j >= payload.len() {
+                return .None
+            }
+            j += 1
+            while (j < payload.len()) {
+                let b = payload.byte(j)
+                if b == 32 || b == 9 || b == 10 || b == 13 {
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            return .Some(j)
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn scan_json_value(payload: str, start: u64) -> Option<u64> {
+    if start >= payload.len() {
+        return .None
+    }
+    let first = payload.byte(start)
+    if first == 123 || first == 91 {
+        let depth: u64 = 0
+        let in_string = false
+        let escaped = false
+        let i = start
+        while (i < payload.len()) {
+            let b = payload.byte(i)
+            if in_string {
+                if escaped {
+                    escaped = false
+                } else if b == 92 {
+                    escaped = true
+                } else if b == 34 {
+                    in_string = false
+                }
+            } else if b == 34 {
+                in_string = true
+            } else if b == 123 || b == 91 {
+                depth += 1
+            } else if b == 125 || b == 93 {
+                depth -= 1
+                if depth == 0 {
+                    return .Some(i + 1)
+                }
+            }
+            i += 1
+        }
+        return .None
+    }
+    if first == 34 {
+        let escaped = false
+        let i = start + 1
+        while (i < payload.len()) {
+            let b = payload.byte(i)
+            if escaped {
+                escaped = false
+            } else if b == 92 {
+                escaped = true
+            } else if b == 34 {
+                return .Some(i + 1)
+            }
+            i += 1
+        }
+        return .None
+    }
+    let i = start
+    while (i < payload.len()) {
+        let b = payload.byte(i)
+        if b == 44 || b == 125 || b == 93 || b == 32 || b == 10 {
+            break
+        }
+        i += 1
+    }
+    if i == start {
+        return .None
+    }
+    .Some(i)
+}
+
+pub fn extract_tool_response(payload: str) -> Option<str> {
+    let trimmed = payload.trim()
+    if trimmed.len() < 2 {
+        return .None
+    }
+    if trimmed.byte(0) != 123 {
+        return .None
+    }
+    if trimmed.byte(trimmed.len() - 1) != 125 {
+        return .None
+    }
+    let start_opt = find_field_value_start(payload)
+    if start_opt is .Some(start) {
+        let end_opt = scan_json_value(payload, start)
+        if end_opt is .Some(end) {
+            return .Some(payload[start..end].clone())
+        }
+    }
+    .None
+}
+
+pub fn process(payload: str) -> Option<str> {
+    let raw_opt = extract_tool_response(payload)
+    if raw_opt is .Some(raw) {
+        let redacted_opt = redact(raw)
+        if redacted_opt is .Some(redacted) {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":")
+            out.push_str(redacted)
+            out.push_str("}}\n")
+            let result = try out.to_str()
+            if result is .Ok(s) {
+                return .Some(s)
+            }
+        }
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let data = try std.sys.Stdio.read_all_bytes(std.u64.MAX)
+    if data is .Ok(bytes) {
+        let text = try bytes.to_str()
+        if text is .Ok(payload) {
+            let out_opt = process(payload)
+            if out_opt is .Some(out) {
+                let written = try std.sys.Stdio.write_out(out)
+                if written is .Ok(_) {
+                    return 0
+                }
+            }
+        }
+    }
+    0
+}
+
+test "bash shape redacted" {
+    let payload = "{\"session_id\":\"s1\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"env\"},\"tool_response\":{\"stdout\":\"STRIPE_KEY=sk_live_abcdefghijklmnopqrstuvwx done\\n\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false}}"
+    let out_opt = process(payload)
+    assert out_opt is .Some(_)
+    if out_opt is .Some(out) {
+        assert out == "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":{\"stdout\":\"STRIPE_KEY=[bloodwall: redacted stripe-secret-key] done\\n\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false}}}\n"
+        assert out.contains("sk_live_") == false
+    }
+}
+
+test "read shape redacted" {
+    let payload = "{\"session_id\":\"s1\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/app/.env\"},\"tool_response\":{\"type\":\"text\",\"file\":{\"filePath\":\"/app/.env\",\"content\":\"ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\\nAWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\\n\",\"numLines\":2,\"startLine\":1,\"totalLines\":2}}}"
+    let out_opt = process(payload)
+    assert out_opt is .Some(_)
+    if out_opt is .Some(out) {
+        assert out.contains("[bloodwall: redacted anthropic-api-key]")
+        assert out.contains("[bloodwall: redacted aws-access-key-id]")
+        assert out.contains("sk-ant-") == false
+        assert out.contains("AKIA") == false
+        assert out.contains("\"numLines\":2")
+        assert out.contains("\"filePath\":\"/app/.env\"")
+    }
+}
+
+test "mcp blocks redacted" {
+    let payload = "{\"session_id\":\"s1\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"mcp__demo__lookup\",\"tool_input\":{},\"tool_response\":[{\"type\":\"text\",\"text\":\"token ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD and github_pat_abcdefghijklmnopqrstuvwxyz0123456789\"},{\"type\":\"text\",\"text\":\"clean block\"}]}"
+    let out_opt = process(payload)
+    assert out_opt is .Some(_)
+    if out_opt is .Some(out) {
+        assert out.contains("[bloodwall: redacted github-token]")
+        assert out.contains("[bloodwall: redacted github-fine-grained-pat]")
+        assert out.contains("ghp_") == false
+        assert out.contains("github_pat_") == false
+        assert out.contains("clean block")
+        assert out.starts_with("{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":[")
+    }
+}
+
+test "clean payload no output" {
+    let payload = "{\"session_id\":\"s1\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_response\":{\"stdout\":\"all tests passed\\n\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false}}"
+    assert process(payload) is .None
+}
+
+test "broken payload no output" {
+    assert process("{\"tool_response\":{\"stdout\":\"sk_live_abcdefghijklmnopqrstuvwx\"") is .None
+    assert process("not json at all") is .None
+    assert process("") is .None
+    assert process("{\"tool_name\":\"Bash\"}") is .None
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "bloodwall_gate0"
+    version: "0.1.0"
+    entry: "bloodwall_gate0.main"
+}
