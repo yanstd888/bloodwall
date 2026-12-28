@@ -1,13 +1,18 @@
 ![bloodwall](assets/banner.png)
 
+**English** | [हिन्दी](README.hi.md) | [简体中文](README.zh-CN.md) | [Português](README.pt-BR.md) | [日本語](README.ja.md)
+
 # bloodwall
 
 [![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE)
 
 Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 
-The firewall between your coding agent and the model. Written in
-[Blood](https://github.com/anomalyco/blood).
+**bloodwall is an agent security firewall for Claude Code hooks** —
+the firewall between your coding agent and the model. Written in
+the [Blood programming language](https://github.com/anomalyco/blood),
+it combines secret redaction, a credential guard, MCP security
+scanning, and a token cost guard in one local binary.
 
 bloodwall is a local, single-binary hook for coding agents. Secrets
 in tool output are redacted before the model reads them, credential
@@ -29,6 +34,17 @@ telemetry, and this build makes no network calls at all.
 > those CI artifacts. Blood calls the Windows target
 > experimental upstream. Building from source needs Blood
 > 0.0.25 and Clang 16+.
+
+## Contents
+
+- [See it work](#see-it-work)
+- [Install](#install)
+- [What it does](#what-it-does-secret-redaction-credential-guard-mcp-scan)
+- [How it works](#how-the-claude-code-hook-firewall-works)
+- [Honest limitations](#honest-limitations-prompt-injection-budget-latency)
+- [Setup presets](#setup-presets)
+- [FAQ](#faq)
+- [Contributing](#contributing)
 
 ## See it work
 
@@ -135,7 +151,7 @@ From source: `blood test && BLOOD_CPU=generic blood build -o bloodwall`
 the build may require a newer CPU than the machine you copy
 it to).
 
-## Three proofs
+## What it does: secret redaction, credential guard, MCP scan
 
 **Redaction.** Ruleset v1 covers AI-provider keys (Anthropic,
 OpenAI, OpenRouter, Groq, Google, Hugging Face, xAI, Replicate,
@@ -176,7 +192,7 @@ model and cache class from Claude Code transcripts plus
 guard-event counts. Cost appears only from a dated price table
 you supply; otherwise the report shows tokens and says so.
 
-## How it works
+## How the Claude Code hook firewall works
 
 bloodwall is a hook, not a proxy. Claude Code calls it before and
 after each tool; it answers with a decision or a same-shape
@@ -192,7 +208,7 @@ bloodwall guards what the model reads and what may run next.
 State lives in `~/.bloodwall/` (config, `events.jsonl` without
 secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
 
-## Honest limitations
+## Honest limitations (prompt injection, budget, latency)
 
 - Output from a failed tool call cannot be rewritten through the
   hook. PreToolUse blocking is the main defense there.
