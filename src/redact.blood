@@ -2108,6 +2108,48 @@ fn join_comment_split_mapped(text: str) -> MappedText {
                     }
                 }
             }
+            if sep_len > 0 && i + sep_len < text.len() &&
+                is_token_byte(text.byte(i + sep_len)) == false {
+                // Separator fragment as its own concatenated
+                // string: "AK"+"//"+"IA..." — the // is a
+                // fragment, not token bytes, so skip the whole
+                // "+"//"+" bridge when a token byte follows it.
+                let frag = i + sep_len
+                while (frag < text.len() && (text.byte(frag) == 32 || text.byte(frag) == 9)) {
+                    frag += 1
+                }
+                let marker = comment_sep_len(text, frag)
+                if marker > 0 {
+                    let j = frag + marker
+                    while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                        j += 1
+                    }
+                    if j + 1 < text.len() && text.byte(j) == 92 &&
+                        (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                        j += 1
+                    }
+                    if j < text.len() && (text.byte(j) == 34 || text.byte(j) == 39) {
+                        j += 1
+                        while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                            j += 1
+                        }
+                        if j < text.len() && text.byte(j) == 43 {
+                            j += 1
+                            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                                j += 1
+                            }
+                            if j + 1 < text.len() && text.byte(j) == 92 &&
+                                (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                                j += 1
+                            }
+                            if j < text.len() && (text.byte(j) == 34 || text.byte(j) == 39) &&
+                                j + 1 < text.len() && is_token_byte(text.byte(j + 1)) {
+                                sep_len = j + 1 - i
+                            }
+                        }
+                    }
+                }
+            }
             if sep_len == 0 {
                 // Marker/separator with optional surrounding
                 // spaces: frag # frag, frag , frag, frag = frag.
@@ -3226,6 +3268,11 @@ test "reaudit2 comment homoglyph fullwidth rot13 reversed attached" {
     assert scan(fx("K=sk_live_51H7qK2mNp//R4tVwXyZ", "9aBcDeFgHiJk")).changed
     assert scan(fx("K=sk_live_51H7qK2mNp/*x*/R4tVwXyZ", "9aBcDeFgHiJk")).changed
     assert scan(fx("K=sk_live_51H7qK2mNp<!--x-->R4tVwXyZ", "9aBcDeFgHiJk")).changed
+    // separator fragment as its own concatenated string
+    assert scan(fx("id=\"AK\"", "+\"//\"+\"IAIOSFODNN7EXAMPLE\"")).changed
+    assert scan(fx("id='AK'", "+'//'+'IAIOSFODNN7EXAMPLE'")).changed
+    assert scan(fx("K=\"sk_live_51H7qK2mNp\"", "+\"//\"+\"R4tVwXyZ9aBcDeFgHiJk\"")).changed
+    assert_clean("path = \"docs\" + \"//\" + \"readme\"")
     // homoglyph: Cyrillic small letter dze renders as s
     assert scan(fx("K=\u{0455}k_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")).changed
     // fullwidth

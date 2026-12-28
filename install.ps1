@@ -26,8 +26,11 @@ $ErrorActionPreference = "Stop"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 $hostArch = $env:PROCESSOR_ARCHITEW6432
 if (-not $hostArch) { $hostArch = $env:PROCESSOR_ARCHITECTURE }
+if (-not $hostArch) {
+    throw "install.ps1: could not detect the Windows architecture; supported: x86_64 (AMD64) only"
+}
 if ($hostArch -ne "AMD64") {
-    throw "install.ps1: no bloodwall binary for Windows $hostArch (x86_64 only)"
+    throw "install.ps1: no bloodwall binary for Windows architecture '$hostArch'; supported: x86_64 (AMD64) only"
 }
 function Invoke-NativeChecked {
     param([string]$Exe, [string[]]$NativeArgs)
@@ -71,7 +74,13 @@ try {
     $expected = $null
     foreach ($line in Get-Content (Join-Path $tmp "SHA256SUMS.txt")) {
         $parts = $line -split '\s+'
-        if ($parts.Count -ge 2 -and $parts[1] -ceq $asset) {
+        # Accept the checksum filename bare, *-prefixed
+        # (sha256sum binary mode), or single/double-quoted.
+        $listed = if ($parts.Count -ge 2) { $parts[1].TrimStart('*').Trim("'").Trim('"') } else { "" }
+        if ($parts.Count -ge 2 -and $listed -ceq $asset) {
+            if ($parts[0] -notmatch '^[0-9a-fA-F]{64}$') {
+                throw "install.ps1: malformed SHA-256 for $asset in SHA256SUMS.txt; refusing"
+            }
             if ($expected) { throw "install.ps1: duplicate $asset entries in SHA256SUMS.txt; refusing" }
             $expected = $parts[0].ToLower()
         }
