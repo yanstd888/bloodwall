@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- Security-core review hardening: bounded shell variable
+  expansion (no exponential stall), assignments resolved in
+  execution order with `+=`, redaction no longer disabled by
+  nested `type:image`, MCP object-form responses, or escaped
+  structural keys; plain secrets no longer suppress variant
+  (rot13/reversed/percent/split) detection; transformed
+  redactions keep `updatedToolOutput` valid JSON; every Cookie
+  pair redacted; encrypted PEM/PGP armor headers redacted;
+  `allow_paths` matches at directory boundaries only; config
+  comments no longer disable injection flagging or drop numeric
+  caps, and an empty project config no longer resets user
+  defaults; more credential paths (`.pgpass`, `.my.cnf`,
+  `shadow-` backups, `.netrc~`, `*.keyring`, AWS CLI cache);
+  generic-secret names widened (`database_url`, `signing_key`,
+  `passphrase`, auth-token headers); injection phrases split by
+  JSON-escaped newlines flag; `.environment` and
+  `id_generator.py` are no longer denied.
+- Installer/release hardening: strict `vX.Y.Z` version
+  validation (argument and environment), https-only redirects,
+  duplicate checksum entries refused, installed binary version
+  verified; `install.ps1` architecture check, native exit-code
+  checks, TLS 1.2; release publish asserts the exact asset set
+  and attests `SHA256SUMS.txt` too; harness uses a free port
+  with readiness checks.
+
+- Review hardening: strict UTF-8 validation in hook payloads and
+  lossy file reads (overlong/surrogate sequences no longer drop
+  the whole payload), boundary-safe event truncation, top-level
+  `mcpServers` extraction plus a whole-file pin beside per-server
+  pins, unreadable `pins.json` treated as corrupt (scan exit 2,
+  `--accept-pins` recovers), `init` adopts only the running
+  binary (a foreign `./bloodwall` in the cwd is never adopted;
+  `./bloodwall init` and PATH installs still work), relative
+  ancestor-symlink checks, strict canonical JSON (bare tokens,
+  unterminated strings, trailing commas are invalid), plain-http
+  authority parsing (`localhost@evil`, `localhost.evil` are
+  nonlocal), broader setup env-var denylist, Claude Code export
+  line naming the chosen env var, `opencode.jsonc` refusal and
+  `XDG_CONFIG_HOME` support, and `doctor` checks for
+  `settings.local.json` `disableAllHooks`, hook
+  `shell: "powershell"`, `injection_mode = "off"`, and bare
+  `mcp__` matchers. Fish completions gain `report --tz`.
+
 - `report --tz +H` and `report.tz_offset_hours` config move the
   report day boundary off UTC (whole hours, -12..+14), labeled
   in human and JSON output (`timezone`, `tz_offset_hours`).

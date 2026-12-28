@@ -22,6 +22,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 defaults can lack TLS 1.2.
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+if ($env:PROCESSOR_ARCHITECTURE -and $env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
+    throw "install.ps1: no bloodwall binary for Windows $env:PROCESSOR_ARCHITECTURE (x86_64 only)"
+}
+function Invoke-NativeChecked {
+    param([string]$Exe, [string[]]$NativeArgs)
+    & $Exe @NativeArgs
+    if ($LASTEXITCODE -ne 0) { throw "$Exe $($NativeArgs -join ' ') failed with exit code $LASTEXITCODE" }
+}
 $Repo = "yanstd888/bloodwall"
 $InstallDir = if ($env:BLOODWALL_INSTALL_DIR) {
     $env:BLOODWALL_INSTALL_DIR
@@ -30,7 +40,7 @@ $InstallDir = if ($env:BLOODWALL_INSTALL_DIR) {
 }
 
 if (-not $Version) {
-    $resp = Invoke-WebRequest "https://github.com/$Repo/releases/latest" `
+    $resp = Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/releases/latest" `
         -MaximumRedirection 0 -ErrorAction SilentlyContinue
     $location = $resp.Headers.Location
     if (-not $location) {
@@ -52,14 +62,15 @@ New-Item -ItemType Directory -Path $tmp | Out-Null
 
 try {
     Write-Host "downloading $asset ($Version)"
-    Invoke-WebRequest "$base/$asset" -OutFile (Join-Path $tmp $asset)
-    Invoke-WebRequest "$base/SHA256SUMS.txt" `
+    Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile (Join-Path $tmp $asset)
+    Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS.txt" `
         -OutFile (Join-Path $tmp "SHA256SUMS.txt")
 
     $expected = $null
     foreach ($line in Get-Content (Join-Path $tmp "SHA256SUMS.txt")) {
         $parts = $line -split '\s+'
-        if ($parts.Count -ge 2 -and $parts[1] -eq $asset) {
+        if ($parts.Count -ge 2 -and $parts[1] -ceq $asset) {
+            if ($expected) { throw "install.ps1: duplicate $asset entries in SHA256SUMS.txt; refusing" }
             $expected = $parts[0].ToLower()
         }
     }
@@ -80,7 +91,12 @@ try {
     $dest = Join-Path $InstallDir "bloodwall.exe"
     Move-Item -Force (Join-Path $tmp $asset) $dest
     Write-Host "installed $dest"
-    & $dest version
+    $reported = (& $dest version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "installed binary failed to report its version" }
+    Write-Host $reported
+    if ($reported -notlike "bloodwall $($Version.Substring(1)) (ruleset *") {
+        throw "install.ps1: installed binary reports '$reported', expected $($Version.Substring(1))"
+    }
 
     if (($env:PATH -split ";") -notcontains $InstallDir) {
         Write-Host "note: $InstallDir is not on your PATH yet; add it with:"
@@ -88,8 +104,8 @@ try {
     }
 
     if ($Init) {
-        & $dest init
-        & $dest doctor
+        Invoke-NativeChecked $dest @("init")
+        Invoke-NativeChecked $dest @("doctor")
     } else {
         Write-Host "next steps:"
         Write-Host "  bloodwall init    # merge hooks into Claude Code settings (backup made)"

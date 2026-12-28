@@ -33,7 +33,7 @@ for arg in "$@"; do
       echo "  BLOODWALL_INSTALL_DIR overrides ~/.local/bin"
       exit 0
       ;;
-    v[0-9]*.[0-9]*.[0-9]*) VERSION="$arg" ;;
+    v*) VERSION="$arg" ;;
     *)
       echo "install.sh: unknown argument: $arg" >&2
       exit 2
@@ -54,18 +54,36 @@ case "$os/$arch" in
     ;;
 esac
 
+# Strict version shape, same as install.ps1: the string goes
+# into a URL and a filename, so nothing else is accepted,
+# including via BLOODWALL_VERSION.
+validate_version() {
+  case "$1" in
+    v[0-9]*.[0-9]*.[0-9]*)
+      rest="${1#v}"
+      case "$rest" in
+        *[!0-9.]*|*..*|.*|*.) return 1 ;;
+      esac
+      # exactly two dots
+      dots="$(printf %s "$rest" | tr -cd . | wc -c)"
+      [ "$dots" -eq 2 ] ;;
+    *) return 1 ;;
+  esac
+}
+if [ -n "$VERSION" ] && ! validate_version "$VERSION"; then
+  echo "install.sh: invalid version '$VERSION' (expected vX.Y.Z)" >&2
+  exit 2
+fi
+
 if [ -z "$VERSION" ]; then
   # Resolve "latest" from the redirect, no API token needed.
-  latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+  latest_url="$(curl --proto '=https' --proto-redir '=https' -fsSLI -o /dev/null -w '%{url_effective}' \
     "https://github.com/$REPO/releases/latest")"
   VERSION="${latest_url##*/}"
-  case "$VERSION" in
-    v[0-9]*.[0-9]*.[0-9]*) ;;
-    *)
-      echo "install.sh: could not resolve latest release ($latest_url)" >&2
-      exit 1
-      ;;
-  esac
+  if ! validate_version "$VERSION"; then
+    echo "install.sh: could not resolve latest release ($latest_url)" >&2
+    exit 1
+  fi
 fi
 
 asset="bloodwall-$VERSION-$label"
@@ -75,11 +93,18 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 echo "downloading $asset ($VERSION)"
-curl -fsSL -o "$tmp/$asset" "$base/$asset"
-curl -fsSL -o "$tmp/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$asset" "$base/$asset"
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
 
 # Verify before anything touches the install dir.
+# Duplicate entries for the asset are refused, not last-wins.
 expected="$(awk -v a="$asset" '$2 == a {print $1}' "$tmp/SHA256SUMS.txt")"
+case "$expected" in
+  *"
+"*)
+    echo "install.sh: duplicate $asset entries in SHA256SUMS.txt; refusing" >&2
+    exit 1 ;;
+esac
 if [ -z "$expected" ]; then
   echo "install.sh: $asset not listed in SHA256SUMS.txt; refusing" >&2
   exit 1
@@ -102,7 +127,14 @@ mkdir -p "$INSTALL_DIR"
 chmod +x "$tmp/$asset"
 mv "$tmp/$asset" "$INSTALL_DIR/bloodwall"
 echo "installed $INSTALL_DIR/bloodwall"
-"$INSTALL_DIR/bloodwall" version
+reported="$("$INSTALL_DIR/bloodwall" version)"
+echo "$reported"
+case "$reported" in
+  "bloodwall ${VERSION#v} (ruleset "*) ;;
+  *)
+    echo "install.sh: installed binary reports '$reported', expected ${VERSION#v}" >&2
+    exit 1 ;;
+esac
 
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
