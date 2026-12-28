@@ -14,6 +14,28 @@ import base64, codecs, hashlib, json, os, shutil, subprocess, sys, tempfile
 
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./bloodwall")
 
+def binary_version():
+    """Version the binary itself reports (provenance, re-audit 5)."""
+    try:
+        out = subprocess.run([BIN, "version", "--json"], capture_output=True,
+                             text=True, timeout=10).stdout
+        return json.loads(out).get("version", "unknown")
+    except Exception:
+        return "unknown"
+
+
+def source_commit():
+    """Git commit of the tree being measured, or None outside a checkout."""
+    env = os.environ.get("GITHUB_SHA")
+    if env:
+        return env
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                             text=True, timeout=10)
+        return out.stdout.strip() or None
+    except Exception:
+        return None
+
 def fx(a, b):
     return a + b
 
@@ -86,6 +108,7 @@ def main():
             "corpus_sha256": digest.hexdigest(),
             "binary": os.path.basename(BIN),
             "binary_bytes": os.path.getsize(BIN),
+            "binary_version": binary_version(), "commit": source_commit(),
             "positives": len(items), "caught": caught,
             "recall": caught / len(items),
             "failures": failures,

@@ -20,6 +20,28 @@ import hashlib, json, math, os, random, shutil, statistics, subprocess, sys, tem
 SEED = 20261228
 CORPUS = "corpus-v1"
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./bloodwall")
+
+def binary_version():
+    """Version the binary itself reports (provenance, re-audit 5)."""
+    try:
+        out = subprocess.run([BIN, "version", "--json"], capture_output=True,
+                             text=True, timeout=10).stdout
+        return json.loads(out).get("version", "unknown")
+    except Exception:
+        return "unknown"
+
+
+def source_commit():
+    """Git commit of the tree being measured, or None outside a checkout."""
+    env = os.environ.get("GITHUB_SHA")
+    if env:
+        return env
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                             text=True, timeout=10)
+        return out.stdout.strip() or None
+    except Exception:
+        return None
 rng = random.Random(SEED)
 ALNUM = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 TOKEN = ALNUM + "_-"
@@ -126,7 +148,8 @@ def mktemp(prefix):
 def main():
     home = mktemp("bloodwall-bench-")
     results = {"corpus": CORPUS, "seed": SEED, "binary": os.path.basename(BIN), "platform": sys.platform,
-               "binary_bytes": os.path.getsize(BIN)}
+               "binary_bytes": os.path.getsize(BIN),
+               "binary_version": binary_version(), "commit": source_commit()}
 
     # Q2 recall per tier: one secret per payload, embedded in log text.
     per_tier = {}
