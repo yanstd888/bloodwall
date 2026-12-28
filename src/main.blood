@@ -1906,15 +1906,15 @@ fn global_settings_problem() -> str needs { std.sys.Env } {
 // ancestors ("./.claude", ".claude", "a/b") instead of being
 // rebuilt as "/.claude" at the filesystem root, which let a
 // symlinked ./.claude through when PWD was unset. Absolute and
-// drive-letter paths keep their prefix; backslashes normalize
-// to slashes (Windows file APIs accept both).
+// drive-letter paths keep their prefix; only Windows normalizes
+// backslashes to slashes.
 pub fn ancestor_paths(path: str) -> Vec<str> {
     let parent = parent_dir(path)
     let normalized = std.bytes.Bytes.new()
     let n: u64 = 0
     while (n < parent.len()) {
         let b = parent.byte(n)
-        if b == 92 {
+        if std.os.windows() && b == 92 {
             normalized.push_byte(47)
         } else {
             normalized.push_byte(b)
@@ -1949,7 +1949,8 @@ pub fn ancestor_paths(path: str) -> Vec<str> {
                 }
                 // A bare drive root ("C:") is not an ancestor
                 // worth a symlink check.
-                if part.len() != 2 || part.byte(1) != 58 {
+                if (std.os.windows() && i == 0 && part.len() == 2 &&
+                    bloodwall.redact.is_alpha(part.byte(0)) && part.byte(1) == 58) == false {
                     out.push(current.clone())
                 }
             }
@@ -1984,7 +1985,7 @@ fn parent_dir(path: str) -> str {
     let i = path.len()
     while (i > 0) {
         i -= 1
-        if path.byte(i) == 47 || path.byte(i) == 92 {
+        if path.byte(i) == 47 || (std.os.windows() && path.byte(i) == 92) {
             idx = i
             break
         }
@@ -2073,7 +2074,7 @@ pub fn command_is_relative(command: str) -> bool {
     }
     // A bare name is a PATH lookup (doctor warns); a path with a
     // separator that is not absolute is cwd-relative.
-    bin.contains("/") || bin.contains("\\\\")
+    bin.contains("/") || bin.contains("\\")
 }
 
 // Absolutize a hook command at init time (re-audit 3): relative
@@ -2098,7 +2099,15 @@ pub fn absolutize_hook_command(command: str, cwd_abs: str, home: str) -> str {
         if cwd_abs.len() == 0 {
             return ""
         }
-        bin = policy.normalize_path(bin, cwd_abs, home)
+        // Policy paths always start with /. Keep the drive outside
+        // that normalization so a pinned Windows path stays executable.
+        if cwd_abs.len() >= 3 && cwd_abs.byte(1) == 58 && bloodwall.redact.is_alpha(cwd_abs.byte(0)) {
+            let drive = cwd_abs[0..2].clone()
+            let rest = policy.normalize_path(bin, cwd_abs[2..cwd_abs.len()].clone(), home)
+            bin = "${drive}${rest}"
+        } else {
+            bin = policy.normalize_path(bin, cwd_abs, home)
+        }
     }
     if bin.contains(" ") {
         return "\"${bin}\" hook"
@@ -2106,15 +2115,20 @@ pub fn absolutize_hook_command(command: str, cwd_abs: str, home: str) -> str {
     "${bin} hook"
 }
 
-// The binary this process is running as, where the platform
-// exposes it. Blood's std.os.args()/Env.arg() exclude argv0 and
-// there is no exe-path API, so Linux /proc/self/exe is the
-// source; elsewhere "" and init falls back to the PATH command
-// or an explicit --command.
-fn running_binary_path() -> str needs { std.sys.Fs } {
-    let resolved = try std.sys.Fs.resolve("/proc/self/exe")
-    if resolved is .Ok(path) {
-        if state.path_info(path).kind == "file" {
+// Only pin an explicit invocation path; a bare argv0 needs PATH lookup.
+fn running_binary_path() -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .Linux {
+        let resolved = try std.sys.Fs.resolve("/proc/self/exe")
+        if resolved is .Ok(path) {
+            if state.path_info(path).kind == "file" {
+                return path
+            }
+        }
+    }
+    let invoked = std.os.argv0_bytes()
+    if invoked is .Some(bytes) {
+        let decoded = try bytes.to_str()
+        if decoded is .Ok(path) {
             return path
         }
     }
@@ -2566,7 +2580,10 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
 // wins when absolute (relative XDG values are ignored per the
 // XDG spec), else ~/.config. "" when neither is knowable.
 pub fn default_opencode_config_path(xdg: str, home: str) -> str {
-    if xdg.starts_with("/") && xdg.len() > 1 {
+    if xdg.starts_with("/") || (std.os.windows() && state.is_absolute_home(xdg)) {
+        if xdg.ends_with("/") || (std.os.windows() && xdg.ends_with("\\")) {
+            return "${xdg}opencode/opencode.json"
+        }
         return "${xdg}/opencode/opencode.json"
     }
     if home.len() > 0 {
@@ -3083,33 +3100,24 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         }
         i += 1
     }
-    // settings.local.json beside each settings.json can set
-    // disableAllHooks and silence every hook while the main
-    // settings look healthy (finding 14).
-    let local_i: u64 = 0
-    while (local_i < scopes.len()) {
-        let scope = scopes.get_view(local_i)
-        if scope is .Some(name) {
-            let base_path = settings_path(name == "project")
-            if base_path.len() > 0 {
-                let local_path = local_settings_path(base_path)
-                let local_read = state.read_state(local_path)
-                if local_read.status == "ok" {
-                    let local_status = install.hook_status(local_read.text)
-                    if local_status.parse_ok == false {
-                        problems += 1
-                        lines.push("[problem] ${name} local settings ${local_path} is not valid JSON; Claude Code may ignore or misread it")
-                    } else if local_status.disabled_all {
-                        problems += 1
-                        lines.push("[problem] ${name} local settings ${local_path} sets disableAllHooks: true; no hook runs")
-                    }
-                } else if local_read.status == "unreadable" || local_read.status == "other" {
-                    problems += 1
-                    lines.push("[problem] ${name} local settings ${local_path} exists but is not readable UTF-8 text")
-                }
+    // Only project settings have a local override.
+    let base_path = settings_path(true)
+    if base_path.len() > 0 {
+        let local_path = local_settings_path(base_path)
+        let local_read = state.read_state(local_path)
+        if local_read.status == "ok" {
+            let local_status = install.hook_status(local_read.text)
+            if local_status.parse_ok == false {
+                problems += 1
+                lines.push("[problem] project local settings ${local_path} is not valid JSON; Claude Code may ignore or misread it")
+            } else if local_status.disabled_all {
+                problems += 1
+                lines.push("[problem] project local settings ${local_path} sets disableAllHooks: true; no hook runs")
             }
+        } else if local_read.status == "unreadable" || local_read.status == "other" {
+            problems += 1
+            lines.push("[problem] project local settings ${local_path} exists but is not readable UTF-8 text")
         }
-        local_i += 1
     }
     if any_hook == false {
         problems += 1
@@ -3498,6 +3506,10 @@ test "review lossy ancestor invoked doctor setup helpers" {
     assert payload.len() == 13
     assert payload.contains("a")
     // finding 6: relative ancestors stay relative
+    if std.os.windows() == false {
+        let unusual = ancestor_paths("/work/a\\b/x:/config")
+        assert unusual.len() == 3
+    }
     let rel = ancestor_paths("./.claude/settings.json")
     assert rel.len() == 2
     let rel_last = rel.get_view(1)
@@ -3515,6 +3527,7 @@ test "review lossy ancestor invoked doctor setup helpers" {
         assert v == "relative/config"
     }
     // finding 5: only the invoked binary is adopted
+    assert invoked_binary_command(".\\bloodwall.exe", "C:/tools") == "C:/tools/bloodwall.exe hook"
     assert invoked_binary_command("/opt/bloodwall", "/home/u/repo") == "/opt/bloodwall hook"
     assert invoked_binary_command("bloodwall", "/home/u/repo") == ""
     assert invoked_binary_command("./bloodwall-v0.3.1-linux-x86_64", "/home/u/dl") == "/home/u/dl/bloodwall-v0.3.1-linux-x86_64 hook"
@@ -3524,6 +3537,7 @@ test "review lossy ancestor invoked doctor setup helpers" {
     assert local_settings_path("/home/u/.claude/settings.json") == "/home/u/.claude/settings.local.json"
     assert local_settings_path("./.claude/settings.json") == "./.claude/settings.local.json"
     // finding 12: XDG default path + jsonc sibling
+    assert default_opencode_config_path("/", "") == "/opencode/opencode.json"
     assert default_opencode_config_path("/xdg", "/home/u") == "/xdg/opencode/opencode.json"
     assert default_opencode_config_path("relative", "/home/u") == "/home/u/.config/opencode/opencode.json"
     assert default_opencode_config_path("", "") == ""

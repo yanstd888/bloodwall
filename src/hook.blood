@@ -791,14 +791,6 @@ test "fix transformed redaction stays valid json" {
     if out_opt is .Some(out) {
         assert out.contains("[bloodwall: redacted stripe-secret-key]")
         assert out.contains("%22hi%0A")
-        let updated_opt = extract_field(out, "hookSpecificOutput")
-        assert updated_opt is .Some(_)
-        if updated_opt is .Some(updated) {
-            let end_opt = scan_json_value(updated, 0)
-            assert end_opt is .Some(_)
-            if end_opt is .Some(end) {
-                assert end == updated.len()
-            }
-        }
+        assert bloodwall.install.parse_json(out) is .Some(_)
     }
 }

@@ -1716,13 +1716,12 @@ fn event_bad_options(event_value: Value) -> bool {
                                         return true
                                     }
                                 }
-                                // shell:"powershell" runs the hook
-                                // command through PowerShell, where
-                                // the pinned POSIX path/command does
-                                // not run as installed (finding 14).
+                                // PowerShell needs & for a quoted executable.
                                 let shell_v = obj_get(hi, "shell")
                                 if shell_v is .Some(v) {
-                                    if v.kind != "string" || v.text != "bash" {
+                                    let ps = v.text == "powershell" && c.text.starts_with("\"") == false &&
+                                        c.text.starts_with("/") == false
+                                    if v.kind != "string" || (v.text != "bash" && ps == false) {
                                         return true
                                     }
                                 }
@@ -2346,6 +2345,8 @@ test "reaudit3 base url ipv6 env matcher collision" {
     let mcp_bare = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
     assert hook_status(mcp_bare).bad_matcher
     let ps_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"powershell\"}]}]}}"
+    let win_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"C:\\\\tools\\\\bloodwall.exe hook\",\"shell\":\"powershell\"}]}]}}"
+    assert hook_status(win_hook).bad_options == false
     assert hook_status(ps_hook).bad_options
     let bash_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"bash\"}]}]}}"
     assert hook_status(bash_hook).bad_options == false

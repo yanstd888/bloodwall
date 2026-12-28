@@ -355,7 +355,7 @@ fn find_ci_from_bounded(s: str, start: u64, limit: u64, needle: str) -> Option<u
 // Length of an armor header line at `at` (Proc-Type:/DEK-Info:
 // on encrypted PEM, Comment:/Version: on PGP), or 0. The line
 // runs to a real newline or a literal \n in raw JSON text.
-fn armor_header_len(s: str, at: u64) -> u64 {
+fn armor_header_len(s: str, at: u64, limit: u64) -> u64 {
     let names: Vec<str> = ["proc-type:", "dek-info:", "comment:", "version:", "charset:", "hash:"]
     let matched = false
     let i: u64 = 0
@@ -372,7 +372,7 @@ fn armor_header_len(s: str, at: u64) -> u64 {
         return 0
     }
     let j = at
-    while (j < s.len() && j - at <= 4096 && s.byte(j) != 10 && s.byte(j) != 13 &&
+    while (j < s.len() && j < limit && s.byte(j) != 10 && s.byte(j) != 13 &&
         (s.byte(j) != 92 || j + 1 >= s.len() ||
          (s.byte(j + 1) != 110 && s.byte(j + 1) != 114))) {
         j += 1
@@ -417,16 +417,21 @@ pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
     // Comment) and the blank line after them precede the body;
     // the whole block including headers is the hit.
     let j = body_start
+    // One budget covers all lines, indentation and escaped separators.
+    let limit = body_start + 4096
     let scanning_headers = true
     while (scanning_headers) {
-        while (j < s.len() && (s.byte(j) == 32 || s.byte(j) == 10 || s.byte(j) == 13 || s.byte(j) == 9)) {
+        while (j < limit && j < s.len() && (s.byte(j) == 32 || s.byte(j) == 10 || s.byte(j) == 13 || s.byte(j) == 9)) {
             j += 1
+        }
+        if j >= limit {
+            return .None
         }
         if j + 1 < s.len() && s.byte(j) == 92 && (s.byte(j + 1) == 110 || s.byte(j + 1) == 114) {
             j += 2
             continue
         }
-        let header_len = armor_header_len(s, j)
+        let header_len = armor_header_len(s, j, limit)
         if header_len > 0 {
             j += header_len
             continue
@@ -775,14 +780,15 @@ fn cookie_pair_hits(s: str, at: u64) -> Vec<Hit> {
             s.byte(header_end) != 10 && s.byte(header_end) != 13) {
             // JSON dump: the closing quote before , or } ends
             // the header; following fields are not cookie pairs.
-            if s.byte(header_end) == 34 && header_end + 1 < s.len() &&
-                (s.byte(header_end + 1) == 44 || s.byte(header_end + 1) == 125) {
-                break
+            let quote = header_end
+            if s.byte(quote) == 92 && quote + 1 < s.len() {
+                quote += 1
             }
-            if s.byte(header_end) == 92 && header_end + 2 < s.len() &&
-                s.byte(header_end + 1) == 34 &&
-                (s.byte(header_end + 2) == 44 || s.byte(header_end + 2) == 125) {
-                break
+            if s.byte(quote) == 34 {
+                let delim = skip_ws_esc(s, quote + 1)
+                if delim < s.len() && (s.byte(delim) == 44 || s.byte(delim) == 125) {
+                    break
+                }
             }
             header_end += 1
         }
@@ -2760,6 +2766,9 @@ fn variant_indicators(text: str) -> u64 {
                     bits = bits | 2
                 } else {
                     let j = i + 1
+                    if b == 47 && j < text.len() && text.byte(j) == 47 {
+                        j += 1
+                    }
                     let ahead: u64 = 0
                     while (j < text.len() && ahead < 8 &&
                         (text.byte(j) == 32 || text.byte(j) == 9)) {
@@ -2918,6 +2927,8 @@ fn scan_plain(text: str, depth: u64) -> Redaction {
 fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
     let table = bloodwall.rules.table()
     let hits: Vec<Hit> = []
+    let cookies: Vec<Hit> = []
+    let cookie_end: u64 = 0
     let i: u64 = 0
     let last_blob = ""
     while (i < text.len()) {
@@ -2942,20 +2953,20 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
         }
         // Every qualifying cookie pair, not just the first.
         let lower = lower_byte(b)
-        if (lower == 99 || lower == 115) && boundary_before(text, i) {
+        if i >= cookie_end && (lower == 99 || lower == 115) && boundary_before(text, i) {
             let cookie_hits = cookie_pair_hits(text, i)
             if cookie_hits.len() > 0 {
                 let ci: u64 = 0
-                let last_end = i
                 while (ci < cookie_hits.len()) {
                     let ch = cookie_hits.get_cloned(ci)
                     if ch is .Some(hit) {
-                        hits.push(hit.clone())
-                        last_end = hit.end
+                        cookie_end = hit.end
+                        cookies.push(hit)
                     }
                     ci += 1
                 }
-                i = last_end
+                // Keep probing ordinary matchers between cookie values.
+                i = ident_end
                 continue
             }
         }
@@ -3013,6 +3024,9 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
             // byte at i is alnum/_/- here, so ident_end > i.
             i = ident_end
         }
+    }
+    if cookies.len() > 0 {
+        return merge_hit_lists([cookies, hits])
     }
     hits
 }
@@ -3206,6 +3220,7 @@ test "reaudit1 private key prose and pgp" {
 
 test "reaudit2 comment homoglyph fullwidth rot13 reversed attached" {
     let sec = fx("sk_li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk")
+    assert variant_indicators("abc//def") & 2 == 2
     // comment-split forms
     assert scan(fx("K=sk_live_51H7qK2mNp#R4tVwXyZ", "9aBcDeFgHiJk")).changed
     assert scan(fx("K=sk_live_51H7qK2mNp//R4tVwXyZ", "9aBcDeFgHiJk")).changed
@@ -3450,6 +3465,10 @@ test "fix cookie every pair" {
     let v1 = fx("Xk9mQ2wZ8rT5", "vN3bY7cL4dF6")
     let v2 = fx("Qw8Er7Ty6Ui5", "Op4As3Df2Gh1")
     let v3 = fx("Zx9Qw8Er7Ty6", "Ui5Op4As3Df2")
+    let secret = fx("sk_li", "ve_abcdefghijklmnopqrstuvwx")
+    let mixed = scan("Cookie: session=${v1}; theme=${secret}; auth=${v2}")
+    assert mixed.text.contains(secret) == false
+    assert mixed.text.contains(v2) == false
     let r = scan("Cookie: session=${v1}; theme=dark; auth=${v2}; lang=en; refresh=${v3}; tz=UTC")
     assert r.changed
     assert r.text.contains(v1) == false
@@ -3507,4 +3526,6 @@ test "fix cookie json dump boundary" {
     assert r.text.contains(v1) == false
     assert r.text.contains(v2) == false
     assert r.text.contains("keepme123456789")
+    let spaced = scan("{\"Cookie\":\"session=${v1}\" , \"note\":\"keep;public=${v2}\"}")
+    assert spaced.text.contains(v2)
 }

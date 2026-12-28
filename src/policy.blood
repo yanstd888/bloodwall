@@ -2284,9 +2284,13 @@ fn contains_env_ref(lowered: str) -> bool {
             let b = lowered.byte(after)
             if b == 46 {
                 // .env.<suffix>, but not the template spellings
-                if lowered[i..lowered.len()].starts_with(".env.example") == false &&
-                    lowered[i..lowered.len()].starts_with(".env.sample") == false &&
-                    lowered[i..lowered.len()].starts_with(".env.template") == false {
+                let end = after + 1
+                while (end < lowered.len() && lowered.byte(end) != 34 &&
+                    lowered.byte(end) != 39 && lowered.byte(end) != 96) {
+                    end += 1
+                }
+                let base = lowered[i..end]
+                if base != ".env.example" && base != ".env.sample" && base != ".env.template" {
                     return true
                 }
             } else if bloodwall.redact.is_alnum(b) == false && b != 95 && b != 45 {
@@ -2405,29 +2409,38 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
                 }
             }
             let reader = is_reader(program) || program == "curl" || program == "wget"
+            let options = true
+            let pattern_pending = false
             let j: u64 = 0
             while (j < seg.tokens.len()) {
                 let t = seg.tokens.get_cloned(j)
                 if t is .Some(token) {
                     let after_herestring = false
-                    let after_pattern = false
+                    let skip_pattern = pattern_pending
+                    pattern_pending = false
+                    if skip_pattern == false && options && pfound && j > pidx {
+                        if token == "--" {
+                            options = false
+                            skip_pattern = true
+                        } else if is_pattern_flag(program, token) {
+                            pattern_pending = token.contains("=") == false
+                            skip_pattern = true
+                        }
+                    }
                     if j > 0 {
                         let prev_opt = seg.tokens.get_cloned(j - 1)
                         if prev_opt is .Some(prev_tok) {
                             if prev_tok == "<<<" {
                                 after_herestring = true
                             }
-                            if is_pattern_flag(program, prev_tok) && prev_tok.contains("=") == false {
-                                after_pattern = true
-                            }
                         }
                     }
                     let ref_path = explicit_ref(token)
-                    if is_pattern_flag(program, token) || after_pattern {
+                    if skip_pattern {
                         // grep pattern text, not a file read
                     } else if ref_path.len() > 0 && token.contains("=") && (token.starts_with("-") || token.contains("=@") || program == "dd" || program == "curl" || program == "wget") {
                         out.push(ref_path)
-                    } else if reader && after_herestring == false && token.starts_with("-") == false &&
+                    } else if reader && after_herestring == false && (options == false || token.starts_with("-") == false) &&
                         token != ">" && token != "<" && token != "<<<" &&
                         token != "<(" && token != ">(" && (pfound == false || j > pidx) {
                         // expand a variable path so symlink
@@ -2724,7 +2737,8 @@ fn record_assign(assigns: Vec<str>, token: str) -> Vec<str> {
     if append {
         let (old, found_old) = lookup_assign(assigns, name)
         if found_old {
-            if old.len() + expanded.len() > 4096 {
+            if old == expansion_limit_sentinel() || expanded == expansion_limit_sentinel() ||
+                old.len() + expanded.len() > 4096 {
                 value = expansion_limit_sentinel()
             } else {
                 value = "${old}${expanded}"
@@ -2757,8 +2771,13 @@ fn record_assign(assigns: Vec<str>, token: str) -> Vec<str> {
 // earlier use: f=.env; cat $f; f=foo still reads .env, and
 // x=rm; $x -rf src; x=echo still runs rm.
 fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
+    let (snapshots, _) = collect_snapshots(segments, [], 0)
+    snapshots
+}
+
+fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (Vec<Vec<str>>, Vec<str>) {
     let snapshots: Vec<Vec<str>> = []
-    let evolving: Vec<str> = []
+    let evolving = initial.clone()
     let i: u64 = 0
     while (i < segments.len()) {
         let seg_opt = segments.get_view(i)
@@ -2810,13 +2829,24 @@ fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
                     evolving = use_assigns
                 }
             } else {
-                let program = program_name(seg)
-                if program == "export" || program == "declare" ||
+                let resolved = resolve_segment(seg, use_assigns)
+                let program = program_name(resolved)
+                let (arg_idx, _) = program_index(resolved)
+                if program == "eval" && depth < 4 {
+                    let code = expand_vars(join_raw_from(resolved, arg_idx + 1), use_assigns)
+                    if code.len() > 0 && code.contains("$") == false {
+                        let inner = tokenize(code)
+                        if inner.ok {
+                            let (_, updated) = collect_snapshots(inner.segments, evolving, depth + 1)
+                            evolving = updated
+                        }
+                    }
+                } else if program == "export" || program == "declare" ||
                     program == "typeset" || program == "readonly" ||
                     program == "local" {
-                    let k = pidx + 1
-                    while (k < seg.tokens.len()) {
-                        let t = seg.tokens.get_cloned(k)
+                    let k = arg_idx + 1
+                    while (k < resolved.tokens.len()) {
+                        let t = resolved.tokens.get_cloned(k)
                         if t is .Some(token) {
                             if is_assignment(token) {
                                 evolving = record_assign(evolving, token)
@@ -2831,7 +2861,7 @@ fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
         }
         i += 1
     }
-    snapshots
+    (snapshots, evolving)
 }
 
 fn snapshot_at(snapshots: Vec<Vec<str>>, index: u64) -> Vec<str> {
@@ -3635,6 +3665,9 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
             // literal code recurses, download substitution asks,
             // an unresolved variable asks, known shell-hook
             // generators (ssh-agent/direnv) pass.
+            if program == "eval" && depth >= 4 && ask_decision.action == ALLOW {
+                ask_decision = ask("destructive", "bloodwall: nested eval exceeds the analysis limit. Confirm before running.")
+            }
             if program == "eval" && depth < 4 {
                 if pfound == false || pidx + 1 >= seg.tokens.len() {
                     if has_download {
@@ -3885,26 +3918,35 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
             // above, and echo $(cat .env) denies via its inner
             // segment.
             if mention == false {
+                let options = true
+                let pattern_pending = false
                 let j: u64 = 0
                 while (j < seg.tokens.len()) {
                     let t = seg.tokens.get_cloned(j)
                     if t is .Some(token) {
                         let after_herestring = false
-                        let after_pattern = false
+                        let skip_pattern = pattern_pending
+                        pattern_pending = false
+                        if skip_pattern == false && options && pfound && j > pidx {
+                            if token == "--" {
+                                options = false
+                                skip_pattern = true
+                            } else if is_pattern_flag(program, token) {
+                                pattern_pending = token.contains("=") == false
+                                skip_pattern = true
+                            }
+                        }
                         if j > 0 {
                             let prev_tok_opt = seg.tokens.get_cloned(j - 1)
                             if prev_tok_opt is .Some(prev_tok) {
                                 if prev_tok == "<<<" {
                                     after_herestring = true
                                 }
-                                if is_pattern_flag(program, prev_tok) && prev_tok.contains("=") == false {
-                                    after_pattern = true
-                                }
                             }
                         }
                         if token != ">" && token != "<" && token != "<<<" &&
                             token != "<(" && token != ">(" && after_herestring == false &&
-                            after_pattern == false && is_pattern_flag(program, token) == false {
+                            skip_pattern == false {
                             // Explicit file reference via =/@ is a read
                             // regardless of the program (curl upload,
                             // grep --file=, dd if=).
@@ -4033,7 +4075,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                                     ask_decision = ask("credential-path", "bloodwall: this glob can match hidden files including credentials. Confirm before running.")
                                 }
                             }
-                            if token.starts_with("-") == false && token_might_be_credential(token) {
+                            if (options == false || token.starts_with("-") == false) && token_might_be_credential(token) {
                                 let normalized = normalize_path(token, cwd, home)
                                 if path_allowed(normalized, cfg) == false {
                                     let level = classify_path(normalized)
@@ -4636,6 +4678,9 @@ test "fix expansion budget bounded" {
         level += 1
     }
     assert expand_vars("${d}v4", assigns) == expansion_limit_sentinel()
+    let limited = record_assign(assigns, "x=${d}v4")
+    let appended = record_assign(limited, "x+=suffix")
+    assert expand_vars("${d}x", appended) == expansion_limit_sentinel()
     assert expand_vars("${d}v1", assigns).len() == 500
     let refs0 = ""
     let k: u64 = 0
@@ -4714,6 +4759,14 @@ test "fix credential paths and fp boundaries" {
     assert decide_bash("grep --regexp=.env README.md", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("grep -e .env README.md", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("grep --file=.env README.md", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("grep -e -e .env", "/app", "/home/u", cfg).action == DENY
+    assert bash_reader_paths("grep -e -e .env").len() == 1
+    assert decide_bash("grep -- -e .env", "/app", "/home/u", cfg).action == DENY
+    assert contains_env_ref("open('.env.sample.local')")
+    assert contains_env_ref("open('.env.sample')") == false
+    let d = "$"
+    assert decide_bash("c=export; ${d}c f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("eval f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
     assert decide_bash("grep -e pattern .env", "/app", "/home/u", cfg).action == DENY
     assert decide_bash("truncate -s 0 app.log", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("psql -c \"truncate table users\"", "/app", "/home/u", cfg).action == ASK

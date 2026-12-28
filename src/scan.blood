@@ -667,7 +667,7 @@ fn plain_http_nonlocal(low: str) -> bool {
                     bracket_depth += 1
                 } else if b == 93 && bracket_depth > 0 {
                     bracket_depth -= 1
-                } else if b == 47 || b == 63 || b == 35 || b == 34 || b == 39 ||
+                } else if b == 47 || b == 92 || b == 63 || b == 35 || b == 34 || b == 39 ||
                     b == 60 || b == 62 || b == 41 || b == 93 || b == 125 ||
                     b == 44 || b == 59 || b == 32 || b == 9 || b == 10 || b == 13 {
                     break
@@ -1211,6 +1211,8 @@ test "review canonical strict mcp toplevel http authority pins escape" {
     }
     assert mcp_servers("{\"nested\":{\"mcpServers\":{\"x\":{\"command\":\"y\"}}}}").len() == 0
     // finding 9: authority parsing
+    assert plain_http_nonlocal("http://evil.example\\@localhost/path")
+    assert plain_http_nonlocal("http://user@localhost/path") == false
     assert plain_http_nonlocal("http://localhost@evil.example/x")
     assert plain_http_nonlocal("http://localhost.evil.example/x")
     assert plain_http_nonlocal("http://127.evil.example/x")

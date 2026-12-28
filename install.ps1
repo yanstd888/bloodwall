@@ -24,8 +24,10 @@ param(
 $ErrorActionPreference = "Stop"
 # Windows PowerShell 5.1 defaults can lack TLS 1.2.
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
-if ($env:PROCESSOR_ARCHITECTURE -and $env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
-    throw "install.ps1: no bloodwall binary for Windows $env:PROCESSOR_ARCHITECTURE (x86_64 only)"
+$hostArch = $env:PROCESSOR_ARCHITEW6432
+if (-not $hostArch) { $hostArch = $env:PROCESSOR_ARCHITECTURE }
+if ($hostArch -ne "AMD64") {
+    throw "install.ps1: no bloodwall binary for Windows $hostArch (x86_64 only)"
 }
 function Invoke-NativeChecked {
     param([string]$Exe, [string[]]$NativeArgs)
