@@ -6,9 +6,13 @@ Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
 release. Reproduce with one command from a clean checkout:
 
 ```sh
-blood build -o bloodwall
+BLOOD_CPU=generic blood build -o bloodwall
 python3 benchmark/run_benchmark.py ./bloodwall
 ```
+
+`BLOOD_CPU=generic` matters: it is the CPU floor the release
+binaries use, and a native-CPU build would report latency the
+shipped binary does not have on older machines.
 
 Raw output: [`benchmark/results.json`](benchmark/results.json).
 Fixture secrets are generated at runtime from split prefixes, so
@@ -139,8 +143,14 @@ Report over a synthetic 100k-message transcript: 338 ms
 Same corpus-v1; methodology fixed first (unique session per
 PreToolUse rep so the loop-deny path is not measured as
 classification; catch requires exit 0, changed shape, probe
-absent). Build: 985,960 bytes, `BLOOD_CPU=generic`, same shared
-VM, one run. Recall A 12/12, B 18/18, C 5/5; 0 false positives.
+absent). Build: unreleased main, version `0.2.0+main`,
+985,960 bytes, `BLOOD_CPU=generic`, same shared VM, one run.
+These numbers describe that main build, not the downloadable
+v0.2.0 binary. Provenance gap, stated plainly: this run's
+`results.json` records corpus hash and binary size but not
+the source commit; `run_benchmark.py` and `corpus_v2.py` now
+record binary version and commit (when available) with every
+run, so later numbers are traceable to a tree. Recall A 12/12, B 18/18, C 5/5; 0 false positives.
 PostToolUse 256 KiB p50 16.44 ms / p95 23.52 ms; PreToolUse
 256 KiB p50 17.21 / p95 20.45; scan 50 files p50 11.29 ms.
 New corpus-v2 evasion set (`benchmark/corpus_v2.py`,

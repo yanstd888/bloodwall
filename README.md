@@ -16,11 +16,12 @@ session token spend get a brake, and MCP servers and skills are
 scanned and hash-pinned before you install them. No account, no
 telemetry, and this build makes no network calls at all.
 
-> Status: **v0.2.0 released, four platforms; re-audit fixes
-> are unreleased on main.** The downloadable v0.2.0 binaries
-> predate the re-audit 1-3 hardening described in
-> `CHANGELOG.md` under Unreleased; build from main for those.
-> Linux x86_64 is verified
+> Status: **v0.2.0 released, four platforms; re-audit 1-5
+> fixes are unreleased on main.** The downloadable binaries
+> predate that hardening. It is described in `CHANGELOG.md`
+> under Unreleased, and building from main is how you get it
+> today; those builds report version `0.2.0+main`, never a
+> bare release number. Linux x86_64 is verified
 > against real Claude Code 2.1.358 with a local mock Anthropic
 > server. Linux arm64, macOS arm64, and Windows x86_64 build,
 > test, and smoke-run green in CI, and the release binaries are
@@ -35,8 +36,8 @@ seconds (POSIX shell; on Windows, pipe the example below into
 `bloodwall.exe hook` instead). The core moment:
 
 ```text
-$ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY=Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
-{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: stripe-secret-key. ...","updatedToolOutput":{"stdout":"API_KEY=<redacted> done", ...}}}
+$ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY: Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
+{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: generic-secret. ...","updatedToolOutput":{"stdout":"API_KEY: [bloodwall: redacted generic-secret] done", ...}}}
 ```
 
 That replacement is the whole trick, and it is also the constraint: the shape must match what the agent runtime sent, byte for byte in structure, or Claude Code ignores it and the model reads the original; which is why every supported shape is backed by a recorded real payload rather than documentation alone, and why unknown plain shapes are redacted shape-preserving, and only
@@ -47,15 +48,47 @@ through; oversized payloads are withheld, not passed.
 
 Download the binary for your platform (`linux-x86_64`,
 `linux-arm64`, `macos-arm64`, or `windows-x86_64.exe`) plus
-`SHA256SUMS.txt`, verify the one file you downloaded, then
-install the hook:
+`SHA256SUMS.txt` from the release page. Verify the one file
+you downloaded, move it onto your `PATH` under the plain name
+`bloodwall` (so `init` records that stable name in your hook
+settings, not the versioned download filename), then install
+the hook.
+
+Linux:
 
 ```sh
 grep 'bloodwall-v0.2.0-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
 chmod +x bloodwall-v0.2.0-linux-x86_64
-./bloodwall-v0.2.0-linux-x86_64 init    # merges hooks into Claude Code settings, with backup
-./bloodwall-v0.2.0-linux-x86_64 doctor  # read-only check that everything is wired up
+mkdir -p ~/.local/bin
+mv bloodwall-v0.2.0-linux-x86_64 ~/.local/bin/bloodwall
+bloodwall init    # merges hooks into Claude Code settings, with backup
+bloodwall doctor  # read-only check that everything is wired up
 ```
+
+macOS (same flow, `shasum` instead of `sha256sum`):
+
+```sh
+grep 'bloodwall-v0.2.0-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.2.0-macos-arm64
+mkdir -p ~/.local/bin
+mv bloodwall-v0.2.0-macos-arm64 ~/.local/bin/bloodwall
+bloodwall init && bloodwall doctor
+```
+
+Windows (PowerShell; compare the printed hash with the
+`bloodwall-v0.2.0-windows-x86_64.exe` line in `SHA256SUMS.txt`,
+then rename the file to `bloodwall.exe` in a folder on your
+`PATH`):
+
+```powershell
+(Get-FileHash .\bloodwall-v0.2.0-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.2.0-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+bloodwall init; bloodwall doctor
+```
+
+If `~/.local/bin` (or your Windows folder) is not on `PATH`
+yet, add it first, or run `init` with the full path to the
+renamed binary.
 
 All builds use a generic CPU floor, so older x86_64 and arm64
 machines are not locked out by an AVX2 or Graviton2 requirement.
@@ -65,7 +98,10 @@ credential paths, and `bloodwall.exe` hook entries.
 `init` is idempotent, leaves your other hooks alone, and refuses
 invalid JSON settings instead of overwriting them.
 `bloodwall init --remove` uninstalls only bloodwall's entries.
-From source: `blood test && blood build -o bloodwall`.
+From source: `blood test && BLOOD_CPU=generic blood build -o bloodwall`
+(the generic CPU floor the release binaries use; without it
+the build may require a newer CPU than the machine you copy
+it to).
 
 ## Three proofs
 
@@ -102,7 +138,9 @@ exfiltration, download-to-shell, hidden zero-width instructions,
 broad permissions, remote MCP without visible auth. Clean items
 are hash-pinned; a changed description later is a high
 `pin-changed` finding, and `--accept-pins` is the only way to
-approve it. `bloodwall report` aggregates measured tokens per
+approve it. Retargeting a pinned symlink counts too.
+That check is unreleased on main, so the v0.2.0 binary
+does not have it yet. `bloodwall report` aggregates measured tokens per
 model and cache class from Claude Code transcripts plus
 guard-event counts. Cost appears only from a dated price table
 you supply; otherwise the report shows tokens and says so.
@@ -111,8 +149,12 @@ you supply; otherwise the report shows tokens and says so.
 
 bloodwall is a hook, not a proxy. Claude Code calls it before and
 after each tool; it answers with a decision or a same-shape
-replacement, and fails open; exit 0, no output; on anything
-clean, malformed, or unknown. Blood is pre-alpha and its TLS and
+replacement. By default it fails open (exit 0, no output) on
+anything clean, malformed, or unknown, with two deliberate
+exceptions on main (unreleased; v0.2.0 predates both):
+payloads over 64 MiB are withheld instead of passing
+unscanned, and the opt-in `fail_closed = true` config makes
+malformed payloads block instead of pass. Blood is pre-alpha and its TLS and
 crypto are unaudited, so bloodwall never terminates TLS and never
 holds your API keys. Gateway routing belongs to a local gateway
 such as [9RouterX](https://github.com/yanstd888/9routerx);
@@ -126,31 +168,36 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
   hook. PreToolUse blocking is the main defense there.
 - Injection detection is heuristic, and hook quarantine is not
   built yet. Nothing here blocks every injection.
-- SUPERTOKEN `st-` keys are not redacted yet: the exact key shape
-  is unverified, so no pattern is guessed.
+- SUPERTOKEN `st-` keys have no dedicated pattern yet: the
+  exact key shape is unverified, so none is guessed. A bare
+  `st-...` token in output passes through; one sitting in a
+  credential-looking assignment (`SUPERTOKEN_API_KEY=st-...`)
+  is still caught by the generic-secret rule.
 - The budget cap counts measured tokens, not dollars. No price
   table is invented, and no savings percentage is claimed;
   cost-delta and task-success benchmarks are not measured yet.
 - Symlink targets are resolved for Read/Edit/Write and for
-  shell reader commands in the audit build; a path that does
-  not exist yet is judged lexically. Loop fingerprints use
-  canonical argument JSON, so key order and formatting
-  whitespace do not reset the count.
+  shell reader commands (unreleased on main); a path that
+  does not exist yet is judged lexically. Loop fingerprints
+  use canonical argument JSON, so key order and formatting
+  whitespace do not reset the count (also unreleased).
 - Grep/WebFetch and other unknown tool shapes are redacted
   shape-preserving when the response is a plain object, array,
-  or string; image payloads are left alone. `report --days`
-  boundaries are UTC.
+  or string (unreleased on main; v0.2.0 leaves unknown shapes
+  alone); image payloads are left alone either way.
+  `report --days` boundaries are UTC.
 - Hook payloads over 64 MiB are withheld behind a placeholder
-  instead of passing through unscanned; re-run with smaller
-  output. Cookie headers are redacted from the first
-  credential-looking pair to the end of the header, and
-  pagination cursors (`page_token` and friends) are deliberately
-  left readable so paging keeps working.
+  instead of passing through unscanned (unreleased on main);
+  re-run with smaller output. Cookie headers are redacted from
+  the first credential-looking pair to the end of the header,
+  and pagination cursors (`page_token` and friends) are
+  deliberately left readable so paging keeps working.
 - Old transcripts on disk may still hold pre-bloodwall tool
   output; `doctor` warns, bloodwall does not rewrite history.
 - Large output at 256 KiB measured p50 about 58–73 ms in
-  v0.1.0, missing the 50 ms p95 target. The post-v0.1.0 audit
-  build re-ran the same corpus at p50 16.44 ms / p95 23.52 ms
+  v0.1.0, missing the 50 ms p95 target. The unreleased main
+  build (re-audit 4 run; not the downloadable v0.2.0 binary)
+  re-ran the same corpus at p50 16.44 ms / p95 23.52 ms
   (one run, shared VM — reported, not guaranteed). At 1 MiB,
   word-shaped output probes at about 58 ms median; no 1 MiB
   target is claimed. Numbers and method in
@@ -158,9 +205,12 @@ secrets, `pins.json`); `BLOODWALL_HOME` overrides it.
 
 ## Setup presets
 
-`bloodwall setup` generates agent config from equal-footing,
-opt-in presets: 9RouterX local (`http://127.0.0.1:20128/v1`),
+`bloodwall setup --target opencode --preset 9routerx --model <id>`
+generates agent config. The presets are equal-footing and
+opt-in: 9RouterX local (`http://127.0.0.1:20128/v1`),
 SUPERTOKEN, another OpenAI-compatible provider, or manual.
+Always pass `--target` (`opencode` or `claude-code`). That
+is what decides which agent's config gets written.
 OpenCode V1/V2 schemas are detected and merged with backup; API
 keys are written only as `{env:...}` references. For Claude Code
 it prints env lines for you to run yourself. No endpoint changes
@@ -178,9 +228,11 @@ sit next to the other options; bloodwall works with any provider.
 **Crash behaviour.** By default the hook fails open and the
 agent runs normally; a guard that breaks your session gets
 uninstalled, so it is built to disappear on error. Two
-exceptions: payloads over 64 MiB are withheld rather than
-passed unscanned, and setting `fail_closed = true` in your
-config makes malformed payloads block instead of pass.
+exceptions, both unreleased on main (the v0.2.0 binary fails
+open in these cases too): payloads over 64 MiB are withheld
+rather than passed unscanned, and setting
+`fail_closed = true` in your config makes malformed payloads
+block instead of pass.
 
 **Relaxing a path.** In your own `~/.bloodwall/config.toml`
 (`allow_paths`). A project `.bloodwall.toml` can only tighten

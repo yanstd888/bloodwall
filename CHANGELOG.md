@@ -1,5 +1,81 @@
 # Changelog
 
+## Unreleased — re-audit 5 of 5 (2026-12-28)
+
+Fifth and final full re-audit repetition ordered after
+v0.2.0: regression variants of the re-audit 1-4 fixes plus
+the public surfaces (README, site, llms.txt, demo, benchmark
+provenance, release workflow) checked claim by claim against
+the binary. Critical/high first; every finding reproduced
+before fixing. Full report: `REAUDIT-5.md`. Everything below
+is unreleased on main; the downloadable v0.2.0 binaries
+predate re-audits 1-5 and main builds report `0.2.0+main`.
+
+### Security fixes
+
+- Shell policy: newline/CR are segment separators, so a
+  multiline command can no longer hide a destructive or
+  credential-reading line behind a benign first line.
+  Compound/subshell/keyword forms, unresolved program names
+  (`eval`, variable, command-substitution, ANSI-C, brace and
+  glob programs), and attached interpreter inline code
+  (`bash -c'…'`, `python3 -c'…'`, `node --eval=…`) are
+  resolved and judged; heredoc bodies are code for
+  interpreters and data for plain readers; download-to-shell
+  hops through `tee` and process substitution, secret-bearing
+  variable echoes, and more destructive forms (volume
+  deletion, refspec deletion, `apply -destroy`, broadcast
+  kill, comment-split SQL) ask or deny.
+- `init` from a release-named binary pins that binary by
+  absolute path; doctor treats a hook command that cannot be
+  found on `PATH` as a problem, not healthy. Setup JSON is
+  complete and valid for every preset, `--json` errors are
+  JSON, setup requires an explicit `--target`, irrelevant
+  and duplicate flags are refused, and `--flag=value` works.
+- No home directory means no writes: commands fail clearly
+  instead of writing to `/.claude` or a relative state dir.
+  Corrupt state fails before writing. Per-command `--help`
+  works. `init --remove` is idempotent. `--accept-pins`
+  never pins a high-severity file on first scan. A scan that
+  scanned nothing exits 1 instead of passing CI as clean.
+
+### Release and docs truth
+
+- Release workflow now asserts the built binary's own
+  reported version equals the tag, not just `package.blood`.
+  Version lives in two places that must be bumped together
+  for a release: `package.blood` `version` and
+  `src/main.blood` `VERSION` (dropping the `+main` suffix).
+  Bumping only one now fails the release build instead of
+  shipping a binary that misreports its version.
+- Public status corrected everywhere to re-audit 1-5
+  unreleased on main (README and llms.txt still said 1-3).
+  The 16.44 / 23.52 ms latency figures are attributed at
+  every point of use to the unreleased re-audit 4 main
+  build, not the v0.2.0 binary. The README example now
+  shows the actual `generic-secret` kind and
+  `[bloodwall: redacted generic-secret]` marker.
+- Install instructions verify the checksum per platform
+  (Linux `sha256sum`, macOS `shasum -a 256`, Windows
+  `Get-FileHash`), rename the download to `bloodwall` on
+  `PATH` before `init` records it, and build/benchmark
+  commands carry `BLOOD_CPU=generic`. Setup examples pass
+  `--target` explicitly.
+- Claims narrowed to what the binary does: fail-open is
+  stated with its two exceptions (oversized payloads
+  withheld, opt-in fail-closed), the site no longer lists
+  a prompt-injection guard keyword (quarantine is not
+  built), and SUPERTOKEN `st-` keys are described exactly
+  (no dedicated pattern; generic assignments still caught).
+  Behaviour that exists only on main is marked unreleased
+  per item, and the site FAQ structured data now matches
+  the visible FAQ.
+- `demo.sh` asserts steps 3-5 (loop deny, clean scan with
+  pin, report totals) and explains how to get a binary
+  instead of dying with a bare 127. Benchmark scripts
+  record binary version and source commit with each run.
+  SECURITY.md states supported versions.
+
 ## Unreleased — re-audit 4 of 5 (2026-12-28)
 
 Fourth of five full re-audit repetitions ordered after v0.2.0:
