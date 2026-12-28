@@ -146,7 +146,7 @@ jobs:
           # `VERSION` (what `bloodwall version` prints; on main
           # it carries a +main suffix). Bumping only
           # package.blood would ship a binary that still calls
-          # itself e.g. 0.2.0+main under a newer tag; fail here
+          # itself e.g. 0.3.0+main under a newer tag; fail here
           # instead of publishing that.
           BIN="dist/bloodwall-${TAG}-${{ matrix.label }}${EXT}"
           REPORTED="$("$BIN" version)"
