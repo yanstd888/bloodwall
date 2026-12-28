@@ -2276,7 +2276,10 @@ fn contains_env_ref(lowered: str) -> bool {
     }
     let i: u64 = 0
     while (i + 4 <= lowered.len()) {
-        if lowered[i..i + 4] == ".env" {
+        // Byte compare, not a slice: i can sit inside a
+        // multibyte character, where slicing would trap.
+        if lowered.byte(i) == 46 && lowered.byte(i + 1) == 101 &&
+            lowered.byte(i + 2) == 110 && lowered.byte(i + 3) == 118 {
             let after = i + 4
             if after >= lowered.len() {
                 return true
@@ -2289,8 +2292,24 @@ fn contains_env_ref(lowered: str) -> bool {
                     lowered.byte(end) != 39 && lowered.byte(end) != 96) {
                     end += 1
                 }
-                let base = lowered[i..end]
-                if base != ".env.example" && base != ".env.sample" && base != ".env.template" {
+                // Template spellings, compared byte-wise for
+                // the same multibyte-boundary reason.
+                let suffix_len = end - (after + 1)
+                let is_template = (suffix_len == 7 &&
+                    lowered.byte(after + 1) == 101 && lowered.byte(after + 2) == 120 &&
+                    lowered.byte(after + 3) == 97 && lowered.byte(after + 4) == 109 &&
+                    lowered.byte(after + 5) == 112 && lowered.byte(after + 6) == 108 &&
+                    lowered.byte(after + 7) == 101) ||
+                    (suffix_len == 6 &&
+                    lowered.byte(after + 1) == 115 && lowered.byte(after + 2) == 97 &&
+                    lowered.byte(after + 3) == 109 && lowered.byte(after + 4) == 112 &&
+                    lowered.byte(after + 5) == 108 && lowered.byte(after + 6) == 101) ||
+                    (suffix_len == 8 &&
+                    lowered.byte(after + 1) == 116 && lowered.byte(after + 2) == 101 &&
+                    lowered.byte(after + 3) == 109 && lowered.byte(after + 4) == 112 &&
+                    lowered.byte(after + 5) == 108 && lowered.byte(after + 6) == 97 &&
+                    lowered.byte(after + 7) == 116 && lowered.byte(after + 8) == 101)
+                if is_template == false {
                     return true
                 }
             } else if bloodwall.redact.is_alnum(b) == false && b != 95 && b != 45 {
@@ -4764,6 +4783,8 @@ test "fix credential paths and fp boundaries" {
     assert decide_bash("grep -- -e .env", "/app", "/home/u", cfg).action == DENY
     assert contains_env_ref("open('.env.sample.local')")
     assert contains_env_ref("open('.env.sample')") == false
+    assert contains_env_ref("caf\u{00e9} open('.env')")
+    assert contains_env_ref("caf\u{00e9} open('.env.example')") == false
     let d = "$"
     assert decide_bash("c=export; ${d}c f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
     assert decide_bash("eval f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
