@@ -51,16 +51,54 @@ pub fn user_home() -> str needs { std.sys.Env } {
 
 // Missing vs unreadable must never merge (re-audit 1, C1): an
 // invalid-UTF8 settings file read as "absent" was overwritten
-// without backup. status: "missing" | "ok" | "unreadable".
+// without backup. status: "missing" | "ok" | "unreadable" |
+// "other". "other" is a non-regular node (device, FIFO, socket,
+// directory, or a symlink to one): reading it can block forever
+// and an atomic rename would replace the node itself, so
+// callers that write must refuse it before touching anything
+// (re-audit 3).
 pub struct ReadState {
     pub status: str
     pub text: str
 }
 
-pub fn read_state(path: str) -> ReadState needs { std.sys.Fs } {
+// "missing" | "file" | "other" | "unreadable" for the node at
+// path, following one symlink to its target kind.
+fn regular_file_state(path: str) -> str needs { std.sys.Fs } {
     let info = path_info(path)
     if info.kind == "missing" {
+        return "missing"
+    }
+    if info.kind == "file" {
+        return "file"
+    }
+    if info.kind == "symlink" {
+        let resolved = try std.sys.Fs.resolve(path)
+        if resolved is .Ok(target) {
+            let target_info = path_info(target)
+            if target_info.kind == "file" {
+                return "file"
+            }
+            if target_info.kind == "missing" {
+                return "missing"
+            }
+            return "other"
+        }
+        return "unreadable"
+    }
+    "other"
+}
+
+pub fn read_state(path: str) -> ReadState needs { std.sys.Fs } {
+    let state = regular_file_state(path)
+    if state == "missing" {
         return ReadState { status: "missing", text: "" }
+    }
+    if state == "other" {
+        return ReadState { status: "other", text: "" }
+    }
+    if state == "unreadable" {
+        return ReadState { status: "unreadable", text: "" }
     }
     let result: Option<str> = try std.sys.Fs.read_text(path)
     if result is .Some(text) {
@@ -70,6 +108,9 @@ pub fn read_state(path: str) -> ReadState needs { std.sys.Fs } {
 }
 
 pub fn read_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    if regular_file_state(path) != "file" {
+        return .None
+    }
     let result: Option<str> = try std.sys.Fs.read_text(path)
     if result is .Some(text) {
         return .Some(text)
@@ -87,6 +128,9 @@ pub struct LossyRead {
 }
 
 pub fn read_lossy(path: str) -> Option<LossyRead> needs { std.sys.Fs } {
+    if regular_file_state(path) != "file" {
+        return .None
+    }
     let result = try std.sys.Fs.read(path)
     if result is .Ok(bytes) {
         let out = std.bytes.Bytes.new()
@@ -186,6 +230,13 @@ fn append_line(path: str, line: str) needs { std.sys.Fs } {
     let .Ok(fd) = opened else {
         return
     }
+    // Owner-only state files (re-audit 3): events/session logs
+    // were created umask-default (0640 observed). Tighten on
+    // every append so pre-existing files are fixed too.
+    let mode_set = try std.sys.set_file_mode(fd, 384)
+    if mode_set is .Ok(_) {
+        // mode applied; fall through to the write below
+    }
     // Best-effort advisory lock so parallel hooks cannot
     // interleave a line; O_APPEND keeps writes atomic even when
     // the lock is unavailable (audit round 3, BW3-06).
@@ -207,11 +258,28 @@ fn append_line(path: str, line: str) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move fd)
 }
 
+// Tighten a state directory to owner-only 0700 (re-audit 3):
+// make_dir_all uses umask default (0770 observed). Best effort:
+// platforms without unix modes simply keep their ACLs.
+fn tighten_dir(path: str) needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open(path, .Read)
+    let .Ok(fd) = opened else {
+        return
+    }
+    let mode_set = try std.sys.set_file_mode(fd, 448)
+    if mode_set is .Ok(_) {
+        // mode applied
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+
 pub fn ensure_dirs(home: str) needs { std.sys.Fs } {
     let made = try std.sys.Fs.make_dir_all(home)
     if made is .Ok(_) {
+        tighten_dir(home)
         let sessions = try std.sys.Fs.make_dir_all("${home}/sessions")
         if sessions is .Ok(_) {
+            tighten_dir("${home}/sessions")
             return
         }
     }
@@ -223,11 +291,28 @@ pub fn now_iso() -> str needs { std.sys.Clock } {
     std.time.format_civil(dt, "%Y-%m-%dT%H:%M:%SZ")
 }
 
+// Peel redaction until stable (re-audit 3): one scan returns
+// early on a plain secret, leaving a split/encoded second
+// secret in the text that gets persisted or shown.
+fn redact_fully(text: str) -> str {
+    let current = text.clone()
+    let pass: u64 = 0
+    while (pass < 8) {
+        let step = bloodwall.redact.scan(current)
+        if step.changed == false || step.text == current {
+            break
+        }
+        current = step.text
+        pass += 1
+    }
+    current
+}
+
 pub fn record_event(home: str, session: str, event: str, tool: str, kind: str, detail: str) needs { std.sys.Fs, std.sys.Clock } {
     ensure_dirs(home)
     // Reasons can embed command fragments; never persist a secret
     // that happened to ride along in one (BW1-06).
-    let safe_detail = bloodwall.redact.scan(detail).text
+    let safe_detail = redact_fully(detail)
     let line = "{\"ts\":\"${now_iso()}\",\"session\":\"${bloodwall.hook.json_escape(session)}\",\"event\":\"${event}\",\"tool\":\"${bloodwall.hook.json_escape(tool)}\",\"kind\":\"${bloodwall.hook.json_escape(kind)}\",\"detail\":\"${bloodwall.hook.json_escape(safe_detail)}\",\"ruleset_version\":${bloodwall.rules.RULESET_VERSION}}"
     if line.len() < 4096 {
         rotate_if_large("${home}/events.jsonl", 5242880)
@@ -330,7 +415,7 @@ pub fn loop_count(log_text: str, fp: u64) -> u64 {
 
 fn decision_output(decision: bloodwall.policy.Decision) -> str {
     let verb = if decision.action == bloodwall.policy.DENY { "deny" } else { "ask" }
-    let safe_reason = bloodwall.redact.scan(decision.reason).text
+    let safe_reason = redact_fully(decision.reason)
     "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"${verb}\",\"permissionDecisionReason\":\"${bloodwall.hook.json_escape(safe_reason)}\"}}\n"
 }
 
@@ -383,6 +468,62 @@ fn decide_path_resolved(path: str, cwd: str, home: str, cfg: bloodwall.policy.Co
     lexical
 }
 
+// ---- fail_closed (re-audit 3) ----
+// With [hook] fail_closed = true, a payload bloodwall cannot
+// parse or classify blocks instead of silently passing: the
+// CLI exits 2 for a malformed/unknown-event payload, PreToolUse
+// is denied, and PostToolUse output is withheld. Default
+// remains fail-open.
+pub fn fail_closed_enabled(raw_payload: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let cwd = field_or(raw_payload, "cwd", "")
+    load_config(home_dir(), cwd).fail_closed
+}
+
+pub fn payload_malformed(raw_payload: str) -> bool {
+    let trimmed = raw_payload.trim()
+    if trimmed.len() < 2 {
+        return true
+    }
+    let parsed = bloodwall.install.parse_json(trimmed)
+    if parsed is .None {
+        return true
+    }
+    if parsed is .Some(root) {
+        if root.kind != "object" {
+            return true
+        }
+        if bloodwall.install.duplicate_key(root).len() > 0 {
+            return true
+        }
+        let event = bloodwall.install.obj_get(root, "hook_event_name")
+        if event is .Some(v) {
+            if v.kind == "string" && (v.text == "PreToolUse" || v.text == "PostToolUse") {
+                return false
+            }
+        }
+        return true
+    }
+    true
+}
+
+fn fail_closed_deny() -> str {
+    decision_output(bloodwall.policy.deny("fail-closed", "bloodwall fail_closed: the hook payload could not be parsed or classified, so the tool call is blocked instead of passing unchecked. Fix the payload or set fail_closed = false in ~/.bloodwall/config.toml."))
+}
+
+fn fail_closed_withheld(tool: str) -> str {
+    let note = "bloodwall fail_closed: tool output withheld because the hook payload could not be parsed or its response shape is unknown, so it was not passed through unscanned."
+    let placeholder = "[bloodwall: tool output withheld (fail_closed)]"
+    let updated = "\"${placeholder}\""
+    if tool == "Bash" {
+        updated = "{\"stdout\":\"${placeholder}\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false}"
+    } else if tool == "Read" {
+        updated = "{\"type\":\"text\",\"file\":{\"filePath\":\"\",\"content\":\"${placeholder}\"}}"
+    } else if tool.starts_with("mcp__") {
+        updated = "[{\"type\":\"text\",\"text\":\"${placeholder}\"}]"
+    }
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":${updated},\"additionalContext\":\"${note}\"}}\n"
+}
+
 fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let cwd = field_or(payload, "cwd", "")
     let cfg = load_config(home, cwd)
@@ -393,13 +534,19 @@ fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> n
     }
     // 1) credential path / destructive policy
     let decision = bloodwall.policy.allow()
+    let input_missing = tool.len() == 0 || input_raw.len() == 0
     if tool == "Read" {
         let path = bloodwall.hook.extract_input_string(payload, "file_path")
         if path is .Some(p) {
             decision = decide_path_resolved(p, cwd, user_home(), cfg)
+        } else {
+            input_missing = true
         }
     } else if tool == "Bash" {
         let command = bloodwall.hook.extract_input_string(payload, "command")
+        if command is .None {
+            input_missing = true
+        }
         if command is .Some(c) {
             decision = bloodwall.policy.decide_bash(c, cwd, user_home(), cfg)
             if decision.action != bloodwall.policy.DENY {
@@ -421,6 +568,9 @@ fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> n
         }
     } else if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" {
         let path = bloodwall.hook.extract_input_string(payload, "file_path")
+        if path is .None {
+            input_missing = true
+        }
         if path is .Some(p) {
             let read_decision = decide_path_resolved(p, cwd, user_home(), cfg)
             if read_decision.action == bloodwall.policy.DENY {
@@ -433,6 +583,10 @@ fn handle_pre(payload: str, home: str, session: str, tool: str) -> Option<str> n
     if decision.action == bloodwall.policy.DENY {
         record_event(home, session, "deny", tool, decision.kind, decision.reason)
         return .Some(decision_output(decision))
+    }
+    if input_missing && cfg.fail_closed {
+        record_event(home, session, "deny", tool, "fail-closed", "tool input missing or unclassifiable")
+        return .Some(fail_closed_deny())
     }
     // 2) loop guard
     let fp = bloodwall.policy.call_fingerprint(tool, input_raw)
@@ -488,9 +642,11 @@ fn handle_post(payload: str, home: str, session: str, tool: str) -> Option<str> 
         input_raw = raw
     }
     let response_raw = ""
+    let response_missing = true
     let response_opt = bloodwall.hook.extract_field(payload, "tool_response")
     if response_opt is .Some(raw) {
         response_raw = raw
+        response_missing = false
     }
     ensure_dirs(home)
     if input_raw.len() > 0 && response_raw.len() > 0 {
@@ -506,24 +662,51 @@ fn handle_post(payload: str, home: str, session: str, tool: str) -> Option<str> 
     if response_raw.len() > 0 && processed.shape_known == false {
         record_event(home, session, "shape_unknown", tool, "", "response shape not replaced")
     }
+    // fail_closed: output we could not scan or replace is
+    // withheld, never passed through (re-audit 3).
+    let cfg = load_config(home, field_or(payload, "cwd", ""))
+    if cfg.fail_closed && (tool.len() == 0 || response_missing ||
+        (response_raw.len() > 0 && processed.shape_known == false)) {
+        record_event(home, session, "deny", tool, "fail-closed", "tool output withheld")
+        return .Some(fail_closed_withheld(tool))
+    }
     .None
 }
 
 pub fn handle(raw_payload: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let payload = bloodwall.redact.strip_zero_width(raw_payload)
     let trimmed = payload.trim()
-    if trimmed.len() < 2 || trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
-        return .None
-    }
     let home = home_dir()
     let session = field_or(payload, "session_id", "unknown")
     let tool = field_or(payload, "tool_name", "")
     let event = field_or(payload, "hook_event_name", "")
+    let fc = fail_closed_enabled(payload)
+    if trimmed.len() < 2 || trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
+        if fc {
+            record_event(home, session, "deny", tool, "fail-closed", "malformed hook payload blocked")
+            if event == "PostToolUse" {
+                return .Some(fail_closed_withheld(tool))
+            }
+            return .Some(fail_closed_deny())
+        }
+        return .None
+    }
+    if fc && payload_malformed(payload) {
+        record_event(home, session, "deny", tool, "fail-closed", "malformed hook payload blocked")
+        if event == "PostToolUse" {
+            return .Some(fail_closed_withheld(tool))
+        }
+        return .Some(fail_closed_deny())
+    }
     if event == "PreToolUse" {
         return handle_pre(payload, home, session, tool)
     }
     if event == "PostToolUse" {
         return handle_post(payload, home, session, tool)
+    }
+    if fc {
+        record_event(home, session, "deny", tool, "fail-closed", "unknown hook event blocked")
+        return .Some(fail_closed_deny())
     }
     .None
 }
@@ -541,4 +724,16 @@ test "session sanitize" {
     assert sanitize_session("abc-123_XYZ") == "abc-123_XYZ"
     assert sanitize_session("../../etc/passwd") == "______etc_passwd"
     assert sanitize_session("") == "unknown"
+}
+
+test "reaudit3 payload malformed classification" {
+    assert payload_malformed("")
+    assert payload_malformed("not json")
+    assert payload_malformed("{broken")
+    assert payload_malformed("[1,2]")
+    assert payload_malformed("{\"hook_event_name\":\"SomethingElse\"}")
+    assert payload_malformed("{\"tool_name\":\"Bash\"}")
+    assert payload_malformed("{\"hook_event_name\":\"PreToolUse\",\"hook_event_name\":\"PreToolUse\"}")
+    assert payload_malformed("{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}") == false
+    assert payload_malformed("{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_response\":{\"stdout\":\"ok\"}}") == false
 }

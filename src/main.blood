@@ -6,7 +6,7 @@ namespace bloodwall
 pub const VERSION: str = "0.2.0"
 
 pub fn help_text() -> str {
-    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise.\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings, 2 on usage errors.\n  report [--days N] [--json] [--compare]\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nLocal only. No account, no telemetry. Network: none in this build.\n"
+    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise;\n             with [hook] fail_closed = true in ~/.bloodwall/config.toml\n             a malformed or unclassifiable payload blocks instead\n             (exit 2, PreToolUse deny, or withheld PostToolUse output).\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings, 2 on usage errors.\n  report [--days N] [--json] [--compare]  (N up to 36500)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Changes\n             nothing. Exit 1 when something is wrong.\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nLocal only. No account, no telemetry. Network: none in this build.\n"
 }
 
 pub fn not_implemented(cmd: str) -> str {
@@ -179,6 +179,19 @@ pub fn run_hook() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.
                 return 0
             }
             return 0
+        }
+        // fail_closed (re-audit 3): a malformed payload with no
+        // recognizable event blocks with exit 2; a known event
+        // gets a deny/withheld JSON from state.handle instead.
+        let event_name = ""
+        let event_opt = hook.extract_string_field_unescaped(payload, "hook_event_name")
+        if event_opt is .Some(v) {
+            event_name = v
+        }
+        if event_name != "PreToolUse" && event_name != "PostToolUse" &&
+            state.payload_malformed(payload) && state.fail_closed_enabled(payload) {
+            std.sys.Stdio.eprintln("bloodwall: fail_closed: malformed hook payload blocked (no recognizable hook event). Fix the payload or set fail_closed = false in ~/.bloodwall/config.toml.")
+            return 2
         }
         if payload.len() > 0 {
             let out_opt = state.handle(payload)
@@ -367,6 +380,10 @@ fn acquire_state_lock() -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Env } {
     let opened = try std.sys.Fs.open("${home}/.lock", .Append)
     let .Ok(fd) = opened else {
         return .None
+    }
+    let mode_set = try std.sys.set_file_mode(fd, 384)
+    if mode_set is .Ok(_) {
+        // owner-only lock file (re-audit 3)
     }
     let locked = try std.sys.Fs.lock(fd, .Exclusive)
     if locked is .Ok(_) {
@@ -560,6 +577,11 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let home = state.home_dir()
     state.ensure_dirs(home)
     let pins: Vec<scan.Pin> = []
+    let pins_info = state.path_info("${home}/pins.json")
+    if pins_info.kind != "missing" && pins_info.kind != "file" {
+        std.sys.Stdio.eprintln("bloodwall: ${home}/pins.json is not a regular file (${pins_info.kind}); refusing to read or replace it.\n")
+        return 2
+    }
     let pins_text = state.read_opt("${home}/pins.json")
     if pins_text is .Some(text) {
         let parsed_pins = scan.pins_parse_valid(text)
@@ -738,7 +760,7 @@ fn run_scan_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 if fj > 0 {
                     out.push_str(",")
                 }
-                out.push_str("{\"severity\":\"${scan.severity_name(finding.severity)}\",\"kind\":\"${finding.kind}\",\"source\":\"${hook.json_escape(finding.source.clone())}\",\"detail\":\"${hook.json_escape(finding.detail.clone())}\"}")
+                out.push_str("{\"severity\":\"${scan.severity_name(finding.severity)}\",\"kind\":\"${hook.json_escape(finding.kind.clone())}\",\"source\":\"${hook.json_escape(finding.source.clone())}\",\"detail\":\"${hook.json_escape(finding.detail.clone())}\"}")
             }
             fj += 1
         }
@@ -859,6 +881,10 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 if value_opt is .Some(value) {
                     let parsed: Option<u64> = try std.num.parse_u64(value.to_owned())
                     if parsed is .Some(n) {
+                        if n > report.MAX_REPORT_DAYS {
+                            std.sys.Stdio.eprintln("bloodwall: --days must be at most ${report.MAX_REPORT_DAYS} (100 years), got ${n}")
+                            return 2
+                        }
                         days = n
                     } else {
                         std.sys.Stdio.eprintln("bloodwall: --days needs a number, got '${value}'")
@@ -906,9 +932,9 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         if file_opt is .Some(path) {
             let text_opt = state.read_opt(path.to_owned())
             if text_opt is .Some(text) {
-                let before = totals.seen_ids.len()
+                let before = totals.seen_count
                 totals = report.add_transcript_until(totals, text, cutoff, today)
-                if totals.seen_ids.len() > before {
+                if totals.seen_count > before {
                     sessions_with_usage += 1
                 }
             }
@@ -939,7 +965,12 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 let price_opt = report.price_for(prices, u.model.clone(), today)
                 if price_opt is .Some(price) {
                     let usage = report.Usage { model: u.model.clone(), input: u.input, cache_write_5m: u.cache_write_5m, cache_write_1h: u.cache_write_1h, cache_write_unsplit: u.cache_write_unsplit, cache_read: u.cache_read, output: u.output, responses: u.responses }
-                    out.push_str(",\"cost_micro_usd\":${report.cost_micro_usd(usage, price)},\"cost_label\":\"measured\",\"price_effective_from\":\"${price.effective_from}\",\"price_source\":\"${hook.json_escape(price.source)}\"")
+                    let missing = report.price_missing_classes(price, usage)
+                    if missing.len() > 0 {
+                        out.push_str(",\"cost_micro_usd\":null,\"cost_label\":\"unknown (price row missing amount for ${missing})\",\"price_effective_from\":\"${price.effective_from}\",\"price_source\":\"${hook.json_escape(price.source)}\"")
+                    } else {
+                        out.push_str(",\"cost_micro_usd\":${report.cost_micro_usd(usage, price)},\"cost_label\":\"measured\",\"price_effective_from\":\"${price.effective_from}\",\"price_source\":\"${hook.json_escape(price.source)}\"")
+                    }
                 } else {
                     out.push_str(",\"cost_micro_usd\":null,\"cost_label\":\"unknown (no dated price row)\"")
                 }
@@ -969,7 +1000,7 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     if k > 0 {
                         out.push_str(",")
                     }
-                    out.push_str("\"${kind}\":${count}")
+                    out.push_str("\"${hook.json_escape(kind.to_owned())}\":${count}")
                 }
             }
             k += 1
@@ -1007,10 +1038,15 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             out.push_str("    input ${u.input} | cache write 5m ${u.cache_write_5m} | cache write 1h ${u.cache_write_1h} | cache write unsplit ${u.cache_write_unsplit} | cache read ${u.cache_read} | output ${u.output}\n")
             let price_opt = report.price_for(prices, u.model.clone(), today)
             if price_opt is .Some(price) {
-                let cost = report.cost_micro_usd(usage, price)
-                grand_cost = report.sat_add(grand_cost, cost)
-                any_cost = true
-                out.push_str("    cost ${report.format_usd(cost)} (measured; price row effective ${price.effective_from}, source ${price.source}; unsplit cache write priced at 5m rate)\n")
+                let missing = report.price_missing_classes(price, usage)
+                if missing.len() > 0 {
+                    out.push_str("    cost unknown: price row effective ${price.effective_from} has no amount for ${missing} in ${home}/prices.toml (a missing amount is not a zero price)\n")
+                } else {
+                    let cost = report.cost_micro_usd(usage, price)
+                    grand_cost = report.sat_add(grand_cost, cost)
+                    any_cost = true
+                    out.push_str("    cost ${report.format_usd(cost)} (measured; price row effective ${price.effective_from}, source ${price.source}; unsplit cache write priced at 5m rate)\n")
+                }
             } else {
                 out.push_str("    cost unknown: no dated price row for this model in ${home}/prices.toml (tokens only, no price invented)\n")
             }
@@ -1174,6 +1210,10 @@ fn parent_dir(path: str) -> str {
     path[0..idx].clone()
 }
 
+pub fn backup_name(path: str, stamp: str, uniquifier: str) -> str {
+    "${path}.bloodwall-backup-${stamp}-${uniquifier}"
+}
+
 fn backup_file(path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     let stamp = state.now_iso()
     let clean = std.bytes.Bytes.new()
@@ -1192,34 +1232,117 @@ fn backup_file(path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } 
     if rendered is .Ok(s) {
         suffix = s
     }
-    let backup = "${path}.bloodwall-backup-${suffix}"
-    if write_text_file(backup, text) {
-        return backup
+    // Uniquifier (re-audit 3): per-second names overwrote the
+    // previous backup when two setups ran in the same second,
+    // losing the original config. Monotonic nanos plus an
+    // existence-checked counter make each backup distinct, and
+    // a pre-planted node at the candidate name is never renamed
+    // over.
+    let base_unique = "${std.sys.Clock.now()}"
+    let counter: u64 = 0
+    while (counter < 1000) {
+        let uniquifier = "${base_unique}-${counter}"
+        let backup = backup_name(path, suffix, uniquifier)
+        if state.path_info(backup).kind == "missing" {
+            if write_text_file(backup, text) {
+                return backup
+            }
+            return ""
+        }
+        counter += 1
     }
     ""
 }
 
+// Absolute cwd via the filesystem, never the PWD claim alone
+// and never "." (re-audit 3): a "./bloodwall hook" command is
+// resolved by Claude Code against each session's cwd, so a
+// hostile repo could plant its own bloodwall executable.
+fn absolute_cwd() -> str needs { std.sys.Env, std.sys.Fs } {
+    let resolved = try std.sys.Fs.resolve(".")
+    if resolved is .Ok(dir) {
+        if dir.len() > 0 {
+            return dir
+        }
+    }
+    let claimed = cwd_path()
+    if claimed.starts_with("/") || (claimed.len() > 2 && claimed.byte(1) == 58) {
+        return claimed
+    }
+    ""
+}
+
+pub fn command_is_relative(command: str) -> bool {
+    let bin = command.clone()
+    if bin.ends_with(" hook") {
+        bin = bin[0..bin.len() - 5].clone()
+    }
+    if bin.starts_with("\"") && bin.ends_with("\"") && bin.len() > 2 {
+        bin = bin[1..bin.len() - 1].clone()
+    }
+    if bin.starts_with("/") || bin.starts_with("\\\\") {
+        return false
+    }
+    if bin.len() > 2 && bin.byte(1) == 58 && (bin.byte(2) == 47 || bin.byte(2) == 92) {
+        return false
+    }
+    // A bare name is a PATH lookup (doctor warns); a path with a
+    // separator that is not absolute is cwd-relative.
+    bin.contains("/") || bin.contains("\\\\")
+}
+
+// Absolutize a hook command at init time (re-audit 3): relative
+// --command spellings (./bloodwall, sub/bloodwall, ../bloodwall,
+// ~/bloodwall) are pinned to the directory init ran in, so the
+// installed hook can never be redirected by a session cwd.
+// Bare "bloodwall hook" stays a PATH lookup.
+pub fn absolutize_hook_command(command: str, cwd_abs: str, home: str) -> str {
+    let bin = command.clone()
+    if bin.ends_with(" hook") {
+        bin = bin[0..bin.len() - 5].clone()
+    }
+    let quoted = bin.starts_with("\"") && bin.ends_with("\"") && bin.len() > 2
+    if quoted {
+        bin = bin[1..bin.len() - 1].clone()
+    }
+    if bin.starts_with("~/") || bin.starts_with("~\\\\") {
+        if home.len() > 0 {
+            bin = "${home}/${bin[2..bin.len()].clone()}"
+        }
+    } else if command_is_relative(bin) {
+        if cwd_abs.len() == 0 {
+            return ""
+        }
+        bin = policy.normalize_path(bin, cwd_abs, home)
+    }
+    if bin.contains(" ") {
+        return "\"${bin}\" hook"
+    }
+    "${bin} hook"
+}
+
 fn resolve_command(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    let cwd_abs = absolute_cwd()
     let explicit = flag_value(args, "--command")
     if explicit is .Some(cmd) {
-        if cmd.ends_with(" hook") {
-            return cmd
-        }
-        return "${cmd} hook"
+        let with_hook = if cmd.ends_with(" hook") { cmd.clone() } else { "${cmd} hook" }
+        return absolutize_hook_command(with_hook, cwd_abs, state.user_home())
     }
-    let local = "${cwd_path()}/bloodwall"
-    let exists = try std.sys.Fs.exists(local)
-    if exists is .Ok(yes) {
-        if yes {
-            return "${local} hook"
+    if cwd_abs.len() > 0 {
+        let local = "${cwd_abs}/bloodwall"
+        let exists = try std.sys.Fs.exists(local)
+        if exists is .Ok(yes) {
+            if yes {
+                return absolutize_hook_command("${local} hook", cwd_abs, state.user_home())
+            }
         }
-    }
-    // Windows release binary name
-    let local_exe = "${cwd_path()}/bloodwall.exe"
-    let exists_exe = try std.sys.Fs.exists(local_exe)
-    if exists_exe is .Ok(yes) {
-        if yes {
-            return "${local_exe} hook"
+        // Windows release binary name
+        let local_exe = "${cwd_abs}/bloodwall.exe"
+        let exists_exe = try std.sys.Fs.exists(local_exe)
+        if exists_exe is .Ok(yes) {
+            if yes {
+                return absolutize_hook_command("${local_exe} hook", cwd_abs, state.user_home())
+            }
         }
     }
     "bloodwall hook"
@@ -1250,6 +1373,10 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         return 2
     }
     let existing = state.read_state(path)
+    if existing.status == "other" {
+        std.sys.Stdio.eprintln("bloodwall: ${path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point init at a regular settings file.\n")
+        return 2
+    }
     if existing.status == "unreadable" {
         std.sys.Stdio.eprintln("bloodwall: ${path} exists but is not readable UTF-8 text; refusing to overwrite it. Fix or move it, then re-run init.\n")
         return 2
@@ -1257,6 +1384,10 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let old_text = existing.text.clone()
     let had_file = existing.status == "ok"
     let command = resolve_command(args)
+    if command.len() == 0 {
+        std.sys.Stdio.eprintln("bloodwall: --command is a relative path and the current directory could not be resolved to an absolute path; pass an absolute --command path instead.\n")
+        return 2
+    }
     if install.is_bloodwall_command(command) == false {
         std.sys.Stdio.eprintln("bloodwall: --command must name a bloodwall binary (e.g. /opt/tools/bloodwall or 'bloodwall hook'); got '${command}'.\n")
         return 2
@@ -1363,10 +1494,11 @@ pub fn valid_model_id(model: str) -> bool {
 }
 
 pub fn run_setup(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let lock_fd = acquire_state_lock()
-    let rc = run_setup_inner(args)
-    release_state_lock(lock_fd)
-    rc
+    // No state lock here (re-audit 3): manual/no-args/claude-code
+    // setup and validation failures write nothing and must not
+    // create ~/.bloodwall state. The lock is taken only around
+    // the OpenCode config write below.
+    run_setup_inner(args)
 }
 
 fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -1440,12 +1572,23 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         model = v
     }
     if install.valid_base_url(base_url) == false {
-        std.sys.Stdio.eprintln("bloodwall: --base-url must be an http(s) URL with a host, no embedded credentials, no whitespace or shell characters, and not a cloud metadata endpoint.\n")
+        std.sys.Stdio.eprintln("bloodwall: --base-url must be an http(s) URL with a host, no embedded credentials, no whitespace or shell characters, no query/fragment or path traversal, and not a cloud metadata or link-local endpoint.\n")
+        return 2
+    }
+    if install.env_var_denied(env_var) {
+        std.sys.Stdio.eprintln("bloodwall: --env-var '${env_var}' is a system variable or another provider's credential; setup would send its value to the base URL. Choose a dedicated name for this provider (e.g. SUPERTOKEN_API_KEY).\n")
         return 2
     }
     if install.valid_env_var(env_var) == false {
         std.sys.Stdio.eprintln("bloodwall: --env-var must be a valid environment variable name ([A-Za-z_][A-Za-z0-9_]*).\n")
         return 2
+    }
+    // A named preset with a foreign --base-url keeps the preset
+    // name in the config; say so loudly instead of letting the
+    // name claim an endpoint the traffic does not use.
+    let base_warning = ""
+    if (pid == "9routerx" || pid == "supertoken") && base_url != p.base_url {
+        base_warning = "warning: --base-url ${base_url} overrides the ${p.name} preset endpoint (${p.base_url}); the config entry is still named '${p.id}' but traffic goes to the --base-url host"
     }
     if model.len() > 0 && valid_model_id(model) == false {
         std.sys.Stdio.eprintln("bloodwall: --model contains characters that are not valid in a model ID.\n")
@@ -1456,9 +1599,13 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         if anthropic_base.ends_with("/v1") {
             anthropic_base = anthropic_base[0..anthropic_base.len() - 3].clone()
         }
-        let text = "Claude Code via ${p.name} (${p.note}).\nRun these yourself; bloodwall does not edit your shell profile:\n\n  export ANTHROPIC_BASE_URL=${install.shell_quote(anthropic_base)}\n  export ANTHROPIC_API_KEY=$${env_var}\n\nNote: ANTHROPIC_BASE_URL is shown without the /v1 suffix because\nClaude Code appends its own API path; verify against the\nprovider's current docs before relying on it (unverified for\nthis preset). Then run 'bloodwall init' for the guard hook.\n"
+        let text = "Claude Code via ${p.name} (${p.note}).\n"
+        if base_warning.len() > 0 {
+            text = "${base_warning}\n${text}"
+        }
+        text = "${text}Run these yourself; bloodwall does not edit your shell profile:\n\n  export ANTHROPIC_BASE_URL=${install.shell_quote(anthropic_base)}\n  export ANTHROPIC_API_KEY=$${env_var}\n\nNote: ANTHROPIC_BASE_URL is shown without the /v1 suffix because\nClaude Code appends its own API path; verify against the\nprovider's current docs before relying on it (unverified for\nthis preset). Then run 'bloodwall init' for the guard hook.\n"
         if json_out {
-            let out = "{\"target\":\"claude-code\",\"preset\":\"${p.id}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"anthropic_base_url\":\"${hook.json_escape(anthropic_base)}\",\"env_var\":\"${env_var}\",\"verified\":false,\"wrote\":false}\n"
+            let out = "{\"target\":\"claude-code\",\"preset\":\"${p.id}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"anthropic_base_url\":\"${hook.json_escape(anthropic_base)}\",\"env_var\":\"${env_var}\",\"verified\":false,\"wrote\":false,\"warning\":\"${hook.json_escape(base_warning)}\"\n"
             let written = try std.sys.Stdio.write_out(out)
             if written is .Ok(_) {
                 return 0
@@ -1471,6 +1618,17 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         }
         return 1
     }
+    return run_setup_opencode(args, p, base_url, env_var, model, json_out, base_warning)
+}
+
+fn run_setup_opencode(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str, json_out: bool, base_warning: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lock_fd = acquire_state_lock()
+    let rc = run_setup_opencode_inner(args, p, base_url, env_var, model, json_out, base_warning)
+    release_state_lock(lock_fd)
+    rc
+}
+
+fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str, json_out: bool, base_warning: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     // OpenCode target.
     let config_path = "${state.user_home()}/.config/opencode/opencode.json"
     let config_flag = flag_value(args, "--config")
@@ -1486,6 +1644,10 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         return 2
     }
     let existing = state.read_state(config_path)
+    if existing.status == "other" {
+        std.sys.Stdio.eprintln("bloodwall: ${config_path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point --config at a regular file.\n")
+        return 2
+    }
     if existing.status == "unreadable" {
         std.sys.Stdio.eprintln("bloodwall: ${config_path} exists but is not readable UTF-8 text; refusing to overwrite it.\n")
         return 2
@@ -1500,6 +1662,34 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
             return 2
         }
         schema = v
+    }
+    if install.opencode_schema_conflict(old_text) {
+        std.sys.Stdio.eprintln("bloodwall: ${config_path} has both 'provider' (v1) and 'providers' (v2) keys; which one OpenCode reads is ambiguous. Remove one schema key yourself, then re-run setup; nothing was written.\n")
+        return 2
+    }
+    let entry_state = install.opencode_entry_state(old_text, schema, p, base_url, model, env_var)
+    if entry_state == "collision" {
+        std.sys.Stdio.eprintln("bloodwall: ${config_path} already has a '${p.id}' provider entry that bloodwall setup did not write (different name, plaintext apiKey, or extra keys); refusing to overwrite it. Rename or remove that entry yourself, then re-run setup; nothing was written.\n")
+        return 2
+    }
+    if entry_state == "identical" {
+        if json_out {
+            let out = "{\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"already_configured\":true,\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return 1
+        }
+        let out = "OpenCode ${schema} config already has this ${p.name} entry: ${config_path}\n  no file was written\n"
+        if base_warning.len() > 0 {
+            out = "${out}  ${base_warning}\n"
+        }
+        let written = try std.sys.Stdio.write_out(out)
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
     }
     let merged = install.opencode_merge(old_text, schema, p, base_url, model, env_var)
     if merged is .None {
@@ -1532,7 +1722,7 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
         return 2
     }
     if json_out {
-        let out = "{\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\"}\n"
+        let out = "{\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
         let written = try std.sys.Stdio.write_out(out)
         if written is .Ok(_) {
             return 0
@@ -1542,6 +1732,9 @@ fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std
     let out = "OpenCode ${schema} config updated: ${config_path}\n  preset: ${p.name} (${p.note})\n  baseURL: ${base_url}\n  apiKey: {env:${env_var}} (set ${env_var} in your environment; no key was written)\n"
     if backup.len() > 0 {
         out = "${out}  backup: ${backup}\n"
+    }
+    if base_warning.len() > 0 {
+        out = "${out}  ${base_warning}\n"
     }
     if model.len() == 0 {
         out = "${out}  no --model given; add a model ID in the config or re-run with --model <id>\n"
@@ -1559,9 +1752,10 @@ fn has_exec_bit(mode: u64) -> bool {
     m / 64 % 2 == 1 || m / 8 % 2 == 1 || m % 2 == 1
 }
 
-// Config schema check for doctor (BW2-08): known keys must have
-// parseable values; a line that is neither section, comment, nor
-// key=value is a problem, not silently ignored.
+// Config schema + weakening check for doctor (BW2-08,
+// re-audit 3): known keys must have parseable values, and values
+// that silently disable a guard are problems, not preferences
+// doctor blesses. Comment lines never count.
 pub fn config_problems(text: str) -> Vec<str> {
     let problems: Vec<str> = []
     let lines = text.lines()
@@ -1582,18 +1776,41 @@ pub fn config_problems(text: str) -> Vec<str> {
                     } else if eq is .Ok(at) {
                         let key = line[0..at].trim()
                         let value = line[at + 1..line.len()].trim()
+                        // Strip a trailing comment for value checks.
+                        let bare = value.clone()
+                        let hash = try value.find(" #")
+                        if hash is .Ok(h) {
+                            bare = value[0..h].trim()
+                        }
                         if key == "max_identical_calls" || key == "session_cap_tokens" || key == "warn_at_percent" {
-                            let parsed: Option<u64> = try std.num.parse_u64(value)
+                            let parsed: Option<u64> = try std.num.parse_u64(bare)
                             if parsed is .None {
                                 problems.push("config line ${i + 1}: ${key} must be a non-negative integer")
+                            } else if parsed is .Some(n) {
+                                if key == "max_identical_calls" && n == 0 {
+                                    problems.push("config line ${i + 1}: max_identical_calls = 0 disables the loop guard")
+                                }
+                                if key == "warn_at_percent" && n > 100 {
+                                    problems.push("config line ${i + 1}: warn_at_percent = ${n} is over 100; the budget warning can never fire")
+                                }
                             }
                         } else if key == "fail_closed" {
-                            if value != "true" && value != "false" {
+                            if bare != "true" && bare != "false" {
                                 problems.push("config line ${i + 1}: fail_closed must be true or false")
                             }
                         } else if key == "allow_paths" {
                             if value.starts_with("[") == false {
                                 problems.push("config line ${i + 1}: allow_paths must be a list")
+                            } else if allow_paths_broad(value) {
+                                problems.push("config line ${i + 1}: allow_paths contains a broad entry (/, ~, *, or a home/root directory) that un-denies credential paths wholesale")
+                            }
+                        } else if key == "disable_tier_a" {
+                            if bare == "true" {
+                                problems.push("config line ${i + 1}: disable_tier_a = true would weaken Tier A provider-key redaction")
+                            }
+                        } else if key == "tier_a" {
+                            if bare == "false" {
+                                problems.push("config line ${i + 1}: tier_a = false would weaken Tier A provider-key redaction")
                             }
                         }
                     }
@@ -1603,6 +1820,32 @@ pub fn config_problems(text: str) -> Vec<str> {
         i += 1
     }
     problems
+}
+
+fn allow_paths_broad(value: str) -> bool {
+    // Quoted entries in the list literal.
+    let i: u64 = 0
+    while (i < value.len()) {
+        if value.byte(i) == 34 {
+            let j = i + 1
+            while (j < value.len() && value.byte(j) != 34) {
+                j += 1
+            }
+            if j < value.len() {
+                let entry = value[i + 1..j].clone()
+                if entry == "/" || entry == "/*" || entry == "~" || entry == "~/" ||
+                    entry == "~/*" || entry == "*" || entry == "." || entry == "./" ||
+                    entry == ".." || entry == "../" || entry == "/home" || entry == "/Users" ||
+                    entry == "/root" || entry == "\\\\" || entry == "C:\\\\" || entry == "C:/" {
+                    return true
+                }
+                i = j + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -1626,6 +1869,9 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             if read.status == "unreadable" {
                 problems += 1
                 lines.push("[problem] ${name} settings ${path} exists but is not readable UTF-8 text")
+            } else if read.status == "other" {
+                problems += 1
+                lines.push("[problem] ${name} settings ${path} is not a regular file (device, FIFO, or directory)")
             } else if read.status == "ok" {
                 let text = read.text.clone()
                 let st = install.hook_status(text)
@@ -1652,7 +1898,10 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     if bin_path.starts_with("\"") && bin_path.ends_with("\"") && bin_path.len() > 2 {
                         bin_path = bin_path[1..bin_path.len() - 1].clone()
                     }
-                    if bin_path.contains("/") || bin_path.contains("\\") {
+                    if command_is_relative(bin) {
+                        problems += 1
+                        lines.push("[problem] hook command is a relative path: ${bin} (resolved against each session cwd; re-run init to pin an absolute path)")
+                    } else if bin_path.contains("/") || bin_path.contains("\\") {
                         let info = state.path_info(bin_path)
                         // Windows has no exec bit; a .exe file is
                         // executable by extension
@@ -1688,14 +1937,25 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 }
                 if st.bad_matcher {
                     problems += 1
-                    lines.push("[problem] ${name} bloodwall hook has a matcher or type that never runs as a command hook in ${path}; re-run init")
+                    lines.push("[problem] ${name} bloodwall hook matcher does not cover Bash|Read|Grep|Glob|WebFetch|mcp__.* (or type is not command) in ${path}; re-run init")
+                }
+                if st.disabled_all {
+                    problems += 1
+                    lines.push("[problem] ${name} settings ${path} sets disableAllHooks: true; no hook runs")
+                }
+                if st.bad_options {
+                    problems += 1
+                    lines.push("[problem] ${name} bloodwall hook has async/once/timeout options that neuter it in ${path}; re-run init")
                 }
                 if st.command2.len() > 0 && st.command2 != st.command {
                     let bin2 = st.command2.clone()
                     if bin2.ends_with(" hook") {
                         bin2 = bin2[0..bin2.len() - 5].clone()
                     }
-                    if (bin2.contains("/") || bin2.contains("\\")) && state.path_info(bin2).kind == "missing" {
+                    if command_is_relative(st.command2) {
+                        problems += 1
+                        lines.push("[problem] PostToolUse hook command is a relative path: ${st.command2} (re-run init to pin an absolute path)")
+                    } else if (bin2.contains("/") || bin2.contains("\\")) && state.path_info(bin2).kind == "missing" {
                         problems += 1
                         lines.push("[problem] PostToolUse hook binary not found: ${bin2}")
                     }
@@ -1714,7 +1974,12 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let home = state.home_dir()
     let home_info = state.path_info(home)
     if home_info.kind == "dir" {
-        lines.push("[ok] state dir ${home}")
+        if home_info.mode % 512 > 0 && (home_info.mode % 64) != 0 {
+            problems += 1
+            lines.push("[problem] state dir ${home} is group/other-accessible; it should be owner-only 0700")
+        } else {
+            lines.push("[ok] state dir ${home}")
+        }
     } else if home_info.kind == "missing" {
         lines.push("[warn] state dir ${home} does not exist yet (init creates it)")
     } else {
@@ -1737,12 +2002,13 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 cp += 1
             }
         }
-        if text.contains("disable_tier_a") || text.contains("tier_a = false") {
-            problems += 1
-            lines.push("[problem] config appears to disable Tier A redaction rules; bloodwall will not silently weaken provider-key redaction")
-        }
     } else {
         lines.push("[warn] no config at ${home}/config.toml (defaults apply)")
+    }
+    let events_info = state.path_info("${home}/events.jsonl")
+    if events_info.kind == "file" && events_info.mode % 512 > 0 && (events_info.mode % 64) != 0 {
+        problems += 1
+        lines.push("[problem] events.jsonl is group/other-accessible; it should be owner-only 0600")
     }
     let events_opt = state.read_opt("${home}/events.jsonl")
     if events_opt is .Some(text) {
@@ -1881,4 +2147,34 @@ test "bw2-08 doctor config schema" {
     assert valid_model_id("provider/model:v1.2")
     assert valid_model_id("bad model;rm") == false
     assert valid_model_id("") == false
+}
+
+test "reaudit3 command absolutize config weakening backup name" {
+    // relative hook commands pin to init cwd, never session cwd
+    assert absolutize_hook_command("./bloodwall hook", "/home/u/tools", "/home/u") == "/home/u/tools/bloodwall hook"
+    assert absolutize_hook_command("sub/bloodwall hook", "/home/u/tools", "/home/u") == "/home/u/tools/sub/bloodwall hook"
+    assert absolutize_hook_command("../bloodwall hook", "/home/u/tools", "/home/u") == "/home/u/bloodwall hook"
+    assert absolutize_hook_command("~/bloodwall hook", "/tmp/x", "/home/u") == "/home/u/bloodwall hook"
+    assert absolutize_hook_command("/opt/bloodwall hook", "/tmp/x", "/home/u") == "/opt/bloodwall hook"
+    assert absolutize_hook_command("bloodwall hook", "/tmp/x", "/home/u") == "bloodwall hook"
+    assert absolutize_hook_command("./bloodwall hook", "", "/home/u") == ""
+    assert command_is_relative("./bloodwall hook")
+    assert command_is_relative("sub/bloodwall hook")
+    assert command_is_relative("/opt/bloodwall hook") == false
+    assert command_is_relative("bloodwall hook") == false
+    assert command_is_relative("C:\\tools\\bloodwall.exe hook") == false
+    // backup names distinct per uniquifier
+    assert backup_name("/x/settings.json", "2026-12-28T00-00-00Z", "111-1") != backup_name("/x/settings.json", "2026-12-28T00-00-00Z", "222-1")
+    // config weakening is a doctor problem; comments are not
+    assert config_problems("[loop]\nmax_identical_calls = 0\n").len() == 1
+    assert config_problems("[budget]\nwarn_at_percent = 250\n").len() == 1
+    assert config_problems("allow_paths = [\"/\"]\n").len() == 1
+    assert config_problems("allow_paths = [\"~\"]\n").len() == 1
+    assert config_problems("allow_paths = [\".env.local\", \"fixtures/\"]\n").len() == 0
+    assert config_problems("# disable_tier_a = true\n").len() == 0
+    assert config_problems("# tier_a = false\n").len() == 0
+    assert config_problems("disable_tier_a = true\n").len() == 1
+    assert config_problems("tier_a=false\n").len() == 1
+    assert config_problems("tier_a = true\n").len() == 0
+    assert config_problems("[loop]\nmax_identical_calls = 4\n[budget]\nwarn_at_percent = 80\n").len() == 0
 }
