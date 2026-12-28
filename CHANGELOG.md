@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased — audit round 2 (2026-12-28)
+
+Second adversarial round; findings reproduced first, then fixed
+with regression tests. Full report: `AUDIT-ROUND2.md`.
+
+### Security fixes
+
+- `setup` validates its inputs: `--base-url` must be http(s)
+  with a host, no embedded credentials, no whitespace or shell
+  characters, never a cloud metadata endpoint; the printed
+  export line is single-quoted. `--env-var` and `--model` are
+  charset-validated.
+- Strict flag parsing on init/setup/doctor/report: unknown
+  flags, positional arguments, duplicate value flags, and
+  missing values are usage errors (exit 2) before any side
+  effect.
+- Settings with duplicate top-level or hooks keys are refused
+  by init/remove and reported by doctor, instead of being read
+  differently from how Claude Code reads them.
+- A corrupt or wrong-schema `pins.json` no longer resets
+  silently: scan refuses (exit 2) without overwriting, and
+  `--accept-pins` is the explicit recovery that moves the
+  corrupt file aside.
+- Zero-width-split secrets and instructions are normalized
+  before redaction and scanning, including the JSON-escaped
+  form. Innocent zero-width text is left byte-identical.
+- Hook command recognition is strict, so foreign entries that
+  merely contain the text "bloodwall" are neither counted by
+  doctor nor deleted by `init --remove`. A no-op remove exits
+  1 with no side effects, and symlinked settings/config files
+  are refused instead of replaced.
+
+### Robustness fixes
+
+- `report` arithmetic saturates instead of crashing on absurd
+  token or price values; negative, float, and exponent token
+  values are rejected and counted broken. Fields are read from
+  the message/usage objects only, and broken or future
+  timestamps no longer enter the window.
+- Price rows need a model and a valid `effective_from`;
+  negative/float amounts and duplicate model+date rows are
+  rejected with warnings in both human and JSON output.
+- Doctor checks config schema, per-line event JSON, pin
+  schema, and that the hook binary is a regular executable
+  file, not a directory or a non-executable path.
+- Scan never descends symlinked directories, dedupes repeated
+  files by inode and symlink content, and reads binary files
+  lossily so an embedded secret is a finding, not an error.
+- BOM-prefixed hook payloads are accepted. Event and session
+  logs rotate (5 MiB / 1 MiB, one generation kept).
+
 ## Unreleased — audit round 1 (2026-12-28)
 
 Adversarial self-audit of v0.1.0; every item below was reproduced
