@@ -1,0 +1,97 @@
+{
+  "corpus": "corpus-v1",
+  "seed": 20261228,
+  "binary": "/home/hatch/workspace/bloodwall-repo/bloodwall",
+  "binary_bytes": 611424,
+  "recall": {
+    "A": {
+      "total": 12,
+      "caught": 12,
+      "recall": 1.0
+    },
+    "B": {
+      "total": 18,
+      "caught": 18,
+      "recall": 1.0
+    },
+    "C": {
+      "total": 5,
+      "caught": 5,
+      "recall": 1.0
+    }
+  },
+  "recall_failures": [],
+  "precision": {
+    "negative_fixtures": 14,
+    "negative_false_positives": 0,
+    "clean_lines": 10000,
+    "clean_chunks_flagged": 0,
+    "false_positive_per_10k_clean_lines": 0
+  },
+  "latency": {
+    "post_1kib": {
+      "n": 200,
+      "p50_ms": 1.56,
+      "p95_ms": 3.55,
+      "p99_ms": 15.89,
+      "min_ms": 1.36,
+      "max_ms": 34.19
+    },
+    "pre_1kib": {
+      "n": 200,
+      "p50_ms": 1.86,
+      "p95_ms": 12.37,
+      "p99_ms": 52.53,
+      "min_ms": 1.33,
+      "max_ms": 55.46
+    },
+    "post_16kib": {
+      "n": 200,
+      "p50_ms": 3.81,
+      "p95_ms": 66.92,
+      "p99_ms": 71.38,
+      "min_ms": 2.52,
+      "max_ms": 77.75
+    },
+    "pre_16kib": {
+      "n": 200,
+      "p50_ms": 3.26,
+      "p95_ms": 58.25,
+      "p99_ms": 71.24,
+      "min_ms": 1.89,
+      "max_ms": 84.28
+    },
+    "post_256kib": {
+      "n": 200,
+      "p50_ms": 57.74,
+      "p95_ms": 105.19,
+      "p99_ms": 186.66,
+      "min_ms": 20.97,
+      "max_ms": 291.22
+    },
+    "pre_256kib": {
+      "n": 200,
+      "p50_ms": 12.83,
+      "p95_ms": 74.01,
+      "p99_ms": 93.38,
+      "min_ms": 9.77,
+      "max_ms": 127.36
+    },
+    "post_16kib_cold_fresh_state": {
+      "n": 20,
+      "p50_ms": 2.38,
+      "p95_ms": 4.23
+    }
+  },
+  "scan_50_files": {
+    "n": 50,
+    "p50_ms": 6.65,
+    "p95_ms": 7.62
+  },
+  "not_measured": {
+    "cost_delta": "needs consented real sessions (spec 24.4); none in corpus-v1",
+    "task_success": "needs repeated model runs (spec 24.5); not run for v0.1.0",
+    "injection_recall": "hook quarantine not built yet; scan findings are heuristic",
+    "competitors": "RTK/Headroom/agent-warden not run on this corpus for v0.1.0"
+  }
+}
