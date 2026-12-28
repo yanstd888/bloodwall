@@ -1,0 +1,122 @@
+#!/bin/sh
+# bloodwall installer (Linux/macOS).
+#
+# Downloads a release binary plus SHA256SUMS.txt from
+# github.com/yanstd888/bloodwall, verifies the checksum, and
+# installs the binary as "bloodwall" in ~/.local/bin (override
+# with BLOODWALL_INSTALL_DIR). A checksum mismatch is a hard
+# failure: nothing is installed.
+#
+# Usage:
+#   sh install.sh [--init] [VERSION]
+#   BLOODWALL_VERSION=v0.3.0 sh install.sh
+#
+# VERSION defaults to the latest release. --init also runs
+# "bloodwall init" and "bloodwall doctor" after installing;
+# without it the script only prints those next steps.
+#
+# Read this script before piping it into a shell. That advice
+# applies to every installer, including this one.
+set -eu
+
+REPO="yanstd888/bloodwall"
+VERSION="${BLOODWALL_VERSION:-}"
+INSTALL_DIR="${BLOODWALL_INSTALL_DIR:-$HOME/.local/bin}"
+RUN_INIT=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --init) RUN_INIT=1 ;;
+    --help|-h)
+      echo "usage: sh install.sh [--init] [VERSION]"
+      echo "  VERSION like v0.3.0; default: latest release"
+      echo "  BLOODWALL_INSTALL_DIR overrides ~/.local/bin"
+      exit 0
+      ;;
+    v[0-9]*.[0-9]*.[0-9]*) VERSION="$arg" ;;
+    *)
+      echo "install.sh: unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+os="$(uname -s)"
+arch="$(uname -m)"
+case "$os/$arch" in
+  Linux/x86_64)          label="linux-x86_64" ;;
+  Linux/aarch64|Linux/arm64) label="linux-arm64" ;;
+  Darwin/arm64)          label="macos-arm64" ;;
+  *)
+    echo "install.sh: no bloodwall binary for $os/$arch" >&2
+    echo "supported: Linux x86_64/arm64, macOS arm64; Windows uses install.ps1" >&2
+    exit 1
+    ;;
+esac
+
+if [ -z "$VERSION" ]; then
+  # Resolve "latest" from the redirect, no API token needed.
+  latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+    "https://github.com/$REPO/releases/latest")"
+  VERSION="${latest_url##*/}"
+  case "$VERSION" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *)
+      echo "install.sh: could not resolve latest release ($latest_url)" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+asset="bloodwall-$VERSION-$label"
+base="https://github.com/$REPO/releases/download/$VERSION"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+echo "downloading $asset ($VERSION)"
+curl -fsSL -o "$tmp/$asset" "$base/$asset"
+curl -fsSL -o "$tmp/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+
+# Verify before anything touches the install dir.
+expected="$(awk -v a="$asset" '$2 == a {print $1}' "$tmp/SHA256SUMS.txt")"
+if [ -z "$expected" ]; then
+  echo "install.sh: $asset not listed in SHA256SUMS.txt; refusing" >&2
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+else
+  actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
+fi
+if [ "$actual" != "$expected" ]; then
+  echo "install.sh: CHECKSUM MISMATCH for $asset" >&2
+  echo "  expected $expected" >&2
+  echo "  actual   $actual" >&2
+  echo "nothing installed" >&2
+  exit 1
+fi
+echo "checksum ok"
+
+mkdir -p "$INSTALL_DIR"
+chmod +x "$tmp/$asset"
+mv "$tmp/$asset" "$INSTALL_DIR/bloodwall"
+echo "installed $INSTALL_DIR/bloodwall"
+"$INSTALL_DIR/bloodwall" version
+
+case ":$PATH:" in
+  *":$INSTALL_DIR:"*) ;;
+  *)
+    echo "note: $INSTALL_DIR is not on your PATH yet; add it, e.g.:"
+    echo "  export PATH=\"$INSTALL_DIR:\$PATH\""
+    ;;
+esac
+
+if [ "$RUN_INIT" -eq 1 ]; then
+  "$INSTALL_DIR/bloodwall" init
+  "$INSTALL_DIR/bloodwall" doctor
+else
+  echo "next steps:"
+  echo "  bloodwall init    # merge hooks into Claude Code settings (backup made)"
+  echo "  bloodwall doctor  # read-only wiring check"
+fi

@@ -47,7 +47,27 @@ through; oversized payloads are withheld, not passed.
 
 ## Install
 
-Download the binary for your platform (`linux-x86_64`,
+Linux/macOS, one line. The script downloads the release
+binary for your platform, verifies it against the release
+`SHA256SUMS.txt` (a mismatch installs nothing), and puts it
+in `~/.local/bin/bloodwall`. Read it before piping it into a
+shell; that advice applies to every installer, this one
+included. It lives in this repo as `install.sh`, and the
+pinned-version form is `sh install.sh v0.3.0`. Add `--init`
+if you also want it to merge the hooks and run `doctor`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
+bloodwall init    # merges hooks into Claude Code settings, with backup
+bloodwall doctor  # read-only check that everything is wired up
+```
+
+Windows (PowerShell): `install.ps1` in this repo does the
+same into `%LOCALAPPDATA%\Programs\bloodwall`, checksum
+first. Download it, read it, then `.\install.ps1`.
+
+Prefer doing it by hand? Download the binary for your
+platform (`linux-x86_64`,
 `linux-arm64`, `macos-arm64`, or `windows-x86_64.exe`) plus
 `SHA256SUMS.txt` from the release page. Verify the one file
 you downloaded. Releases from v0.3.1 on also carry a GitHub
