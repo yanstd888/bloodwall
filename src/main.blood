@@ -1,17 +1,18 @@
 namespace bloodwall
 
-// CLI shell. Steps 1-2 ship: version, help, and the Pre/PostToolUse hook.
-// init/scan/report/setup/doctor are named honestly as not
-// implemented in this build (exit 2) until their steps land.
+// CLI shell. Steps 1-3 ship: version, help, the Pre/PostToolUse
+// hook, scan (pre-install check + hash-pin), and report (measured
+// token classes + guard events). init/setup/doctor are named
+// honestly as not implemented in this build (exit 2).
 
 pub const VERSION: str = "0.1.0-dev"
 
 pub fn help_text() -> str {
-    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise.\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nNot implemented in this build yet: init, scan, report, setup, doctor.\nThey arrive in later MVP steps; calling one exits 2.\n\nLocal only. No account, no telemetry, no network.\n"
+    "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise.\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings, 2 on usage errors.\n  report [--days N] [--json] [--compare]\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml; no price is invented.\n  version    print version (supports --json)\n  help       this text (also --help, -h; no arguments prints help)\n\nNot implemented in this build yet: init, setup, doctor.\nThey arrive in later MVP steps; calling one exits 2.\n\nLocal only. No account, no telemetry, no network.\n"
 }
 
 pub fn not_implemented(cmd: str) -> str {
-    "bloodwall: '${cmd}' is not implemented in this build (steps 1-2: CLI + hook guard). Run 'bloodwall help'.\n"
+    "bloodwall: '${cmd}' is not implemented in this build (steps 1-3: hook guard, scan, report). Run 'bloodwall help'.\n"
 }
 
 pub fn unknown(cmd: str) -> str {
@@ -23,6 +24,8 @@ pub enum Action {
     Version,
     VersionJson,
     Hook,
+    Scan(Vec<str>),
+    Report(Vec<str>),
     NotImplemented(str),
     Unknown(str),
 }
@@ -59,7 +62,22 @@ pub fn parse(args: Vec<str>) -> Action {
             }
             return .Unknown(cmd.to_owned())
         }
-        if cmd == "init" || cmd == "scan" || cmd == "report" || cmd == "setup" || cmd == "doctor" {
+        if cmd == "scan" || cmd == "report" {
+            let rest: Vec<str> = []
+            let i: u64 = 1
+            while (i < args.len()) {
+                let item = args.get_view(i)
+                if item is .Some(value) {
+                    rest.push(value.to_owned())
+                }
+                i += 1
+            }
+            if cmd == "scan" {
+                return .Scan(rest)
+            }
+            return .Report(rest)
+        }
+        if cmd == "init" || cmd == "setup" || cmd == "doctor" {
             return .NotImplemented(cmd.to_owned())
         }
         return .Unknown(cmd.to_owned())
@@ -110,6 +128,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     if action is .Hook {
         return run_hook()
     }
+    if action is .Scan(scan_args) {
+        return run_scan(scan_args)
+    }
+    if action is .Report(report_args) {
+        return run_report(report_args)
+    }
     if action is .NotImplemented(cmd) {
         std.sys.Stdio.eprintln(not_implemented(cmd))
         return 2
@@ -121,6 +145,550 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     2
 }
 
+
+// ---- scan / report commands (step 3) ----
+
+fn relevant_file(path: str) -> bool {
+    let base = policy.basename(path)
+    if base == "SKILL.md" || base == "AGENTS.md" || base == ".mcp.json" || base == "settings.json" {
+        return true
+    }
+    path.ends_with(".json") || path.ends_with(".md") || path.ends_with(".toml") || path.ends_with(".txt")
+}
+
+fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    if depth > 3 {
+        return out
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .Some(entries) {
+        let i: u64 = 0
+        while (i < entries.len()) {
+            let entry = entries.get_view(i)
+            if entry is .Some(e) {
+                let child = "${dir}/${e.name}"
+                let sub: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
+                if sub is .Some(_) {
+                    if e.name != ".git" && e.name != "node_modules" {
+                        out = collect_files(child, depth + 1, move out)
+                    }
+                } else if relevant_file(child) {
+                    out.push(child)
+                }
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
+    listing is .Some(_)
+}
+
+fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let result = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text))
+    result is .Ok(_)
+}
+
+pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let json_out = false
+    let accept_pins = false
+    let paths: Vec<str> = []
+    let i: u64 = 0
+    while (i < args.len()) {
+        let arg_opt = args.get_view(i)
+        if arg_opt is .Some(arg) {
+            if arg == "--json" {
+                json_out = true
+            } else if arg == "--pin" || arg == "--accept-pins" {
+                accept_pins = true
+            } else if arg.starts_with("--") {
+                std.sys.Stdio.eprintln("bloodwall: unknown scan flag '${arg}'. Run 'bloodwall help'.")
+                return 2
+            } else {
+                paths.push(arg.to_owned())
+            }
+        }
+        i += 1
+    }
+    let files: Vec<str> = []
+    let missing: Vec<str> = []
+    if paths.len() == 0 {
+        let home = state.user_home()
+        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json", "${home}/.claude/settings.json"]
+        let c: u64 = 0
+        while (c < candidates.len()) {
+            let cand = candidates.get_view(c)
+            if cand is .Some(path) {
+                if state.read_opt(path.to_owned()) is .Some(_) {
+                    files.push(path.to_owned())
+                }
+            }
+            c += 1
+        }
+    } else {
+        let p: u64 = 0
+        while (p < paths.len()) {
+            let path_opt = paths.get_view(p)
+            if path_opt is .Some(path) {
+                if is_dir(path.to_owned()) {
+                    files = collect_files(path.to_owned(), 0, move files)
+                } else if state.read_opt(path.to_owned()) is .Some(_) {
+                    files.push(path.to_owned())
+                } else {
+                    missing.push(path.to_owned())
+                }
+            }
+            p += 1
+        }
+    }
+    if missing.len() > 0 {
+        let m: u64 = 0
+        while (m < missing.len()) {
+            let item = missing.get_view(m)
+            if item is .Some(path) {
+                std.sys.Stdio.eprintln("bloodwall: cannot read '${path}'")
+            }
+            m += 1
+        }
+        return 2
+    }
+    let home = state.home_dir()
+    state.ensure_dirs(home)
+    let pins: Vec<scan.Pin> = []
+    let pins_text = state.read_opt("${home}/pins.json")
+    if pins_text is .Some(text) {
+        pins = scan.pins_parse(text)
+    }
+    let pins_changed = false
+    let findings: Vec<scan.Finding> = []
+    let notes: Vec<str> = []
+    let f: u64 = 0
+    while (f < files.len()) {
+        let file_opt = files.get_view(f)
+        if file_opt is .Some(path) {
+            let text_opt = state.read_opt(path.to_owned())
+            if text_opt is .Some(text) {
+                let file_findings = scan.assess(path.to_owned(), text)
+                let file_has_high = false
+                let k: u64 = 0
+                while (k < file_findings.len()) {
+                    let item = file_findings.get_view(k)
+                    if item is .Some(finding) {
+                        if finding.severity == scan.HIGH {
+                            file_has_high = true
+                        }
+                        findings.push(scan.Finding {
+                            severity: finding.severity, kind: finding.kind.clone(),
+                            source: finding.source.clone(), detail: finding.detail.clone(),
+                        })
+                    }
+                    k += 1
+                }
+                // pin items: each MCP server, else the whole file
+                let items: Vec<str> = []
+                let item_ids: Vec<str> = []
+                let servers = scan.mcp_servers(text)
+                if servers.len() > 0 {
+                    let sidx: u64 = 0
+                    while (sidx < servers.len()) {
+                        let server = servers.get_view(sidx)
+                        if server is .Some(entry) {
+                            item_ids.push("mcp:${path}:${entry.name}")
+                            items.push(entry.canonical.clone())
+                        }
+                        sidx += 1
+                    }
+                } else {
+                    item_ids.push("file:${path}")
+                    items.push(text)
+                }
+                let item_idx: u64 = 0
+                while (item_idx < items.len()) {
+                    let id_opt = item_ids.get_view(item_idx)
+                    let canon_opt = items.get_view(item_idx)
+                    if id_opt is .Some(id) {
+                        if canon_opt is .Some(canon) {
+                            let hash = scan.pin_hash(canon.to_owned())
+                            let existing = scan.pin_lookup(pins, id.to_owned())
+                            if existing is .Some(old) {
+                                if old.hash != hash {
+                                    if accept_pins {
+                                        pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                        pins_changed = true
+                                        notes.push("pin accepted (changed): ${id}")
+                                    } else {
+                                        findings.push(scan.Finding {
+                                            severity: scan.HIGH, kind: "pin-changed", source: path.to_owned(),
+                                            detail: "${id} changed since it was pinned at ${old.pinned_at}; review the change, then re-run with --accept-pins to approve it",
+                                        })
+                                    }
+                                }
+                            } else if file_has_high && accept_pins == false {
+                                notes.push("not pinned (high findings present): ${id}")
+                            } else {
+                                pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                pins_changed = true
+                                notes.push("pinned: ${id}")
+                            }
+                        }
+                    }
+                    item_idx += 1
+                }
+            }
+        }
+        f += 1
+    }
+    if pins_changed {
+        if write_text_file("${home}/pins.json", scan.pins_render(pins)) == false {
+            std.sys.Stdio.eprintln("bloodwall: could not write ${home}/pins.json")
+            return 2
+        }
+    }
+    let high: u64 = 0
+    let medium: u64 = 0
+    let low_count: u64 = 0
+    let fi: u64 = 0
+    while (fi < findings.len()) {
+        let item = findings.get_view(fi)
+        if item is .Some(finding) {
+            if finding.severity == scan.HIGH {
+                high += 1
+            } else if finding.severity == scan.MEDIUM {
+                medium += 1
+            } else {
+                low_count += 1
+            }
+        }
+        fi += 1
+    }
+    if json_out {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"scanned\":[")
+        let sidx: u64 = 0
+        while (sidx < files.len()) {
+            let item = files.get_view(sidx)
+            if item is .Some(path) {
+                if sidx > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(path.to_owned())}\"")
+            }
+            sidx += 1
+        }
+        out.push_str("],\"findings\":[")
+        let fj: u64 = 0
+        while (fj < findings.len()) {
+            let item = findings.get_view(fj)
+            if item is .Some(finding) {
+                if fj > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("{\"severity\":\"${scan.severity_name(finding.severity)}\",\"kind\":\"${finding.kind}\",\"source\":\"${hook.json_escape(finding.source.clone())}\",\"detail\":\"${hook.json_escape(finding.detail.clone())}\"}")
+            }
+            fj += 1
+        }
+        out.push_str("],\"notes\":[")
+        let n: u64 = 0
+        while (n < notes.len()) {
+            let item = notes.get_view(n)
+            if item is .Some(note) {
+                if n > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(note.to_owned())}\"")
+            }
+            n += 1
+        }
+        out.push_str("],\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                if high + medium > 0 {
+                    return 1
+                }
+                return 0
+            }
+        }
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodwall scan: ${files.len()} file(s) scanned\n")
+    let sidx: u64 = 0
+    while (sidx < files.len()) {
+        let item = files.get_view(sidx)
+        if item is .Some(path) {
+            out.push_str("  scanned ${path}\n")
+        }
+        sidx += 1
+    }
+    if files.len() == 0 {
+        out.push_str("  nothing found to scan (looked for .mcp.json, SKILL.md, AGENTS.md, .claude/settings.json, ~/.claude/settings.json)\n")
+    }
+    let fj: u64 = 0
+    while (fj < findings.len()) {
+        let item = findings.get_view(fj)
+        if item is .Some(finding) {
+            out.push_str("[${scan.severity_name(finding.severity)}] ${finding.kind} ${finding.source}: ${finding.detail}\n")
+        }
+        fj += 1
+    }
+    let n: u64 = 0
+    while (n < notes.len()) {
+        let item = notes.get_view(n)
+        if item is .Some(note) {
+            out.push_str("note: ${note}\n")
+        }
+        n += 1
+    }
+    out.push_str("summary: ${high} high, ${medium} medium, ${low_count} low\n")
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            if high + medium > 0 {
+                return 1
+            }
+            return 0
+        }
+    }
+    2
+}
+
+fn collect_transcripts(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    if depth > 4 {
+        return out
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .Some(entries) {
+        let i: u64 = 0
+        while (i < entries.len()) {
+            let entry = entries.get_view(i)
+            if entry is .Some(e) {
+                let child = "${dir}/${e.name}"
+                let sub: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
+                if sub is .Some(_) {
+                    out = collect_transcripts(child, depth + 1, move out)
+                } else if child.ends_with(".jsonl") {
+                    out.push(child)
+                }
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let json_out = false
+    let compare = false
+    let days: u64 = 0
+    let i: u64 = 0
+    while (i < args.len()) {
+        let arg_opt = args.get_view(i)
+        if arg_opt is .Some(arg) {
+            if arg == "--json" {
+                json_out = true
+            } else if arg == "--compare" {
+                compare = true
+            } else if arg == "--days" {
+                if i + 1 >= args.len() {
+                    std.sys.Stdio.eprintln("bloodwall: --days needs a number")
+                    return 2
+                }
+                let value_opt = args.get_view(i + 1)
+                if value_opt is .Some(value) {
+                    let parsed: Option<u64> = try std.num.parse_u64(value.to_owned())
+                    if parsed is .Some(n) {
+                        days = n
+                    } else {
+                        std.sys.Stdio.eprintln("bloodwall: --days needs a number, got '${value}'")
+                        return 2
+                    }
+                }
+                i += 1
+            } else {
+                std.sys.Stdio.eprintln("bloodwall: unknown report flag '${arg}'. Run 'bloodwall help'.")
+                return 2
+            }
+        }
+        i += 1
+    }
+    let home = state.home_dir()
+    let today = state.now_iso()[0..10].clone()
+    let cutoff = report.cutoff_date(today, days)
+    // events
+    let events_text = ""
+    let events_opt = state.read_opt("${home}/events.jsonl")
+    if events_opt is .Some(text) {
+        events_text = text
+    }
+    let summary = report.summarize_events(events_text, cutoff)
+    // transcripts
+    let transcript_root = ""
+    let override = std.sys.Env.var("BLOODWALL_TRANSCRIPTS")
+    if override is .Some(dir) {
+        transcript_root = dir
+    } else {
+        let config_dir = std.sys.Env.var("CLAUDE_CONFIG_DIR")
+        if config_dir is .Some(dir) {
+            transcript_root = "${dir}/projects"
+        } else {
+            transcript_root = "${state.user_home()}/.claude/projects"
+        }
+    }
+    let transcript_files: Vec<str> = []
+    transcript_files = collect_transcripts(transcript_root, 0, move transcript_files)
+    let totals = report.empty_totals()
+    let sessions_with_usage: u64 = 0
+    let t: u64 = 0
+    while (t < transcript_files.len()) {
+        let file_opt = transcript_files.get_view(t)
+        if file_opt is .Some(path) {
+            let text_opt = state.read_opt(path.to_owned())
+            if text_opt is .Some(text) {
+                let before = totals.seen_ids.len()
+                totals = report.add_transcript(totals, text, cutoff)
+                if totals.seen_ids.len() > before {
+                    sessions_with_usage += 1
+                }
+            }
+        }
+        t += 1
+    }
+    // prices (user table only)
+    let prices: Vec<report.Price> = []
+    let prices_opt = state.read_opt("${home}/prices.toml")
+    if prices_opt is .Some(text) {
+        prices = report.parse_prices(text)
+    }
+    let window_label = if days == 0 { "all recorded time" } else { "last ${days} day(s), from ${cutoff} (UTC date boundary)" }
+    if json_out {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"window\":\"${window_label}\",\"label\":\"measured\",\"transcript_files\":${transcript_files.len()},\"sessions_with_usage\":${sessions_with_usage},\"models\":[")
+        let m: u64 = 0
+        while (m < totals.models.len()) {
+            let entry = totals.models.get_view(m)
+            if entry is .Some(u) {
+                if m > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("{\"model\":\"${hook.json_escape(u.model.clone())}\",\"responses\":${u.responses},\"input\":${u.input},\"cache_write_5m\":${u.cache_write_5m},\"cache_write_1h\":${u.cache_write_1h},\"cache_write_unsplit\":${u.cache_write_unsplit},\"cache_read\":${u.cache_read},\"output\":${u.output}")
+                let price_opt = report.price_for(prices, u.model.clone(), today)
+                if price_opt is .Some(price) {
+                    let usage = report.Usage { model: u.model.clone(), input: u.input, cache_write_5m: u.cache_write_5m, cache_write_1h: u.cache_write_1h, cache_write_unsplit: u.cache_write_unsplit, cache_read: u.cache_read, output: u.output, responses: u.responses }
+                    out.push_str(",\"cost_micro_usd\":${report.cost_micro_usd(usage, price)},\"cost_label\":\"measured\",\"price_effective_from\":\"${price.effective_from}\",\"price_source\":\"${hook.json_escape(price.source)}\"")
+                } else {
+                    out.push_str(",\"cost_micro_usd\":null,\"cost_label\":\"unknown (no dated price row)\"")
+                }
+                out.push_str("}")
+            }
+            m += 1
+        }
+        out.push_str("],\"events\":{\"total\":${summary.total_events},\"redact_total\":${summary.redact_total},\"redact_kinds\":{")
+        let k: u64 = 0
+        while (k < summary.redact_kinds.len()) {
+            let kind_opt = summary.redact_kinds.get_view(k)
+            let count_opt = summary.redact_kind_counts.get_view(k)
+            if kind_opt is .Some(kind) {
+                if count_opt is .Some(count) {
+                    if k > 0 {
+                        out.push_str(",")
+                    }
+                    out.push_str("\"${kind}\":${count}")
+                }
+            }
+            k += 1
+        }
+        out.push_str("},\"deny\":${summary.deny},\"ask\":${summary.ask},\"loop_stop\":${summary.loop_stop},\"budget_warn\":${summary.budget_warn},\"budget_stop\":${summary.budget_stop},\"shape_unknown\":${summary.shape_unknown}},\"warnings\":{\"broken_transcript_lines\":${totals.broken_lines},\"broken_event_lines\":${summary.broken_lines},\"cache_split_warnings\":${totals.cache_split_warnings},\"synthetic_skipped\":${totals.synthetic_skipped}}")
+        if compare {
+            out.push_str(",\"compare\":{\"computed\":false,\"reason\":\"SUPERTOKEN sells time-quota packages/token packs, not a per-token price; without dated package terms mapped to this usage, no honest comparison number exists yet\"}")
+        }
+        out.push_str("}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                return 0
+            }
+        }
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodwall report (${window_label})\n")
+    out.push_str("tokens: measured from Claude Code transcripts (${transcript_files.len()} file(s), ${sessions_with_usage} with usage in window)\n")
+    if totals.models.len() == 0 {
+        out.push_str("  no transcript usage found; token figures are unavailable, not estimated\n")
+    }
+    let grand_total: u64 = 0
+    let grand_cost: u64 = 0
+    let any_cost = false
+    let m: u64 = 0
+    while (m < totals.models.len()) {
+        let entry = totals.models.get_view(m)
+        if entry is .Some(u) {
+            let usage = report.Usage { model: u.model.clone(), input: u.input, cache_write_5m: u.cache_write_5m, cache_write_1h: u.cache_write_1h, cache_write_unsplit: u.cache_write_unsplit, cache_read: u.cache_read, output: u.output, responses: u.responses }
+            grand_total += report.usage_total(usage)
+            out.push_str("  ${u.model}: ${u.responses} response(s)\n")
+            out.push_str("    input ${u.input} | cache write 5m ${u.cache_write_5m} | cache write 1h ${u.cache_write_1h} | cache write unsplit ${u.cache_write_unsplit} | cache read ${u.cache_read} | output ${u.output}\n")
+            let price_opt = report.price_for(prices, u.model.clone(), today)
+            if price_opt is .Some(price) {
+                let cost = report.cost_micro_usd(usage, price)
+                grand_cost += cost
+                any_cost = true
+                out.push_str("    cost ${report.format_usd(cost)} (measured; price row effective ${price.effective_from}, source ${price.source}; unsplit cache write priced at 5m rate)\n")
+            } else {
+                out.push_str("    cost unknown: no dated price row for this model in ${home}/prices.toml (tokens only, no price invented)\n")
+            }
+        }
+        m += 1
+    }
+    if totals.models.len() > 0 {
+        out.push_str("  total measured tokens: ${grand_total}\n")
+        if any_cost {
+            out.push_str("  total measured cost (priced models only): ${report.format_usd(grand_cost)}\n")
+        }
+    }
+    out.push_str("guard events (measured): ${summary.total_events} total\n")
+    out.push_str("  secrets redacted: ${summary.redact_total}")
+    if summary.redact_kinds.len() > 0 {
+        out.push_str(" (")
+        let k: u64 = 0
+        while (k < summary.redact_kinds.len()) {
+            let kind_opt = summary.redact_kinds.get_view(k)
+            let count_opt = summary.redact_kind_counts.get_view(k)
+            if kind_opt is .Some(kind) {
+                if count_opt is .Some(count) {
+                    if k > 0 {
+                        out.push_str(", ")
+                    }
+                    out.push_str("${kind} ${count}")
+                }
+            }
+            k += 1
+        }
+        out.push_str(")")
+    }
+    out.push_str("\n  deny ${summary.deny} | ask ${summary.ask} | loop stopped ${summary.loop_stop} | budget warn ${summary.budget_warn} | budget stop ${summary.budget_stop} | unknown shape ${summary.shape_unknown}\n")
+    if totals.broken_lines + summary.broken_lines + totals.cache_split_warnings > 0 {
+        out.push_str("warnings: ${totals.broken_lines} broken transcript line(s), ${summary.broken_lines} broken event line(s), ${totals.cache_split_warnings} cache-split inconsistency(ies) skipped or reconciled\n")
+    }
+    if compare {
+        out.push_str("compare: not computed. SUPERTOKEN sells time-quota packages/token packs, not a per-token price; without dated package terms mapped to this measured usage, an honest comparison number does not exist yet. 9RouterX is a local gateway with no token price of its own.\n")
+    }
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            return 0
+        }
+    }
+    2
+}
+
 test "cli parse" {
     assert parse([]) is .Help
     assert parse(["help"]) is .Help
@@ -128,9 +696,10 @@ test "cli parse" {
     assert parse(["version"]) is .Version
     assert parse(["version", "--json"]) is .VersionJson
     assert parse(["hook"]) is .Hook
-    assert parse(["scan"]) is .NotImplemented(_)
+    assert parse(["scan"]) is .Scan(_)
+    assert parse(["scan", "--json", "x"]) is .Scan(_)
     assert parse(["init", "--project"]) is .NotImplemented(_)
-    assert parse(["report", "--days", "7"]) is .NotImplemented(_)
+    assert parse(["report", "--days", "7"]) is .Report(_)
     assert parse(["setup"]) is .NotImplemented(_)
     assert parse(["doctor"]) is .NotImplemented(_)
     assert parse(["frobnicate"]) is .Unknown(_)
@@ -140,6 +709,6 @@ test "cli parse" {
 
 test "cli texts are honest" {
     assert help_text().contains("Not implemented in this build yet")
-    assert not_implemented("scan").contains("not implemented in this build")
+    assert not_implemented("init").contains("not implemented in this build")
     assert unknown("xyz").contains("unknown command")
 }

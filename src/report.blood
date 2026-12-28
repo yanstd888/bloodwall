@@ -1,0 +1,525 @@
+namespace bloodwall.report
+
+// Honest accounting (pure: transcript/events text in, totals out).
+// Token classes are never merged: input, cache write 5m, cache
+// write 1h, cache write unsplit (old transcripts), cache read, and
+// output (thinking already included, never added again). Dedupe by
+// message.id across lines and files, skip <synthetic> models, skip
+// broken lines with a warning count. Money is integer micro-USD and
+// only computed from a dated price table the user supplies; no
+// price is invented and an unknown model reports tokens with cost
+// unknown (spec 12, 21.8, 25).
+
+pub struct Usage {
+    pub model: str
+    pub input: u64
+    pub cache_write_5m: u64
+    pub cache_write_1h: u64
+    pub cache_write_unsplit: u64
+    pub cache_read: u64
+    pub output: u64
+    pub responses: u64
+}
+
+pub struct Totals {
+    pub models: Vec<Usage>
+    pub seen_ids: Vec<str>
+    pub broken_lines: u64
+    pub cache_split_warnings: u64
+    pub synthetic_skipped: u64
+}
+
+pub fn empty_totals() -> Totals {
+    Totals { models: [], seen_ids: [], broken_lines: 0, cache_split_warnings: 0, synthetic_skipped: 0 }
+}
+
+fn int_after(line: str, needle: str) -> u64 {
+    let found = try line.find(needle)
+    if found is .Ok(at) {
+        let i = at + needle.len()
+        while (i < line.len() && (line.byte(i) == 32 || line.byte(i) == 58)) {
+            i += 1
+        }
+        let value: u64 = 0
+        let digits = false
+        while (i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57) {
+            value = value * 10 + (line.byte(i) - 48).to_u64()
+            digits = true
+            i += 1
+        }
+        if digits {
+            return value
+        }
+    }
+    0
+}
+
+fn string_after(line: str, needle: str) -> str {
+    let found = try line.find(needle)
+    if found is .Ok(at) {
+        let i = at + needle.len()
+        let j = i
+        while (j < line.len() && line.byte(j) != 34) {
+            j += 1
+        }
+        if j > i {
+            return line[i..j].clone()
+        }
+    }
+    ""
+}
+
+fn id_seen(totals: Totals, id: str) -> bool {
+    let i: u64 = 0
+    while (i < totals.seen_ids.len()) {
+        let prev = totals.seen_ids.get_view(i)
+        if prev is .Some(p) {
+            if p == id {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn model_index(totals: Totals, model: str) -> Option<u64> {
+    let i: u64 = 0
+    while (i < totals.models.len()) {
+        let entry = totals.models.get_view(i)
+        if entry is .Some(u) {
+            if u.model == model {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+// Add one transcript file's text. cutoff_date is "YYYY-MM-DD" or ""
+// for no filter; lines carry an ISO timestamp, compared lexically
+// by date prefix (day boundary label is the caller's to state).
+pub fn add_transcript(move totals: Totals, text: str, cutoff_date: str) -> Totals {
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let line_opt = lines.get_view(i)
+        if line_opt is .Some(raw) {
+            let line = raw.to_owned()
+            let trimmed = line.trim()
+            if trimmed.len() > 0 {
+                if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
+                    totals.broken_lines += 1
+                } else if line.contains("\"usage\"") {
+                    let stamp = string_after(line, "\"timestamp\":\"")
+                    let in_range = cutoff_date.len() == 0 || stamp.len() < 10 || stamp[0..10] >= cutoff_date
+                    if in_range {
+                        let model = string_after(line, "\"model\":\"")
+                        if model == "<synthetic>" {
+                            totals.synthetic_skipped += 1
+                        } else {
+                            let id = string_after(line, "\"id\":\"")
+                            let duplicate = id.len() > 0 && id_seen(totals, id)
+                            if duplicate == false {
+                                if id.len() > 0 {
+                                    totals.seen_ids.push(id)
+                                }
+                                let name = if model.len() > 0 { model } else { "unknown" }
+                                let cache_total = int_after(line, "\"cache_creation_input_tokens\"")
+                                let write_5m = int_after(line, "\"ephemeral_5m_input_tokens\"")
+                                let write_1h = int_after(line, "\"ephemeral_1h_input_tokens\"")
+                                let unsplit: u64 = 0
+                                if write_5m + write_1h == 0 {
+                                    unsplit = cache_total
+                                } else if write_5m + write_1h < cache_total {
+                                    unsplit = cache_total - write_5m - write_1h
+                                } else if write_5m + write_1h > cache_total && cache_total > 0 {
+                                    // old transcripts: split can exceed total;
+                                    // keep the split, warn, do not double count
+                                    totals.cache_split_warnings += 1
+                                }
+                                let idx_opt = model_index(totals, name)
+                                let idx: u64 = 0
+                                if idx_opt is .Some(found) {
+                                    idx = found
+                                } else {
+                                    totals.models.push(Usage {
+                                        model: name.clone(), input: 0, cache_write_5m: 0,
+                                        cache_write_1h: 0, cache_write_unsplit: 0,
+                                        cache_read: 0, output: 0, responses: 0,
+                                    })
+                                    idx = totals.models.len() - 1
+                                }
+                                totals.models[idx].input += int_after(line, "\"input_tokens\"")
+                                totals.models[idx].cache_write_5m += write_5m
+                                totals.models[idx].cache_write_1h += write_1h
+                                totals.models[idx].cache_write_unsplit += unsplit
+                                totals.models[idx].cache_read += int_after(line, "\"cache_read_input_tokens\"")
+                                totals.models[idx].output += int_after(line, "\"output_tokens\"")
+                                totals.models[idx].responses += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    totals
+}
+
+pub fn usage_total(u: Usage) -> u64 {
+    u.input + u.cache_write_5m + u.cache_write_1h + u.cache_write_unsplit + u.cache_read + u.output
+}
+
+// ---- events summary ----
+
+pub struct EventSummary {
+    pub redact_total: u64
+    pub redact_kinds: Vec<str>
+    pub redact_kind_counts: Vec<u64>
+    pub deny: u64
+    pub ask: u64
+    pub loop_stop: u64
+    pub budget_warn: u64
+    pub budget_stop: u64
+    pub shape_unknown: u64
+    pub broken_lines: u64
+    pub total_events: u64
+}
+
+pub fn summarize_events(text: str, cutoff_date: str) -> EventSummary {
+    let summary = EventSummary {
+        redact_total: 0, redact_kinds: [], redact_kind_counts: [],
+        deny: 0, ask: 0, loop_stop: 0, budget_warn: 0, budget_stop: 0,
+        shape_unknown: 0, broken_lines: 0, total_events: 0,
+    }
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let line_opt = lines.get_view(i)
+        if line_opt is .Some(raw) {
+            let line = raw.to_owned()
+            let trimmed = line.trim()
+            if trimmed.len() > 0 {
+                if trimmed.byte(0) != 123 || trimmed.byte(trimmed.len() - 1) != 125 {
+                    summary.broken_lines += 1
+                } else {
+                    let stamp = string_after(line, "\"ts\":\"")
+                    let in_range = cutoff_date.len() == 0 || stamp.len() < 10 || stamp[0..10] >= cutoff_date
+                    if in_range {
+                        let event = string_after(line, "\"event\":\"")
+                        if event.len() > 0 {
+                            summary.total_events += 1
+                            if event == "redact" {
+                                let kind_field = string_after(line, "\"kind\":\"")
+                                let kinds = kind_field.split(",")
+                                let k: u64 = 0
+                                while (k < kinds.len()) {
+                                    let kind_opt = kinds.get_view(k)
+                                    if kind_opt is .Some(kind) {
+                                        if kind.len() > 0 {
+                                            summary.redact_total += 1
+                                            let found = false
+                                            let j: u64 = 0
+                                            while (j < summary.redact_kinds.len()) {
+                                                let prev = summary.redact_kinds.get_view(j)
+                                                if prev is .Some(p) {
+                                                    if p == kind {
+                                                        summary.redact_kind_counts[j] += 1
+                                                        found = true
+                                                    }
+                                                }
+                                                j += 1
+                                            }
+                                            if found == false {
+                                                summary.redact_kinds.push(kind.to_owned())
+                                                summary.redact_kind_counts.push(1)
+                                            }
+                                        }
+                                    }
+                                    k += 1
+                                }
+                            } else if event == "deny" {
+                                summary.deny += 1
+                            } else if event == "ask" {
+                                summary.ask += 1
+                            } else if event == "loop_stop" {
+                                summary.loop_stop += 1
+                            } else if event == "budget_warn" {
+                                summary.budget_warn += 1
+                            } else if event == "budget_stop" {
+                                summary.budget_stop += 1
+                            } else if event == "shape_unknown" {
+                                summary.shape_unknown += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    summary
+}
+
+// ---- dated price table (user-supplied; never invented) ----
+
+pub struct Price {
+    pub model: str
+    pub effective_from: str
+    pub source: str
+    pub input: u64
+    pub cache_write_5m: u64
+    pub cache_write_1h: u64
+    pub cache_read: u64
+    pub output: u64
+}
+
+fn toml_string(line: str) -> str {
+    let first = try line.find("\"")
+    if first is .Ok(at) {
+        let rest = line[at + 1..line.len()]
+        let second = try rest.find("\"")
+        if second is .Ok(end) {
+            return rest[0..end].clone()
+        }
+    }
+    ""
+}
+
+fn toml_int(line: str) -> u64 {
+    let eq = try line.find("=")
+    if eq is .Ok(at) {
+        let value = line[at + 1..line.len()].trim()
+        let parsed: Option<u64> = try std.num.parse_u64(value)
+        if parsed is .Some(n) {
+            return n
+        }
+    }
+    0
+}
+
+// Parse prices.toml blocks ([[price]] ...). Schema: spec 25.4.
+pub fn parse_prices(text: str) -> Vec<Price> {
+    let prices: Vec<Price> = []
+    let current = Price { model: "", effective_from: "", source: "", input: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0, output: 0 }
+    let in_block = false
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let line_opt = lines.get_view(i)
+        if line_opt is .Some(raw) {
+            let line = raw.to_owned().trim()
+            if line == "[[price]]" {
+                if in_block && current.model.len() > 0 {
+                    prices.push(current)
+                }
+                current = Price { model: "", effective_from: "", source: "", input: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0, output: 0 }
+                in_block = true
+            } else if in_block {
+                if line.starts_with("model") {
+                    current.model = toml_string(line)
+                } else if line.starts_with("effective_from") {
+                    current.effective_from = toml_string(line)
+                } else if line.starts_with("source") {
+                    current.source = toml_string(line)
+                } else if line.starts_with("input_micro_usd_per_1m") {
+                    current.input = toml_int(line)
+                } else if line.starts_with("cache_write_5m_micro_usd_per_1m") {
+                    current.cache_write_5m = toml_int(line)
+                } else if line.starts_with("cache_write_1h_micro_usd_per_1m") {
+                    current.cache_write_1h = toml_int(line)
+                } else if line.starts_with("cache_read_micro_usd_per_1m") {
+                    current.cache_read = toml_int(line)
+                } else if line.starts_with("output_micro_usd_per_1m") {
+                    current.output = toml_int(line)
+                }
+            }
+        }
+        i += 1
+    }
+    if in_block && current.model.len() > 0 {
+        prices.push(current)
+    }
+    prices
+}
+
+// Latest price row effective on or before today ("YYYY-MM-DD").
+pub fn price_for(prices: Vec<Price>, model: str, today: str) -> Option<Price> {
+    let best = Price { model: "", effective_from: "", source: "", input: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0, output: 0 }
+    let found = false
+    let i: u64 = 0
+    while (i < prices.len()) {
+        let entry = prices.get_view(i)
+        if entry is .Some(p) {
+            if p.model == model && p.effective_from <= today {
+                if found == false || p.effective_from >= best.effective_from {
+                    best = Price {
+                        model: p.model.clone(), effective_from: p.effective_from.clone(),
+                        source: p.source.clone(), input: p.input,
+                        cache_write_5m: p.cache_write_5m, cache_write_1h: p.cache_write_1h,
+                        cache_read: p.cache_read, output: p.output,
+                    }
+                    found = true
+                }
+            }
+        }
+        i += 1
+    }
+    if found {
+        return .Some(best)
+    }
+    .None
+}
+
+// Integer micro-USD, half-up once at the total. Unsplit cache write
+// is priced at the 5m rate; the caller labels that assumption.
+pub fn cost_micro_usd(u: Usage, p: Price) -> u64 {
+    let numerator = u.input * p.input
+        + (u.cache_write_5m + u.cache_write_unsplit) * p.cache_write_5m
+        + u.cache_write_1h * p.cache_write_1h
+        + u.cache_read * p.cache_read
+        + u.output * p.output
+    (numerator + 500000) / 1000000
+}
+
+pub fn format_usd(micro: u64) -> str {
+    let dollars = micro / 1000000
+    let cents = (micro % 1000000 + 5000) / 10000
+    let adjusted_dollars = dollars
+    if cents == 100 {
+        adjusted_dollars += 1
+        cents = 0
+    }
+    let cents_text = if cents < 10 { "0${cents}" } else { "${cents}" }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(36)
+    out.push_str("${adjusted_dollars}.${cents_text}")
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    ""
+}
+
+// ---- civil date helpers for --days cutoff (UTC date label) ----
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = if yy >= 0 { yy } else { yy - 399 } / 400
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z_in: i64) -> str {
+    let z = z_in + 719468
+    let era = if z >= 0 { z } else { z - 146096 } / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    let mm = if m < 10 { "0${m}" } else { "${m}" }
+    let dd = if d < 10 { "0${d}" } else { "${d}" }
+    "${year}-${mm}-${dd}"
+}
+
+fn parse_date_part(s: str, at: u64, len: u64) -> i64 {
+    let value: i64 = 0
+    let i: u64 = 0
+    while (i < len && at + i < s.len()) {
+        let b = s.byte(at + i)
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b - 48).to_i64()
+        }
+        i += 1
+    }
+    value
+}
+
+// Cutoff date = today - (days-1), inclusive window. "" if days == 0.
+pub fn cutoff_date(today: str, days: u64) -> str {
+    if days == 0 || today.len() < 10 {
+        return ""
+    }
+    let y = parse_date_part(today, 0, 4)
+    let m = parse_date_part(today, 5, 2)
+    let d = parse_date_part(today, 8, 2)
+    civil_from_days(days_from_civil(y, m, d) - (days - 1).to_i64())
+}
+
+test "report usage classes dedupe synthetic cache split" {
+    let text = "{\"timestamp\":\"2026-12-28T01:00:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":2000,\"cache_creation_input_tokens\":15000,\"cache_creation\":{\"ephemeral_5m_input_tokens\":10000,\"ephemeral_1h_input_tokens\":5000},\"cache_read_input_tokens\":400000,\"output_tokens\":3000}}}\n{\"timestamp\":\"2026-12-28T01:00:01Z\",\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":2000,\"cache_creation_input_tokens\":15000,\"cache_read_input_tokens\":400000,\"output_tokens\":3000}}}\n{\"message\":{\"id\":\"m2\",\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":999,\"output_tokens\":999}}}\n{\"message\":{\"id\":\"m3\",\"model\":\"model-b\",\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":7,\"output_tokens\":2}}}\nnot json\n{\"truncated\":"
+    let totals = add_transcript(empty_totals(), text, "")
+    assert totals.models.len() == 2
+    assert totals.synthetic_skipped == 1
+    assert totals.broken_lines == 2
+    let first = totals.models.get_view(0)
+    if first is .Some(u) {
+        assert u.input == 2000
+        assert u.cache_write_5m == 10000
+        assert u.cache_write_1h == 5000
+        assert u.cache_write_unsplit == 0
+        assert u.cache_read == 400000
+        assert u.output == 3000
+        assert u.responses == 1
+    }
+    let second = totals.models.get_view(1)
+    if second is .Some(u) {
+        assert u.cache_write_unsplit == 7
+    }
+    // dedupe across files: same id in a second transcript adds nothing
+    let again = add_transcript(totals, text, "")
+    let first_again = again.models.get_view(0)
+    if first_again is .Some(u) {
+        assert u.responses == 1
+        assert u.input == 2000
+    }
+    // cutoff filters old lines
+    let filtered = add_transcript(empty_totals(), text, "2026-12-29")
+    assert filtered.models.len() == 1
+}
+
+test "report events summary" {
+    let text = "{\"ts\":\"2026-12-28T00:00:00Z\",\"event\":\"redact\",\"kind\":\"stripe-secret-key,github-token\"}\n{\"ts\":\"2026-12-28T00:01:00Z\",\"event\":\"redact\",\"kind\":\"stripe-secret-key\"}\n{\"ts\":\"2026-12-20T00:00:00Z\",\"event\":\"deny\",\"kind\":\"credential-path\"}\n{\"ts\":\"2026-12-28T00:02:00Z\",\"event\":\"loop_stop\",\"kind\":\"identical-calls\"}\nbroken"
+    let summary = summarize_events(text, "2026-12-22")
+    assert summary.redact_total == 3
+    assert summary.deny == 0
+    assert summary.loop_stop == 1
+    assert summary.broken_lines == 1
+    assert summary.redact_kinds.len() == 2
+    let all = summarize_events(text, "")
+    assert all.deny == 1
+}
+
+test "report price table dated and cost integer" {
+    let table = "[[price]]\nmodel = \"model-a\"\neffective_from = \"2026-01-01\"\nsource = \"https://example.com/pricing\"\ninput_micro_usd_per_1m = 3000000\ncache_write_5m_micro_usd_per_1m = 3750000\ncache_write_1h_micro_usd_per_1m = 6000000\ncache_read_micro_usd_per_1m = 300000\noutput_micro_usd_per_1m = 15000000\n[[price]]\nmodel = \"model-a\"\neffective_from = \"2027-01-01\"\nsource = \"https://example.com/pricing2\"\ninput_micro_usd_per_1m = 1\n"
+    let prices = parse_prices(table)
+    assert prices.len() == 2
+    let chosen = price_for(prices, "model-a", "2026-12-28")
+    assert chosen is .Some(_)
+    if chosen is .Some(p) {
+        assert p.input == 3000000
+        let usage = Usage { model: "model-a", input: 2000, cache_write_5m: 15000, cache_write_1h: 0, cache_write_unsplit: 0, cache_read: 400000, output: 3000, responses: 1 }
+        // spec 25.1 worked example: $0.22725 -> 227250 micro
+        assert cost_micro_usd(usage, p) == 227250
+        assert format_usd(227250) == "$0.23"
+    }
+    assert price_for(prices, "unknown-model", "2026-12-28") is .None
+}
+
+test "report cutoff date math" {
+    assert cutoff_date("2026-12-28", 1) == "2026-12-28"
+    assert cutoff_date("2026-12-28", 7) == "2026-12-22"
+    assert cutoff_date("2027-01-05", 10) == "2026-12-27"
+    assert cutoff_date("2026-03-01", 2) == "2026-02-28"
+    assert cutoff_date("2026-12-28", 0) == ""
+}

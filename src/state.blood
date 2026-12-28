@@ -20,7 +20,7 @@ pub fn home_dir() -> str needs { std.sys.Env } {
     ".bloodwall"
 }
 
-fn user_home() -> str needs { std.sys.Env } {
+pub fn user_home() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME")
     if home is .Some(dir) {
         return dir
@@ -28,7 +28,7 @@ fn user_home() -> str needs { std.sys.Env } {
     ""
 }
 
-fn read_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+pub fn read_opt(path: str) -> Option<str> needs { std.sys.Fs } {
     let result: Option<str> = try std.sys.Fs.read_text(path)
     if result is .Some(text) {
         return .Some(text)
@@ -49,7 +49,7 @@ fn append_line(path: str, line: str) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move fd)
 }
 
-fn ensure_dirs(home: str) needs { std.sys.Fs } {
+pub fn ensure_dirs(home: str) needs { std.sys.Fs } {
     let made = try std.sys.Fs.make_dir_all(home)
     if made is .Ok(_) {
         let sessions = try std.sys.Fs.make_dir_all("${home}/sessions")
@@ -59,7 +59,7 @@ fn ensure_dirs(home: str) needs { std.sys.Fs } {
     }
 }
 
-fn now_iso() -> str needs { std.sys.Clock } {
+pub fn now_iso() -> str needs { std.sys.Clock } {
     let wall = std.sys.Clock.wall()
     let dt = std.time.at_offset(wall, 0)
     std.time.format_civil(dt, "%Y-%m-%dT%H:%M:%SZ")
