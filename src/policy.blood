@@ -263,7 +263,7 @@ pub fn classify_path(normalized: str) -> u64 {
     if base.starts_with("id_") && base.ends_with(".pub") {
         return 0
     }
-    if base.starts_with(".env") {
+    if base.starts_with(".env") || (base.ends_with(".env") && base.contains("=") == false) {
         return 2
     }
     if has_segment(cleaned, ".ssh") || has_segment(cleaned, ".gnupg") {
@@ -293,7 +293,7 @@ pub fn classify_path(normalized: str) -> u64 {
     0
 }
 
-fn path_allowed(normalized: str, cfg: Config) -> bool {
+pub fn path_allowed(normalized: str, cfg: Config) -> bool {
     let i: u64 = 0
     while (i < cfg.allow_paths.len()) {
         let p = cfg.allow_paths.get_view(i)
@@ -746,6 +746,68 @@ fn token_might_be_credential(token: str) -> bool {
 
 pub fn decide_bash(command: str, cwd: str, home: str, cfg: Config) -> Decision {
     decide_bash_depth(command, cwd, home, cfg, 0)
+}
+
+// Paths a bash command would actually read, for symlink-target
+// resolution in the state layer (audit round 3, BW3-04): reader
+// programs' file arguments and explicit =/@ references, recursing
+// into shell -c. Mentioning a path in echo is not a read.
+pub fn bash_reader_paths(command: str) -> Vec<str> {
+    bash_reader_paths_depth(command, 0)
+}
+
+fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed = tokenize(command)
+    if parsed.ok == false {
+        return out
+    }
+    let i: u64 = 0
+    while (i < parsed.segments.len()) {
+        let seg_opt = parsed.segments.get_view(i)
+        if seg_opt is .Some(seg) {
+            let program = program_name(seg)
+            if is_shell(program) && depth < 3 {
+                let j: u64 = 0
+                while (j + 1 < seg.tokens.len()) {
+                    let t = seg.tokens.get_cloned(j)
+                    if t is .Some(token) {
+                        if token == "-c" || token == "-lc" || token == "-ec" {
+                            let inner_opt = seg.tokens.get_cloned(j + 1)
+                            if inner_opt is .Some(inner) {
+                                let nested = bash_reader_paths_depth(inner, depth + 1)
+                                let k: u64 = 0
+                                while (k < nested.len()) {
+                                    let p = nested.get_cloned(k)
+                                    if p is .Some(path) {
+                                        out.push(path)
+                                    }
+                                    k += 1
+                                }
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+            let reader = is_reader(program) || program == "curl" || program == "wget"
+            let j: u64 = 0
+            while (j < seg.tokens.len()) {
+                let t = seg.tokens.get_cloned(j)
+                if t is .Some(token) {
+                    let ref_path = explicit_ref(token)
+                    if ref_path.len() > 0 && token.contains("=") && (token.starts_with("-") || token.contains("=@") || program == "dd" || program == "curl" || program == "wget") {
+                        out.push(ref_path)
+                    } else if reader && token.starts_with("-") == false && token != program && token != ">" && token != "<" {
+                        out.push(token)
+                    }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    out
 }
 
 fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64) -> Decision {
