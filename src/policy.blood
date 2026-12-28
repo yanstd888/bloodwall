@@ -720,7 +720,17 @@ pub fn classify_path(normalized: str) -> u64 {
         base == "secrets.json" || base == "key.json" {
         return 1
     }
-    if base.ends_with(".key") || base == ".netrc" || base == ".npmrc" || base == ".pypirc" {
+    // .netrc/.pypirc hold plaintext passwords/tokens by design,
+    // and macOS keychain databases are credential stores: deny
+    // like .git-credentials (re-audit 3). .npmrc stays ask: it
+    // often carries only registry config, with a token only in
+    // some setups, so confirmation rather than a hard deny.
+    if base == ".netrc" || base == ".pypirc" ||
+        base.ends_with(".keychain") || base.ends_with(".keychain-db") ||
+        has_segment(cleaned, "keychains") {
+        return 2
+    }
+    if base.ends_with(".key") || base == ".npmrc" {
         return 1
     }
     if base.contains("credentials") {
@@ -1040,7 +1050,102 @@ fn seg_has(seg: Segment, needle: str) -> bool {
     false
 }
 
-fn destructive(seg: Segment, prev_program: str) -> Decision {
+// Redirects and their targets are not arguments: `env > /tmp/e`
+// still dumps the environment, and `rm -rf src > log` does not
+// gain a second target (re-audit 3).
+fn strip_redirects(seg: Segment) -> Segment {
+    let tokens: Vec<str> = []
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if token == ">" || token == "<" {
+                i += 2
+                continue
+            }
+            tokens.push(token)
+        }
+        i += 1
+    }
+    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev }
+}
+
+// A short-flag cluster containing letter: -ln, -px, -e.
+fn seg_flag_has(seg: Segment, letter: u8) -> bool {
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 {
+                let j: u64 = 1
+                while (j < token.len()) {
+                    if token.byte(j) == letter {
+                        return true
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Non-flag arguments after the program token (assignments count:
+// `export FOO=1` sets, bare `export` prints).
+fn seg_plain_args(seg: Segment, program: str) -> u64 {
+    let count: u64 = 0
+    let seen_program = false
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if seen_program == false && basename(token) == program {
+                seen_program = true
+            } else if seen_program && token.starts_with("-") == false {
+                count += 1
+            }
+        }
+        i += 1
+    }
+    count
+}
+
+// $NAME / ${NAME...} where NAME looks like a secret variable.
+// Component-wise so $MONKEY and $HOME stay clean (re-audit 3).
+fn secret_var_ref(token: str) -> bool {
+    let i: u64 = 0
+    while (i < token.len()) {
+        if token.byte(i) == 36 {
+            let j = i + 1
+            if j < token.len() && token.byte(j) == 123 {
+                j += 1
+            }
+            let name_start = j
+            while (j < token.len() && (bloodwall.redact.is_alnum(token.byte(j)) || token.byte(j) == 95)) {
+                j += 1
+            }
+            if j > name_start {
+                let name = lower_str(token[name_start..j].clone())
+                if name.contains("api_key") || name.contains("apikey") ||
+                    name.contains("secret") || name.contains("token") ||
+                    name.contains("password") || name.contains("passwd") ||
+                    name.contains("credential") || name.contains("private") ||
+                    name.contains("access_key") || name == "auth" ||
+                    name.ends_with("_key") || name.starts_with("key_") || name == "key" {
+                    return true
+                }
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    false
+}
+
+fn destructive(raw_seg: Segment, prev_program: str) -> Decision {
+    let seg = strip_redirects(raw_seg)
     let program = program_name(seg)
     // Environment and secret-store dumps (re-audit 1, BW4-03):
     // PostToolUse redaction cannot catch values whose names carry
@@ -1050,15 +1155,67 @@ fn destructive(seg: Segment, prev_program: str) -> Decision {
         program == "pass" || program == "op" {
         return ask("credential-path", "bloodwall: ${program} can print stored secrets. Confirm before running.")
     }
-    if program == "env" && seg.tokens.len() <= 2 {
+    // program_name only returns env when no command follows it,
+    // so env with assignments/flags/redirects but no command is
+    // a dump however it is spelled (re-audit 3).
+    if program == "env" && seg_has(seg, "--help") == false &&
+        seg_has(seg, "--version") == false {
         return ask("credential-path", "bloodwall: printing the whole environment can leak keys. Confirm, or name the one variable needed.")
     }
-    if (program == "export" || program == "declare" || program == "typeset") &&
-        (seg_has(seg, "-p") || seg_has(seg, "-x")) {
-        return ask("credential-path", "bloodwall: listing exported variables can leak keys. Confirm before running.")
+    if program == "export" || program == "declare" || program == "typeset" ||
+        program == "readonly" {
+        if seg_flag_has(seg, 112) || seg_flag_has(seg, 120) ||
+            (program == "declare" || program == "typeset") && seg_flag_has(seg, 102) ||
+            seg_plain_args(seg, program) == 0 {
+            return ask("credential-path", "bloodwall: listing shell variables can leak keys. Confirm before running.")
+        }
+    }
+    if program == "compgen" && (seg_flag_has(seg, 101) || seg_flag_has(seg, 118) ||
+        seg_has(seg, "variable") || seg_has(seg, "export") ||
+        seg_has(seg, "environment")) {
+        return ask("credential-path", "bloodwall: listing variable names can leak which keys are set. Confirm before running.")
+    }
+    if program == "fc" && seg_flag_has(seg, 108) {
+        return ask("credential-path", "bloodwall: listing shell history can leak pasted secrets. Confirm before running.")
     }
     if program == "set" && seg.tokens.len() == 1 {
         return ask("credential-path", "bloodwall: bare set prints shell variables including secrets. Confirm before running.")
+    }
+    // Printing one secret-named variable is a dump of one:
+    // echo $API_KEY, printf %s "$OPENAI_API_KEY" (re-audit 3).
+    if program == "echo" || program == "printf" {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_cloned(i)
+            if t is .Some(token) {
+                if secret_var_ref(token) {
+                    return ask("credential-path", "bloodwall: printing a secret-named variable can leak its value. Confirm before running.")
+                }
+            }
+            i += 1
+        }
+    }
+    // Interpreter/awk environment dumps: awk ENVIRON, ruby ENV,
+    // perl %ENV, python os.environ, node process.env.
+    if program == "awk" || program == "gawk" || program == "mawk" ||
+        program == "nawk" || is_interpreter(program) {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_cloned(i)
+            if t is .Some(token) {
+                let lowered = lower_str(token.clone())
+                if token.contains("ENVIRON") || token.contains("%ENV") ||
+                    token.contains("$$ENV") || token.contains("ENV.") ||
+                    token.contains("ENV[") || token.contains("ENV{") ||
+                    token.contains(" ENV") || token == "ENV" ||
+                    lowered.contains("os.environ") ||
+                    lowered.contains("process.env") ||
+                    lowered.contains("getenv(") && lowered.contains("secret") {
+                    return ask("credential-path", "bloodwall: this code reads the process environment and can print keys. Confirm before running.")
+                }
+            }
+            i += 1
+        }
     }
     if program == "xclip" && (seg_has(seg, "-o") || seg_has(seg, "-out")) {
         return ask("credential-path", "bloodwall: reading the clipboard can leak a copied secret. Confirm before running.")
@@ -1474,6 +1631,79 @@ fn flag_attached_ref(token: str) -> str {
     ""
 }
 
+// Substitute $NAME and ${NAME} from assignments seen in the
+// command, so concatenation resolves: x=.e; y=nv; cat $x$y and
+// cat ${x}nv both name .env (re-audit 3). Unknown variables are
+// left as-is; ${NAME:-default} forms keep their existing path.
+// A few rounds resolve chained values (a=$b, b=.env).
+fn expand_vars(token: str, assigns: Vec<str>) -> str {
+    expand_vars_depth(token, assigns, 0)
+}
+
+fn expand_vars_depth(token: str, assigns: Vec<str>, depth: u64) -> str {
+    if depth > 4 || token.contains("$") == false {
+        return token.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let changed = false
+    let i: u64 = 0
+    while (i < token.len()) {
+        if token.byte(i) == 36 && i + 1 < token.len() {
+            let braced = token.byte(i + 1) == 123
+            let name_start = if braced { i + 2 } else { i + 1 }
+            let name_end = name_start
+            while (name_end < token.len() &&
+                (bloodwall.redact.is_alnum(token.byte(name_end)) || token.byte(name_end) == 95)) {
+                name_end += 1
+            }
+            let after = name_end
+            if braced && after < token.len() && token.byte(after) == 125 {
+                after += 1
+            } else if braced {
+                after = name_start
+            }
+            if name_end > name_start && after > name_start {
+                let name = token[name_start..name_end].clone()
+                // Last assignment wins, like the shell.
+                let value = ""
+                let found = false
+                let vi: u64 = 0
+                while (vi < assigns.len()) {
+                    let a = assigns.get_cloned(vi)
+                    if a is .Some(assign) {
+                        let eq = try assign.find("=")
+                        if eq is .Ok(at) {
+                            if assign[0..at] == name {
+                                value = assign[at + 1..assign.len()].clone()
+                                found = true
+                            }
+                        }
+                    }
+                    vi += 1
+                }
+                if found {
+                    // Expand the value on its own before splicing:
+                    // b=$a with ${b}nv must not reparse as $anv.
+                    out.push_str(expand_vars_depth(value, assigns, depth + 1))
+                    changed = true
+                    i = after
+                    continue
+                }
+            }
+        }
+        out.push_byte(token.byte(i))
+        i += 1
+    }
+    if changed == false {
+        return token.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    token.clone()
+}
+
 fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64) -> Decision {
     let parsed = tokenize(command)
     if parsed.ok == false {
@@ -1606,6 +1836,40 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                             if lowered_tok.contains(".env") || lowered_tok.contains(".ssh") ||
                                 lowered_tok.contains("credential") {
                                 candidates.push(".env")
+                            }
+                            // Concatenated variables resolve whole:
+                            // x=.e; y=nv; cat $x$y / ${x}nv (RA3).
+                            let expanded = expand_vars(token, assigns)
+                            if expanded != token {
+                                candidates.push(expanded)
+                            }
+                            // Quote-boundary concatenation loses
+                            // its boundary in tokenization:
+                            // x=.e; cat "$x"nv arrives as $xnv.
+                            // A prefix assignment whose value plus
+                            // the remainder names a credential is
+                            // a candidate (deny-level only).
+                            if token.starts_with("$") && token.len() > 2 {
+                                let vi2: u64 = 0
+                                while (vi2 < assigns.len()) {
+                                    let a2 = assigns.get_cloned(vi2)
+                                    if a2 is .Some(assign2) {
+                                        let eq2 = try assign2.find("=")
+                                        if eq2 is .Ok(at2) {
+                                            let name2 = assign2[0..at2].clone()
+                                            if name2.len() > 0 &&
+                                                token.len() > name2.len() + 1 &&
+                                                token[1..name2.len() + 1] == name2 {
+                                                let rest2 = token[name2.len() + 1..token.len()].clone()
+                                                let cand2 = "${assign2[at2 + 1..assign2.len()]}${rest2}"
+                                                if classify_path(normalize_path(cand2, cwd, home)) == 2 {
+                                                    candidates.push(cand2)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    vi2 += 1
+                                }
                             }
                             // $NAME / ${NAME...} from assignments
                             let vi: u64 = 0
@@ -1974,3 +2238,77 @@ test "reaudit2 call fingerprint canonical" {
     assert call_fingerprint("Bash", "not json") == call_fingerprint("Bash", "not json")
     assert call_fingerprint("Bash", "not json") != call_fingerprint("Bash", "not  json")
 }
+
+test "reaudit3 variable concatenation deny" {
+    let cfg = default_config()
+    let d = "$"
+    assert decide_bash("x=.e; y=nv; cat ${d}x${d}y", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("x=.e; cat ${d}{x}nv", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("x=.env; cat ${d}x", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("x=.e y=nv cat ${d}x${d}y", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("a=.e; b=${d}a; cat ${d}{b}nv", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("x=.e; cat \"${d}x\"nv", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat {.env,README.md}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat .e*", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat ${d}(echo .env)", "/app", "/home/u", cfg).action == ASK
+    // ordinary concatenation stays allowed
+    assert decide_bash("x=READ; cat ${d}xME.md", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("x=src; cat ${d}x/main.rs", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo ${d}HOME", "/app", "/home/u", cfg).action == ALLOW
+}
+
+test "reaudit3 env dump ask" {
+    let cfg = default_config()
+    let d = "$"
+    assert decide_bash("env > /tmp/e", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("env >> f", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("env FOO=1 > /tmp/e", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("export", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("export | cat", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("export -p", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("compgen -e", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("compgen -v", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("fc -l", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("fc -ln 1 10", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("declare", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("typeset", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("readonly -p", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("readonly", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("awk 'BEGIN{for(k in ENVIRON) print k, ENVIRON[k]}'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("ruby -e 'puts ENV'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("perl -e 'print %ENV'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("echo ${d}API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("echo ${d}{API_KEY}", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("printf %s \"${d}OPENAI_API_KEY\"", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("echo ${d}AWS_SECRET_ACCESS_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("env", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("printenv", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cat /proc/self/environ", "/app", "/home/u", cfg).action == DENY
+    // negatives: setting variables and ordinary prints stay allowed
+    assert decide_bash("export FOO=1", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("declare FOO=1", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("readonly FOO=1", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("env FOO=1 ls src", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("compgen -c", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("compgen -f src", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo ${d}HOME", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo ${d}PATH", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("printf %s \"${d}HOME\"", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("awk '{print ${d}1}' data.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("ruby -e 'puts 1 + 1'", "/app", "/home/u", cfg).action == ALLOW
+}
+
+test "reaudit3 keychain and credential files deny" {
+    let cfg = default_config()
+    assert decide_read_path("~/Library/Keychains/login.keychain-db", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/Library/Keychains/login.keychain", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat ~/Library/Keychains/login.keychain-db", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.netrc", "/app", "/home/u", cfg).action == DENY
+    assert decide_read_path("/home/u/.pypirc", "/app", "/home/u", cfg).action == DENY
+    // .npmrc stays ask: often registry config only (see classify_path)
+    assert decide_read_path("/home/u/.npmrc", "/app", "/home/u", cfg).action == ASK
+    assert decide_read_path("/app/src/keychain.rs", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_read_path("/app/README.md", "/app", "/home/u", cfg).action == ALLOW
+}
+
+

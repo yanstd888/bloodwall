@@ -89,9 +89,9 @@ What this means, without varnish:
 
 After three adversarial audit rounds the same corpus-v1 script
 was re-run unchanged against the audit build (716,288 bytes,
-`BLOOD_CPU=generic`, same shared VM). Raw output in
-`benchmark/results.json` is this run; the v0.1.0 numbers above
-are kept as the release record.
+`BLOOD_CPU=generic`, same shared VM). The v0.1.0 numbers above
+are kept as the release record; `benchmark/results.json` now
+holds the newest re-audit 3 run below.
 
 | Bucket | p50 | p95 | p99 |
 | --- | --- | --- | --- |
@@ -109,6 +109,30 @@ run; it is one run on a shared VM, so it is reported, not
 guaranteed. A separate 1 MiB probe (not corpus-v1) measured
 median about 58 ms for word-shaped output and about 39 ms for
 dense base64; no 1 MiB target is claimed.
+
+## Re-audit 3 re-run (unreleased main, 2026-12-28)
+
+Same corpus-v1, now with a recorded corpus SHA-256 in
+`results.json` so generator changes are detectable. Build:
+944,264 bytes, `BLOOD_CPU=generic`, same shared VM, one run.
+Recall A 12/12, B 18/18, C 5/5; 0 false positives (14
+negatives, 10k clean lines, 0 flagged chunks).
+
+| Bucket | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| PostToolUse 1 KiB | 1.63 ms | 2.72 ms | 3.47 ms |
+| PreToolUse 1 KiB | 1.78 ms | 2.82 ms | 3.00 ms |
+| PostToolUse 16 KiB | 2.50 ms | 3.56 ms | 3.95 ms |
+| PreToolUse 16 KiB | 2.79 ms | 5.45 ms | 10.22 ms |
+| PostToolUse 256 KiB | 16.36 ms | 18.18 ms | 26.23 ms |
+| PreToolUse 256 KiB | 16.91 ms | 19.72 ms | 29.72 ms |
+
+Scan 50 files p50 10.77 ms / p95 11.18 ms. Latency rose
+versus the audit-round run above: re-audits 1-3 added
+evasion coverage, and that cost is published, not hidden.
+The 50 ms p95 target at 256 KiB still holds in this run.
+Report over a synthetic 100k-message transcript: 338 ms
+(was about 18-22 s before the re-audit 3 dedupe fix).
 
 ## Not measured in v0.1.0
 

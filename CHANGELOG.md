@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased — re-audit 3 of 5 (2026-12-28)
+
+Third of five full re-audit repetitions ordered after v0.2.0:
+regression variants of re-audit 1-2 fixes, report accounting,
+scan completeness, OpenCode setup, doctor, state, benchmark
+honesty, docs truth. Critical/high first; every finding
+reproduced before fixing. Full report: `REAUDIT-3.md`.
+
+### Security fixes
+
+- `init` no longer installs a relative `./bloodwall` hook
+  command adopted from the caller's directory; commands are
+  absolutized and doctor flags relative ones.
+- Doctor no longer reports healthy with a Bash-only matcher,
+  `disableAllHooks`, async hooks, or weakening config.
+  `fail_closed = true` now actually blocks malformed
+  payloads instead of being parsed and ignored.
+- Setup/init refuse non-regular config targets (device,
+  FIFO) instead of replacing the node. Backups cannot
+  collide within one second. OpenCode provider collisions
+  refuse instead of silently replacing an existing entry.
+  Metadata base-urls in IPv6 hex form are refused, and
+  `--env-var PATH`-style system names are rejected.
+- Shell variable concatenation (`x=.e; y=nv; cat $x$y`) and
+  env-dump variants (`env > file`, bare `export`, `compgen`,
+  `echo $API_KEY`) are denied or asked. Keychain files deny.
+- JSON generic secrets with tab/newline around the colon,
+  spaced comment/separator splits, cookie spacing forms,
+  Proxy-Authorization, Discord/Slack/Teams/Zapier/Make/
+  IFTTT/Mattermost webhook forms, whole-secret unicode
+  escapes, and hex-separated encoded blobs redact.
+  `session_id` and documented webhook placeholders stay
+  readable; generic values no longer swallow following text.
+- Scan finds a split secret even when a plain secret shares
+  the file. Report dedupe is hash-based (100k messages:
+  about 20 s before, 0.34 s after), `--days` cannot wrap,
+  incomplete price rows report cost unknown with a warning,
+  and `--json` stays valid for hostile event kinds.
+- State files are owner-only. Setup manual writes nothing
+  and now creates no state either.
+- Docs state plainly that re-audit fixes are unreleased on
+  main and the v0.2.0 binaries predate them. Benchmark
+  script records a corpus hash and the re-run numbers,
+  including higher latency from wider evasion coverage.
+
 ## Unreleased — re-audit 2 of 5 (2026-12-28)
 
 Second of five full re-audit repetitions ordered after v0.2.0.
@@ -127,10 +172,11 @@ below, which were unreleased until now.
   build host has no Apple SDK); test, check, lint, build, and
   hook smoke green there (2026-12-28). The release binary is
   the CI-built artifact.
-- **Windows x86_64**: no binary in this release. Blood calls
-  the target experimental and the build host has no MSVC
-  libraries; CI (`windows-2025`, continue-on-error) is the
-  proof path.
+- **Windows x86_64**: joined after its first green CI run on
+  2026-12-28 (`windows-2025`); the release binary is that CI
+  artifact. Blood calls the target experimental upstream.
+  (An earlier draft of this section said no Windows binary;
+  that was stale within the same day.)
 - CI matrix added (`.github/workflows/ci.yml`): ubuntu-24.04,
   ubuntu-24.04-arm, macos-15, windows-2025; Blood 0.0.25 from
   the official installer, test/check/lint/build plus a hook

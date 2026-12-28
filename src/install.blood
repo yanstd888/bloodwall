@@ -574,6 +574,68 @@ pub fn settings_duplicate_key(root: Value) -> str {
 
 // ---- setup input validation (audit round 2, BW2-01) ----
 
+// Reserved names setup must never point a provider entry at
+// (re-audit 3): the generated config sends {env:NAME} to the
+// base URL, so naming a system variable or another provider's
+// credential would exfiltrate it to that endpoint. Explicit
+// denylist plus SECRET/PASSWORD/PRIVATE_KEY patterns; a plain
+// provider key name such as SUPERTOKEN_API_KEY stays valid.
+pub fn env_var_denied(name: str) -> bool {
+    let upper = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < name.len()) {
+        let b = name.byte(i)
+        if b >= 97 && b <= 122 {
+            upper.push_byte(b - 32)
+        } else {
+            upper.push_byte(b)
+        }
+        i += 1
+    }
+    let rendered = try upper.to_str()
+    let up = name.clone()
+    if rendered is .Ok(t) {
+        up = t
+    }
+    if up.contains("SECRET") || up.contains("PASSWORD") || up.contains("PASSWD") ||
+        up.contains("PRIVATE_KEY") || up.contains("CREDENTIAL") {
+        return true
+    }
+    let denied: Vec<str> = [
+        "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SHELL", "TERM",
+        "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ",
+        "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "PYTHONPATH", "PYTHONHOME",
+        "NODE_OPTIONS", "NODE_PATH", "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
+        "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENAI_API_KEY", "OPENAI_ORG_ID", "GOOGLE_API_KEY", "GEMINI_API_KEY",
+        "AZURE_OPENAI_API_KEY", "XAI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY", "MISTRAL_API_KEY", "COHERE_API_KEY", "TOGETHER_API_KEY",
+        "FIREWORKS_API_KEY", "PERPLEXITY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN",
+        "GITLAB_TOKEN", "NPM_TOKEN", "HF_TOKEN", "HUGGINGFACE_HUB_TOKEN",
+        "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "KRB5CCNAME", "SUDO_ASKPASS",
+        "GIT_ASKPASS", "SSH_ASKPASS", "EDITOR", "VISUAL", "PAGER", "BROWSER",
+        "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "DISPLAY", "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS", "BLOODWALL_HOME", "CLAUDE_CONFIG_DIR",
+        "DOCKER_HOST", "KUBECONFIG", "VAULT_TOKEN", "TF_VAR_TOKEN",
+    ]
+    let j: u64 = 0
+    while (j < denied.len()) {
+        let item = denied.get_view(j)
+        if item is .Some(v) {
+            if v == up {
+                return true
+            }
+        }
+        j += 1
+    }
+    false
+}
+
 pub fn valid_env_var(name: str) -> bool {
     if name.len() == 0 || name.len() > 128 {
         return false
@@ -590,7 +652,213 @@ pub fn valid_env_var(name: str) -> bool {
         }
         i += 1
     }
-    true
+    env_var_denied(name) == false
+}
+
+fn lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < s.len()) {
+        out.push_byte(bloodwall.redact.lower_byte(s.byte(i)))
+        i += 1
+    }
+    let rendered = try out.to_str()
+    if rendered is .Ok(t) {
+        return t
+    }
+    s.clone()
+}
+
+// Strict dotted-decimal IPv4: four octets, no leading zeros,
+// each <= 255 (re-audit 3: 127.999.999.999 used to pass as a
+// "loopback" http host).
+fn ipv4_octets(s: str) -> Option<Vec<u64>> {
+    let parts = s.split(".")
+    if parts.len() != 4 {
+        return .None
+    }
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while (i < parts.len()) {
+        let part = parts.get_view(i)
+        if part is .Some(seg) {
+            if seg.len() == 0 || seg.len() > 3 {
+                return .None
+            }
+            if seg.len() > 1 && seg.starts_with("0") {
+                return .None
+            }
+            let value: u64 = 0
+            let j: u64 = 0
+            while (j < seg.len()) {
+                let b = seg.byte(j)
+                if b < 48 || b > 57 {
+                    return .None
+                }
+                value = value * 10 + (b - 48).to_u64()
+                j += 1
+            }
+            if value > 255 {
+                return .None
+            }
+            out.push(value)
+        } else {
+            return .None
+        }
+        i += 1
+    }
+    .Some(out)
+}
+
+fn hex_group_value(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 4 {
+        return .None
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while (i < s.len()) {
+        let b = s.byte(i)
+        let digit: u64 = 0
+        if b >= 48 && b <= 57 {
+            digit = (b - 48).to_u64()
+        } else if b >= 97 && b <= 102 {
+            digit = (b - 87).to_u64()
+        } else if b >= 65 && b <= 70 {
+            digit = (b - 55).to_u64()
+        } else {
+            return .None
+        }
+        value = value * 16 + digit
+        i += 1
+    }
+    .Some(value)
+}
+
+fn parse_ipv6_side(side: str, allow_ipv4_tail: bool) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if side.len() == 0 {
+        return .Some(out)
+    }
+    let parts = side.split(":")
+    let i: u64 = 0
+    while (i < parts.len()) {
+        let part = parts.get_view(i)
+        if part is .Some(seg) {
+            if seg.contains(".") {
+                if allow_ipv4_tail == false || i + 1 != parts.len() {
+                    return .None
+                }
+                let octets = ipv4_octets(seg.to_owned())
+                if octets is .Some(o) {
+                    let a = o.get_view(0)
+                    let b = o.get_view(1)
+                    let c = o.get_view(2)
+                    let d = o.get_view(3)
+                    if a is .Some(av) {
+                        if b is .Some(bv) {
+                            if c is .Some(cv) {
+                                if d is .Some(dv) {
+                                    out.push(av * 256 + bv)
+                                    out.push(cv * 256 + dv)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    return .None
+                }
+            } else {
+                let group = hex_group_value(seg.to_owned())
+                if group is .Some(g) {
+                    out.push(g)
+                } else {
+                    return .None
+                }
+            }
+        } else {
+            return .None
+        }
+        i += 1
+    }
+    .Some(out)
+}
+
+// Full IPv6 parse to eight 16-bit groups (re-audit 3): expanded
+// and hex-mapped spellings of metadata/loopback addresses must
+// classify by value, not by substring. None = not valid IPv6.
+fn parse_ipv6(inner: str) -> Option<Vec<u64>> {
+    if inner.len() == 0 || inner.contains("%") {
+        return .None
+    }
+    let double = try inner.find("::")
+    if double is .Ok(at) {
+        let tail = inner[at + 2..inner.len()].clone()
+        if tail.contains("::") {
+            return .None
+        }
+        let head_groups = parse_ipv6_side(inner[0..at].clone(), false)
+        let tail_groups = parse_ipv6_side(tail, true)
+        if head_groups is .Some(head) {
+            if tail_groups is .Some(tail_vec) {
+                if head.len() + tail_vec.len() > 7 {
+                    return .None
+                }
+                let out: Vec<u64> = []
+                let i: u64 = 0
+                while (i < head.len()) {
+                    let g = head.get_cloned(i)
+                    if g is .Some(v) {
+                        out.push(v)
+                    }
+                    i += 1
+                }
+                while (out.len() + tail_vec.len() < 8) {
+                    out.push(0)
+                }
+                let j: u64 = 0
+                while (j < tail_vec.len()) {
+                    let g = tail_vec.get_cloned(j)
+                    if g is .Some(v) {
+                        out.push(v)
+                    }
+                    j += 1
+                }
+                return .Some(out)
+            }
+        }
+        return .None
+    }
+    let groups = parse_ipv6_side(inner, true)
+    if groups is .Some(vec) {
+        if vec.len() == 8 {
+            return .Some(vec)
+        }
+    }
+    .None
+}
+
+fn group_at(groups: Vec<u64>, idx: u64) -> u64 {
+    let g = groups.get_cloned(idx)
+    if g is .Some(v) {
+        return v
+    }
+    0
+}
+
+// Classify an embedded IPv4 (mapped/compatible/NAT64/6to4):
+// "reject" for metadata/link-local/unspecified, "loopback" for
+// 127/8, "remote" otherwise.
+fn embedded_ipv4_class(a: u64, b: u64, c: u64, d: u64) -> str {
+    if a == 0 || (a == 169 && b == 254) {
+        return "reject"
+    }
+    if a == 100 && b == 100 && c == 100 && d == 200 {
+        return "reject"
+    }
+    if a == 127 {
+        return "loopback"
+    }
+    "remote"
 }
 
 // Only http/https base URLs with a real host, no embedded
@@ -611,6 +879,11 @@ pub fn valid_base_url(url: str) -> bool {
     if rest.len() == 0 {
         return false
     }
+    // No query or fragment in a base URL (re-audit 3): they change
+    // where the key-bearing request actually goes.
+    if rest.contains("?") || rest.contains("#") {
+        return false
+    }
     let i: u64 = 0
     while (i < url.len()) {
         let b = url.byte(i)
@@ -622,8 +895,7 @@ pub fn valid_base_url(url: str) -> bool {
     let end = rest.len()
     let j: u64 = 0
     while (j < rest.len()) {
-        let b = rest.byte(j)
-        if b == 47 || b == 63 || b == 35 {
+        if rest.byte(j) == 47 {
             end = j
             break
         }
@@ -632,6 +904,24 @@ pub fn valid_base_url(url: str) -> bool {
     let authority = rest[0..end].clone()
     if authority.len() == 0 || authority.contains("@") {
         return false
+    }
+    // No path traversal, plain or percent-encoded (re-audit 3).
+    if end < rest.len() {
+        let path = lower_str(rest[end..rest.len()].clone())
+        if path.contains("%2e") || path.contains("%2f") || path.contains("%5c") {
+            return false
+        }
+        let segments = path.split("/")
+        let s: u64 = 0
+        while (s < segments.len()) {
+            let seg = segments.get_view(s)
+            if seg is .Some(v) {
+                if v == ".." {
+                    return false
+                }
+            }
+            s += 1
+        }
     }
     let host = authority.clone()
     if authority.starts_with("[") {
@@ -663,19 +953,14 @@ pub fn valid_base_url(url: str) -> bool {
     if host.len() == 0 {
         return false
     }
+    // Percent-encoded hosts and zone ids are resolver-dependent
+    // spellings of some other address; reject (re-audit 3).
+    if host.contains("%") {
+        return false
+    }
     // Normalize for comparison: lowercase, one trailing dot off.
-    let lowered = std.bytes.Bytes.new()
-    let k: u64 = 0
-    while (k < host.len()) {
-        lowered.push_byte(bloodwall.redact.lower_byte(host.byte(k)))
-        k += 1
-    }
-    let host_l = host.clone()
-    let rendered = try lowered.to_str()
-    if rendered is .Ok(t) {
-        host_l = t
-    }
-    if host_l.ends_with(".") && host_l.len() > 1 {
+    let host_l = lower_str(host)
+    if host_l.ends_with(".") && host_l.len() > 1 && host_l.ends_with("].") == false {
         host_l = host_l[0..host_l.len() - 1].clone()
     }
     let has_alnum = false
@@ -689,45 +974,103 @@ pub fn valid_base_url(url: str) -> bool {
     if has_alnum == false {
         return false
     }
-    // Cloud metadata in every spelling we can recognize
-    // (re-audit 1, H8): case, trailing dot, IPv4-mapped and
-    // expanded IPv6, non-canonical numeric IPv4.
-    if host_l == "169.254.169.254" || host_l == "100.100.100.200" ||
-        host_l == "metadata.google.internal" || host_l == "metadata" ||
-        host_l.contains("169.254.169.254") || host_l.contains("fd00:ec2") ||
-        host_l.contains("fd00:0ec2") {
+    if host_l == "metadata.google.internal" || host_l == "metadata" ||
+        host_l == "metadata.google" {
+        return false
+    }
+    // Bracketed IPv6: classify by parsed value (re-audit 3).
+    if host_l.starts_with("[") {
+        if host_l.ends_with("]") == false || host_l.len() < 4 {
+            return false
+        }
+        let inner = host_l[1..host_l.len() - 1].clone()
+        let parsed = parse_ipv6(inner)
+        if parsed is .None {
+            return false
+        }
+        let groups: Vec<u64> = []
+        if parsed is .Some(vec) {
+            groups = vec
+        }
+        let g0 = group_at(groups, 0)
+        let g1 = group_at(groups, 1)
+        let g2 = group_at(groups, 2)
+        let g3 = group_at(groups, 3)
+        let g4 = group_at(groups, 4)
+        let g5 = group_at(groups, 5)
+        let g6 = group_at(groups, 6)
+        let g7 = group_at(groups, 7)
+        // Loopback ::1 in any spelling: http allowed.
+        if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 && g6 == 0 && g7 == 1 {
+            return true
+        }
+        // Unspecified ::, unique-local fd00::/8 (cloud metadata
+        // lives there), link-local fe80::/10, multicast ff00::/8.
+        if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 && g6 == 0 && g7 == 0 {
+            return false
+        }
+        if g0 >= 64768 && g0 <= 65023 {
+            return false
+        }
+        if (g0 & 65472) == 65152 {
+            return false
+        }
+        if g0 >= 65280 {
+            return false
+        }
+        // Embedded IPv4: mapped ::ffff:a.b.c.d, compatible
+        // ::a.b.c.d, NAT64 64:ff9b::a.b.c.d, 6to4 2002:xxxx:xxxx::
+        let embedded = ""
+        if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 65535 {
+            embedded = embedded_ipv4_class(g6 / 256, g6 % 256, g7 / 256, g7 % 256)
+        } else if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 {
+            embedded = embedded_ipv4_class(g6 / 256, g6 % 256, g7 / 256, g7 % 256)
+        } else if g0 == 100 && g1 == 65435 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 {
+            embedded = embedded_ipv4_class(g6 / 256, g6 % 256, g7 / 256, g7 % 256)
+        } else if g0 == 8194 {
+            embedded = embedded_ipv4_class(g1 / 256, g1 % 256, g2 / 256, g2 % 256)
+        }
+        if embedded == "reject" {
+            return false
+        }
+        if embedded == "loopback" {
+            return true
+        }
+        // Plain http only to this machine.
+        return is_https
+    }
+    if host_l.contains("..") || host_l.starts_with(".") || host_l.starts_with("-") {
         return false
     }
     if is_numeric_host(host_l) {
         // 2130706433 / 0x7f000001 / 0177.0.0.1 style forms are
-        // loopback/metadata in disguise; dotted decimal with a
-        // leading zero is octal to some resolvers.
-        if host_l.starts_with("0x") || host_l.contains(".") == false {
+        // loopback/metadata in disguise; dotted decimal must be
+        // four real octets.
+        let octets = ipv4_octets(host_l)
+        if octets is .None {
             return false
         }
-        let parts = host_l.split(".")
-        if parts.len() != 4 {
+        let values: Vec<u64> = []
+        if octets is .Some(vec) {
+            values = vec
+        }
+        let a = group_at(values, 0)
+        let b = group_at(values, 1)
+        let c = group_at(values, 2)
+        let d = group_at(values, 3)
+        let class = embedded_ipv4_class(a, b, c, d)
+        if class == "reject" {
             return false
         }
-        let pi: u64 = 0
-        while (pi < parts.len()) {
-            let part = parts.get_view(pi)
-            if part is .Some(seg) {
-                if seg.len() > 1 && seg.starts_with("0") {
-                    return false
-                }
-                if seg.len() == 0 || seg.len() > 3 {
-                    return false
-                }
-            }
-            pi += 1
+        if class == "loopback" {
+            return true
         }
+        return is_https
     }
     // Plain http only to this machine: an env API key must not
     // travel unencrypted to a remote host (re-audit 1, H8).
     if is_https == false {
-        let local = host_l == "localhost" || host_l == "127.0.0.1" ||
-            host_l == "[::1]" || host_l.starts_with("127.")
+        let local = host_l == "localhost" || host_l.ends_with(".localhost")
         if local == false {
             return false
         }
@@ -975,12 +1318,14 @@ pub struct HookStatus {
     pub command: str
     pub command2: str
     pub bad_matcher: bool
+    pub bad_options: bool
+    pub disabled_all: bool
     pub parse_ok: bool
     pub duplicate: str
 }
 
 pub fn hook_status(settings_text: str) -> HookStatus {
-    let status = HookStatus { pre: 0, post: 0, command: "", command2: "", bad_matcher: false, parse_ok: true, duplicate: "" }
+    let status = HookStatus { pre: 0, post: 0, command: "", command2: "", bad_matcher: false, bad_options: false, disabled_all: false, parse_ok: true, duplicate: "" }
     if settings_text.trim().len() == 0 {
         return status
     }
@@ -1000,6 +1345,14 @@ pub fn hook_status(settings_text: str) -> HookStatus {
             status.duplicate = dup
             return status
         }
+        // disableAllHooks silences every hook while the entries
+        // still look installed (re-audit 3 doctor false-healthy).
+        let disabled = obj_get(root, "disableAllHooks")
+        if disabled is .Some(v) {
+            if v.kind == "raw" && v.text == "true" {
+                status.disabled_all = true
+            }
+        }
         let hooks = obj_get(root, "hooks")
         if hooks is .Some(h) {
             if h.kind != "object" {
@@ -1017,6 +1370,9 @@ pub fn hook_status(settings_text: str) -> HookStatus {
                 if event_bad_matcher(arr) {
                     status.bad_matcher = true
                 }
+                if event_bad_options(arr) {
+                    status.bad_options = true
+                }
             }
             let post = obj_get(h, "PostToolUse")
             if post is .Some(arr) {
@@ -1032,14 +1388,65 @@ pub fn hook_status(settings_text: str) -> HookStatus {
                 if event_bad_matcher(arr) {
                     status.bad_matcher = true
                 }
+                if event_bad_options(arr) {
+                    status.bad_options = true
+                }
             }
         }
     }
     status
 }
 
-// A bloodwall command under a matcher that never matches, or a
-// non-command hook type, never runs (re-audit 1, H4).
+// The matcher must cover every tool bloodwall guards
+// (re-audit 3): "Bash" alone left Read/Grep/Glob/WebFetch/MCP
+// output unredacted while doctor reported healthy. Token check
+// over the |-separated regex alternatives; a bare wildcard
+// covers everything.
+fn matcher_covers(matcher: str) -> bool {
+    let required: Vec<str> = ["Bash", "Read", "Grep", "Glob", "WebFetch"]
+    let tokens = matcher.split("|")
+    let r: u64 = 0
+    while (r < required.len()) {
+        let need = required.get_view(r)
+        if need is .Some(name) {
+            let covered = false
+            let t: u64 = 0
+            while (t < tokens.len()) {
+                let token = tokens.get_view(t)
+                if token is .Some(raw) {
+                    let tok = raw.trim()
+                    if tok == ".*" || tok == "*" || tok == name ||
+                        tok == "${name}.*" || tok == "${name}*" {
+                        covered = true
+                    }
+                }
+                t += 1
+            }
+            if covered == false {
+                return false
+            }
+        }
+        r += 1
+    }
+    let mcp_covered = false
+    let t2: u64 = 0
+    while (t2 < tokens.len()) {
+        let token = tokens.get_view(t2)
+        if token is .Some(raw) {
+            let tok = raw.trim()
+            if tok == ".*" || tok == "*" || tok == "mcp__.*" ||
+                tok == "mcp__*" || tok == "mcp__" {
+                mcp_covered = true
+            }
+        }
+        t2 += 1
+    }
+    mcp_covered
+}
+
+// A bloodwall command under a matcher that does not cover the
+// guarded tools, or a non-command hook type, never runs for
+// those tools (re-audit 1 H4, re-audit 3 matcher coverage).
 fn event_bad_matcher(event_value: Value) -> bool {
     if event_value.kind != "array" {
         return false
@@ -1051,7 +1458,7 @@ fn event_bad_matcher(event_value: Value) -> bool {
             let matcher = obj_get(e, "matcher")
             let matcher_ok = false
             if matcher is .Some(m) {
-                if m.kind == "string" && (m.text == MATCHER || m.text.contains("Bash")) {
+                if m.kind == "string" && matcher_covers(m.text) {
                     matcher_ok = true
                 }
             }
@@ -1073,6 +1480,75 @@ fn event_bad_matcher(event_value: Value) -> bool {
                                 }
                                 if matcher_ok == false || type_ok == false {
                                     return true
+                                }
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Hook options that neuter the guard while looking installed
+// (re-audit 3): async:true cannot deny or rewrite output,
+// timeout 0 (or negative/non-numeric) kills it instantly, and
+// once:true runs it a single time.
+fn event_bad_options(event_value: Value) -> bool {
+    if event_value.kind != "array" {
+        return false
+    }
+    let i: u64 = 0
+    while (i < event_value.items.len()) {
+        let entry = event_value.items.get_view(i)
+        if entry is .Some(e) {
+            let hooks = obj_get(e, "hooks")
+            if hooks is .Some(h) {
+                let j: u64 = 0
+                while (j < h.items.len()) {
+                    let item = h.items.get_view(j)
+                    if item is .Some(hi) {
+                        let cmd = obj_get(hi, "command")
+                        if cmd is .Some(c) {
+                            if c.kind == "string" && is_bloodwall_command(c.text) {
+                                let async_v = obj_get(hi, "async")
+                                if async_v is .Some(v) {
+                                    if v.kind == "raw" && v.text == "true" {
+                                        return true
+                                    }
+                                }
+                                let once_v = obj_get(hi, "once")
+                                if once_v is .Some(v) {
+                                    if v.kind == "raw" && v.text == "true" {
+                                        return true
+                                    }
+                                }
+                                let timeout_v = obj_get(hi, "timeout")
+                                if timeout_v is .Some(v) {
+                                    if v.kind != "raw" || is_number(v.text) == false {
+                                        return true
+                                    }
+                                    if v.text.starts_with("-") {
+                                        return true
+                                    }
+                                    let nonzero_digit = false
+                                    let d: u64 = 0
+                                    while (d < v.text.len()) {
+                                        let b = v.text.byte(d)
+                                        if b == 101 || b == 69 {
+                                            break
+                                        }
+                                        if b >= 49 && b <= 57 {
+                                            nonzero_digit = true
+                                        }
+                                        d += 1
+                                    }
+                                    if nonzero_digit == false {
+                                        return true
+                                    }
                                 }
                             }
                         }
@@ -1170,11 +1646,167 @@ pub fn detect_opencode_schema(config_text: str) -> str {
     "v1"
 }
 
+// Both schema keys at once is ambiguous: which one the agent
+// reads is version-dependent, so setup refuses instead of
+// writing into one and leaving a stale entry in the other
+// (re-audit 3).
+pub fn opencode_schema_conflict(config_text: str) -> bool {
+    let parsed = parse_json(config_text)
+    if parsed is .Some(root) {
+        if root.kind == "object" {
+            return obj_index(root, "provider") is .Some(_) &&
+                obj_index(root, "providers") is .Some(_)
+        }
+    }
+    false
+}
+
 fn models_obj(model: str) -> Value {
     if model.len() == 0 {
         return v_obj([])
     }
     v_obj([Pair { key: model.clone(), value: v_obj([Pair { key: "name", value: v_str(model) }]) }])
+}
+
+fn opencode_entry(schema: str, p: Preset, base_url: str, model: str, env_var: str) -> Value {
+    let key_ref = "{env:${env_var}}"
+    if schema == "v2" {
+        return v_obj([
+            Pair { key: "package", value: v_str("@ai-sdk/openai-compatible") },
+            Pair { key: "name", value: v_str(p.name) },
+            Pair { key: "settings", value: v_obj([
+                Pair { key: "baseURL", value: v_str(base_url) },
+                Pair { key: "apiKey", value: v_str(key_ref) },
+            ]) },
+            Pair { key: "models", value: models_obj(model) },
+        ])
+    }
+    v_obj([
+        Pair { key: "npm", value: v_str("@ai-sdk/openai-compatible") },
+        Pair { key: "name", value: v_str(p.name) },
+        Pair { key: "options", value: v_obj([
+            Pair { key: "baseURL", value: v_str(base_url) },
+            Pair { key: "apiKey", value: v_str(key_ref) },
+        ]) },
+        Pair { key: "models", value: models_obj(model) },
+    ])
+}
+
+fn opencode_providers_key(schema: str) -> str {
+    if schema == "v2" {
+        return "providers"
+    }
+    "provider"
+}
+
+// Is this existing entry one bloodwall setup itself wrote?
+// Exact key shape, our package, preset name, and an {env:...}
+// key reference. Anything else (plaintext apiKey, extra keys
+// such as headers, a different name) is the user's own entry
+// and must not be silently overwritten (re-audit 3).
+fn entry_is_ours(entry: Value, schema: str, p: Preset) -> bool {
+    if entry.kind != "object" || entry.pairs.len() != 4 {
+        return false
+    }
+    let pkg_key = if schema == "v2" { "package" } else { "npm" }
+    let opts_key = if schema == "v2" { "settings" } else { "options" }
+    let pkg = obj_get(entry, pkg_key)
+    if pkg is .Some(v) {
+        if v.kind != "string" || v.text != "@ai-sdk/openai-compatible" {
+            return false
+        }
+    } else {
+        return false
+    }
+    let name = obj_get(entry, "name")
+    if name is .Some(v) {
+        if v.kind != "string" || v.text != p.name {
+            return false
+        }
+    } else {
+        return false
+    }
+    let models = obj_get(entry, "models")
+    if models is .Some(v) {
+        if v.kind != "object" {
+            return false
+        }
+    } else {
+        return false
+    }
+    let opts = obj_get(entry, opts_key)
+    if opts is .Some(v) {
+        if v.kind != "object" || v.pairs.len() != 2 {
+            return false
+        }
+        let base = obj_get(v, "baseURL")
+        if base is .Some(b) {
+            if b.kind != "string" {
+                return false
+            }
+        } else {
+            return false
+        }
+        let key = obj_get(v, "apiKey")
+        if key is .Some(k) {
+            if k.kind != "string" || k.text.starts_with("{env:") == false ||
+                k.text.ends_with("}") == false {
+                return false
+            }
+        } else {
+            return false
+        }
+        return true
+    }
+    false
+}
+
+// "absent" | "identical" | "ours" | "collision" | "bad" for the
+// preset entry already in the config (re-audit 3). Identical
+// setup is a no-op; our own earlier entry may be updated; a
+// foreign entry with the same id is a collision to refuse.
+pub fn opencode_entry_state(config_text: str, schema: str, p: Preset, base_url: str, model: str, env_var: str) -> str {
+    if config_text.trim().len() == 0 {
+        return "absent"
+    }
+    let parsed = parse_json(config_text)
+    if parsed is .None {
+        return "bad"
+    }
+    let root = v_obj([])
+    if parsed is .Some(v) {
+        if v.kind != "object" || duplicate_key(v).len() > 0 {
+            return "bad"
+        }
+        root = v
+    }
+    let providers = obj_get(root, opencode_providers_key(schema))
+    if providers is .None {
+        return "absent"
+    }
+    let table = v_obj([])
+    if providers is .Some(v) {
+        if v.kind != "object" {
+            return "bad"
+        }
+        table = v
+    }
+    let existing = obj_get(table, p.id)
+    if existing is .None {
+        return "absent"
+    }
+    let entry = v_obj([])
+    if existing is .Some(v) {
+        entry = v
+    }
+    let desired = opencode_entry(schema, p, base_url, model, env_var)
+    if render(entry, 0) == render(desired, 0) {
+        return "identical"
+    }
+    if entry_is_ours(entry, schema, p) {
+        return "ours"
+    }
+    "collision"
 }
 
 // Merge one preset into OpenCode config text. None = bad existing
@@ -1192,50 +1824,19 @@ pub fn opencode_merge(config_text: str, schema: str, p: Preset, base_url: str, m
             return .None
         }
     }
-    let key_ref = "{env:${env_var}}"
-    if schema == "v2" {
-        let providers = v_obj([])
-        let existing = obj_get(root, "providers")
-        if existing is .Some(v) {
-            if v.kind == "object" {
-                providers = v
-            } else {
-                return .None
-            }
+    let key = opencode_providers_key(schema)
+    let providers = v_obj([])
+    let existing = obj_get(root, key)
+    if existing is .Some(v) {
+        if v.kind == "object" {
+            providers = v
+        } else {
+            return .None
         }
-        let entry = v_obj([
-            Pair { key: "package", value: v_str("@ai-sdk/openai-compatible") },
-            Pair { key: "name", value: v_str(p.name) },
-            Pair { key: "settings", value: v_obj([
-                Pair { key: "baseURL", value: v_str(base_url) },
-                Pair { key: "apiKey", value: v_str(key_ref) },
-            ]) },
-            Pair { key: "models", value: models_obj(model) },
-        ])
-        providers = obj_set(providers, p.id, entry)
-        root = obj_set(root, "providers", providers)
-    } else {
-        let providers = v_obj([])
-        let existing = obj_get(root, "provider")
-        if existing is .Some(v) {
-            if v.kind == "object" {
-                providers = v
-            } else {
-                return .None
-            }
-        }
-        let entry = v_obj([
-            Pair { key: "npm", value: v_str("@ai-sdk/openai-compatible") },
-            Pair { key: "name", value: v_str(p.name) },
-            Pair { key: "options", value: v_obj([
-                Pair { key: "baseURL", value: v_str(base_url) },
-                Pair { key: "apiKey", value: v_str(key_ref) },
-            ]) },
-            Pair { key: "models", value: models_obj(model) },
-        ])
-        providers = obj_set(providers, p.id, entry)
-        root = obj_set(root, "provider", providers)
     }
+    let entry = opencode_entry(schema, p, base_url, model, env_var)
+    providers = obj_set(providers, p.id, entry)
+    root = obj_set(root, key, providers)
     .Some("${render(root, 0)}\n")
 }
 
@@ -1409,4 +2010,92 @@ test "reaudit1 json parser strictness" {
     if tabbed is .Some(v) {
         assert render(v, 0).contains("\\t")
     }
+}
+
+priv fn fx(a: str, b: str) -> str {
+    "${a}${b}"
+}
+
+test "reaudit3 base url ipv6 env matcher collision" {
+    // IPv6 metadata in hex/expanded/mapped spellings
+    assert valid_base_url("https://[0:0:0:0:0:ffff:a9fe:a9fe]/v1") == false
+    assert valid_base_url("https://[fd00:0:0:0:0:0:0:254]/v1") == false
+    assert valid_base_url("https://[fd00:ec2::254]/v1") == false
+    assert valid_base_url("https://[fe80::1]/v1") == false
+    assert valid_base_url("https://[::ffff:169.254.169.254]/v1") == false
+    assert valid_base_url("https://[64:ff9b::a9fe:a9fe]/v1") == false
+    assert valid_base_url("https://[2002:a9fe:a9fe::]/v1") == false
+    assert valid_base_url("https://[::]/v1") == false
+    // loopback in any spelling keeps http
+    assert valid_base_url("http://[0:0:0:0:0:0:0:1]:20128/v1")
+    assert valid_base_url("http://[::1]:20128/v1")
+    assert valid_base_url("http://[::ffff:127.0.0.1]:20128/v1")
+    assert valid_base_url("http://[::ffff:7f00:1]:20128/v1")
+    // remote IPv6 https ok, http not
+    assert valid_base_url("https://[2606:4700:4700::1111]/v1")
+    assert valid_base_url("http://[2606:4700:4700::1111]/v1") == false
+    assert valid_base_url("https://[not-an-ip]/v1") == false
+    assert valid_base_url("https://[::1%25eth0]/v1") == false
+    // IPv4 octet range and link-local
+    assert valid_base_url("http://127.999.999.999/v1") == false
+    assert valid_base_url("https://999.1.1.1/v1") == false
+    assert valid_base_url("https://169.254.10.20/v1") == false
+    assert valid_base_url("http://127.5.0.9:20128/v1")
+    // percent-encoded host, traversal, query, fragment
+    assert valid_base_url("https://%31%36%39.254.169.254/v1") == false
+    assert valid_base_url("https://api.example.com/v1/../admin") == false
+    assert valid_base_url("https://api.example.com/%2e%2e/admin") == false
+    assert valid_base_url("https://api.example.com/v1?key=x") == false
+    assert valid_base_url("https://api.example.com/v1#frag") == false
+    assert valid_base_url("https://api.example.com/v1/models")
+    // env var denylist
+    assert valid_env_var("SUPERTOKEN_API_KEY")
+    assert valid_env_var("ROUTERX_API_KEY")
+    assert valid_env_var("MY_PROVIDER_KEY")
+    assert valid_env_var("PATH") == false
+    assert valid_env_var("HOME") == false
+    assert valid_env_var("LD_PRELOAD") == false
+    assert valid_env_var("AWS_SECRET_ACCESS_KEY") == false
+    assert valid_env_var("ANTHROPIC_API_KEY") == false
+    assert valid_env_var("OPENAI_API_KEY") == false
+    assert valid_env_var("GITHUB_TOKEN") == false
+    assert valid_env_var("http_proxy") == false
+    assert valid_env_var("MY_SECRET") == false
+    assert env_var_denied("SUPERTOKEN_API_KEY") == false
+    // doctor hook status: narrow matcher, disableAllHooks, async, timeout 0
+    let narrow = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}],\"PostToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    assert hook_status(narrow).bad_matcher
+    let full = merge_hooks("", "/opt/bloodwall hook")
+    if full is .Some(text) {
+        let st = hook_status(text)
+        assert st.bad_matcher == false
+        assert st.bad_options == false
+        assert st.disabled_all == false
+    }
+    let disabled = "{\"disableAllHooks\":true,\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    assert hook_status(disabled).disabled_all
+    let async_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"async\":true}]}]}}"
+    assert hook_status(async_hook).bad_options
+    let zero_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":0}]}]}}"
+    assert hook_status(zero_timeout).bad_options
+    let ok_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":30}]}]}}"
+    assert hook_status(ok_timeout).bad_options == false
+    // provider collision states
+    let p = preset("supertoken")
+    if p is .Some(pr) {
+        assert opencode_entry_state("", "v1", pr, pr.base_url, "m1", pr.env_var) == "absent"
+        let mine = opencode_merge("", "v1", pr, pr.base_url, "m1", pr.env_var)
+        if mine is .Some(text) {
+            assert opencode_entry_state(text, "v1", pr, pr.base_url, "m1", pr.env_var) == "identical"
+            assert opencode_entry_state(text, "v1", pr, pr.base_url, "m2", pr.env_var) == "ours"
+        }
+        let plain_key = fx("sk_li", "ve_abcdefghijklmnopqrstuvwx")
+        let foreign = "{\"provider\":{\"supertoken\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"Mine\",\"options\":{\"baseURL\":\"https://api.example.com/v1\",\"apiKey\":\"${plain_key}\"},\"models\":{}}}}"
+        assert opencode_entry_state(foreign, "v1", pr, pr.base_url, "m1", pr.env_var) == "collision"
+        let extra = "{\"provider\":{\"supertoken\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"SUPERTOKEN\",\"options\":{\"baseURL\":\"https://std.ai.id/v1\",\"apiKey\":\"{env:SUPERTOKEN_API_KEY}\",\"headers\":{\"x\":\"y\"}},\"models\":{}}}}"
+        assert opencode_entry_state(extra, "v1", pr, pr.base_url, "m1", pr.env_var) == "collision"
+        assert opencode_entry_state("{bad", "v1", pr, pr.base_url, "m1", pr.env_var) == "bad"
+    }
+    assert opencode_schema_conflict("{\"provider\":{},\"providers\":{}}")
+    assert opencode_schema_conflict("{\"provider\":{}}") == false
 }
