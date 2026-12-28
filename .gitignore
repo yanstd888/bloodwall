@@ -1,3 +1,8 @@
 bloodwall-gate0
 *.jsonl
 capture-*.json
+/bloodwall
+.blood/
+tests/harness/capture-*.json
+tests/harness/config/*
+!tests/harness/config/settings.json
