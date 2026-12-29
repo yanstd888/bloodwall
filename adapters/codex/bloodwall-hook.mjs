@@ -116,6 +116,18 @@ function preToolUse(payload) {
   ));
 }
 
+// Text carried by one MCP content block: a text block's `text`, or
+// an embedded resource block's `resource.text` (the engine redacts
+// both, so dropping the latter would lose the redacted resource
+// from the block reason). Binary resources (`resource.blob`) and
+// resource links carry no text.
+function blockText(block) {
+  if (!block || typeof block !== "object") return null;
+  if (typeof block.text === "string") return block.text;
+  if (typeof block.resource?.text === "string") return block.resource.text;
+  return null;
+}
+
 // Text of a tool result / updatedToolOutput in any shape the engine
 // speaks: bare string, { stdout }, Read { file: { content } }, a
 // content-block array, or the MCP object form { content: [...blocks] }.
@@ -127,13 +139,10 @@ function unwrapUpdated(updated) {
   }
   if (Array.isArray(updated?.content)) return unwrapUpdated(updated.content);
   if (Array.isArray(updated)) {
-    const texts = updated
-      .filter((b) => b && typeof b.text === "string")
-      .map((b) => b.text);
+    const texts = updated.map(blockText).filter((t) => t !== null);
     if (texts.length > 0) return texts.join("\n");
   }
-  if (updated && typeof updated.text === "string") return updated.text;
-  return null;
+  return blockText(updated);
 }
 
 function translatePostResult(res, original) {
