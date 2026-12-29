@@ -316,17 +316,23 @@ fn eligible_spans(raw: str) -> Vec<Span> {
 // hashes identically in the middle and at the end of a value;
 // joining with "\n\n" reconstructs the value exactly.
 fn segments(text: str) -> Vec<str> {
+    // Index-based scan: cloning the remaining tail per segment
+    // made a value with many paragraphs quadratic (measured
+    // ~4x per doubling, 16k paragraphs / 3.3 MB in ~3.3 s
+    // through the hook). find_from resumes where the last
+    // separator ended, so the whole split is one pass and each
+    // segment is copied exactly once.
     let out: Vec<str> = []
-    let rest = text.clone()
+    let start: u64 = 0
     while (true) {
-        let found = try rest.find("\n\n")
+        let found = try text.find_from("\n\n", start)
         if found is .Err(_) {
-            out.push(rest)
+            out.push(text[start..text.len()].clone())
             break
         }
         if found is .Ok(at) {
-            out.push(rest[0..at].clone())
-            rest = rest[at + 2..rest.len()].clone()
+            out.push(text[start..at].clone())
+            start = at + 2
         }
     }
     out
@@ -344,6 +350,21 @@ fn known_text(known: Vec<Block>, hash: str) -> Option<str> {
         i += 1
     }
     .None
+}
+
+// Existence only, without cloning the (large) block text.
+fn known_hash(known: Vec<Block>, hash: str) -> bool {
+    let i: u64 = 0
+    while (i < known.len()) {
+        let item = known.get_view(i)
+        if item is .Some(block) {
+            if block.hash == hash {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 // Every unique large block in the redacted tool_response JSON,
@@ -365,7 +386,7 @@ pub fn candidates(raw: str) -> Vec<Block> {
                 if part_opt is .Some(part) {
                     if part.len() >= MIN_BLOCK_BYTES {
                         let hash = block_hash(part)
-                        if known_text(out, hash) is .None {
+                        if known_hash(out, hash) == false {
                             out.push(Block { hash: hash, text: part.to_owned() })
                         }
                     }
@@ -412,12 +433,15 @@ pub fn dedup_json(raw: str, known: Vec<Block>) -> Result {
             let body = raw[span.start + 1..span.end - 1].clone()
             let text = bloodwall.hook.unescape_json(body)
             let parts = segments(text)
-            let rebuilt = ""
+            // Bytes, not string interpolation: rebuilding by
+            // "${rebuilt}${part}" copies the prefix per segment
+            // and is quadratic in paragraph count.
+            let rebuilt = std.bytes.Bytes.with_capacity(text.len())
             let changed = false
             let p: u64 = 0
             while (p < parts.len()) {
                 if p > 0 {
-                    rebuilt = "${rebuilt}\n\n"
+                    rebuilt.push_str("\n\n")
                 }
                 let part_opt = parts.get_view(p)
                 if part_opt is .Some(part) {
@@ -446,17 +470,22 @@ pub fn dedup_json(raw: str, known: Vec<Block>) -> Result {
                         }
                     }
                     if have_piece {
-                        rebuilt = "${rebuilt}${piece}"
+                        rebuilt.push_str(piece)
                     } else {
-                        rebuilt = "${rebuilt}${part}"
+                        rebuilt.push_str(part)
                     }
                 }
                 p += 1
             }
             if changed {
+                let rebuilt_text = ""
+                let rebuilt_result = try rebuilt.to_str()
+                if rebuilt_result is .Ok(value) {
+                    rebuilt_text = value
+                }
                 out.push_str(raw[cursor..span.start])
                 out.push_str("\"")
-                out.push_str(bloodwall.hook.json_escape(rebuilt))
+                out.push_str(bloodwall.hook.json_escape(rebuilt_text))
                 out.push_str("\"")
                 cursor = span.end
             }
@@ -548,6 +577,43 @@ test "dedup small structural binary and lossy strings untouched" {
     assert is_hash("../etc/passwd") == false
     assert is_hash("0123456789abcdef0123456789abcdef")
     assert is_hash("0123456789ABCDEF0123456789abcdef") == false
+}
+
+test "dedup many paragraphs segment handling stays exact" {
+    // Regression: segment splitting and rebuilding used to copy
+    // the remaining tail / accumulated prefix per paragraph
+    // (quadratic). Thousands of small paragraphs around a
+    // repeated large block must still split, replace, and
+    // reconstruct exactly.
+    assert segments("").len() == 1
+    assert segments("a\n\n").len() == 2
+    assert segments("a\n\n\n\nb").len() == 3
+    let block = big_block("many")
+    let joined = std.bytes.Bytes.new()
+    joined.push_str(block)
+    let i: u64 = 0
+    while (i < 4000) {
+        joined.push_str("\n\nsmall paragraph ")
+        joined.push_u64(i)
+        joined.push_str(" with a few ordinary words in it")
+        i += 1
+    }
+    joined.push_str("\n\n")
+    joined.push_str(block)
+    let text = ""
+    let joined_result = try joined.to_str()
+    if joined_result is .Ok(value) {
+        text = value
+    }
+    let raw = "{\"stdout\":\"${bloodwall.hook.json_escape(text)}\",\"stderr\":\"\"}"
+    assert candidates(raw).len() == 1
+    let result = dedup_json(raw, [])
+    assert result.replaced == 1
+    assert result.blocks_to_store.len() == 1
+    assert result.text.contains("small paragraph 0 ")
+    assert result.text.contains("small paragraph 3999 ")
+    assert result.text.contains("many line 3")
+    assert bloodwall.install.parse_json(result.text) is .Some(_)
 }
 
 test "dedup same hash different text kept in full" {

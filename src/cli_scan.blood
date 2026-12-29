@@ -279,6 +279,10 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                 let item_ids: Vec<str> = []
                 let alt_ids: Vec<str> = []
                 let legacy_ids: Vec<str> = []
+                // Pre-exact-byte pin input per item ("" when the
+                // pin input never changed): a binary file pinned
+                // before item 10 carries pin_hash(lossy text).
+                let legacy_inputs: Vec<str> = []
                 let canon_path = canonical_pin_path(path.to_owned())
                 let scanned_path = scanned_abs_path(path.to_owned())
                 let servers = scan.mcp_servers(text)
@@ -289,6 +293,7 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                         item_ids.push("mcp:${canon_path}:${entry.name}")
                         alt_ids.push("mcp:${scanned_path}:${entry.name}")
                         legacy_ids.push("mcp:${path}:${entry.name}")
+                        legacy_inputs.push("")
                         items.push(entry.canonical.clone())
                     }
                     sidx += 1
@@ -302,8 +307,10 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                     // bytes must still trip pin-changed (item 10).
                     // Text files keep their existing pin input.
                     items.push("${text}\n\u{1}bloodwall-exact:${lossy.exact_hash}")
+                    legacy_inputs.push(text.clone())
                 } else {
                     items.push(text)
+                    legacy_inputs.push("")
                 }
                 let item_idx: u64 = 0
                 while (item_idx < items.len()) {
@@ -317,6 +324,18 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                             if alt_opt is .Some(alt) {
                                 alt_id = alt.to_owned()
                             }
+                            let legacy_id = ""
+                            let legacy_opt = legacy_ids.get_view(item_idx)
+                            if legacy_opt is .Some(legacy) {
+                                legacy_id = legacy.to_owned()
+                            }
+                            let legacy_hash = ""
+                            let legacy_input_opt = legacy_inputs.get_view(item_idx)
+                            if legacy_input_opt is .Some(legacy_input) {
+                                if legacy_input.len() > 0 {
+                                    legacy_hash = scan.pin_hash(legacy_input.to_owned())
+                                }
+                            }
                             let existing = scan.pin_lookup(pins, id.to_owned())
                             let alt_existing = scan.pin_lookup(pins, alt_id)
                             if existing is .None && alt_existing is .Some(alt_old) {
@@ -325,32 +344,85 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                                 // the rug-pull check (re-audit 4).
                                 existing = .Some(alt_old)
                             }
-                            if existing is .None {
-                                // Migrate a pre-canonical pin id
-                                // (same file, older spelling) instead
-                                // of minting a fresh pin (RA2-10).
-                                let legacy_opt = legacy_ids.get_view(item_idx)
-                                if legacy_opt is .Some(legacy) {
-                                    if legacy != id {
-                                        existing = scan.pin_lookup(pins, legacy.to_owned())
-                                    }
-                                }
+                            if existing is .None && legacy_id.len() > 0 && legacy_id != id {
+                                // Pre-canonical pin id (same file,
+                                // older spelling): its hash is the
+                                // rug-pull check, not a fresh pin
+                                // (RA2-10).
+                                existing = scan.pin_lookup(pins, legacy_id)
                             }
                             if existing is .Some(old) {
-                                if old.hash != hash {
-                                    if accept_pins {
-                                        pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: state.now_iso() })
-                                        if alt_id != id {
-                                            pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
-                                        }
-                                        pins_changed = true
-                                        notes.push("pin accepted (changed): ${id}")
-                                    } else {
-                                        findings.push(scan.Finding {
-                                            severity: scan.HIGH, kind: "pin-changed", source: path.to_owned(),
-                                            detail: "${id} changed since it was pinned at ${old.pinned_at}; review the change, then re-run with --accept-pins to approve it",
-                                        })
+                                // Verified against the current pin
+                                // input, or against the legacy
+                                // lossy-text input of a binary file
+                                // pinned before exact-byte pins: the
+                                // text is unchanged, so upgrade the
+                                // pin instead of reporting a change
+                                // the user cannot review from a hash.
+                                let legacy_format = legacy_hash.len() > 0 && legacy_hash != hash && old.hash == legacy_hash
+                                if old.hash == hash || legacy_format {
+                                    // Complete/migrate the pin onto
+                                    // the canonical and as-scanned
+                                    // ids and drop the legacy id:
+                                    // leaving it behind meant a
+                                    // later scan via another
+                                    // spelling minted a fresh pin
+                                    // and skipped the rug-pull
+                                    // check entirely.
+                                    let migrated = false
+                                    let canon_pin = scan.pin_lookup(pins, id.to_owned())
+                                    // Complete a missing id or
+                                    // upgrade a legacy-format hash;
+                                    // never overwrite a present pin
+                                    // carrying a different hash.
+                                    let canon_needs = legacy_format
+                                    if canon_pin is .None {
+                                        canon_needs = true
                                     }
+                                    if canon_needs {
+                                        pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: old.pinned_at.clone() })
+                                        migrated = true
+                                    }
+                                    if alt_id != id {
+                                        let alt_pin = scan.pin_lookup(pins, alt_id)
+                                        let alt_needs = legacy_format
+                                        if alt_pin is .None {
+                                            alt_needs = true
+                                        }
+                                        if alt_needs {
+                                            pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash.clone(), source: path.to_owned(), pinned_at: old.pinned_at.clone() })
+                                            migrated = true
+                                        }
+                                    }
+                                    if legacy_id.len() > 0 && legacy_id != id && legacy_id != alt_id {
+                                        if scan.pin_lookup(pins, legacy_id) is .Some(_) {
+                                            pins = scan.pins_remove(pins, legacy_id)
+                                            migrated = true
+                                            notes.push("pin migrated: ${legacy_id} -> ${id}")
+                                        }
+                                    }
+                                    if legacy_format {
+                                        migrated = true
+                                        notes.push("pin migrated (legacy binary pin upgraded to exact-byte pin): ${id}")
+                                    }
+                                    if migrated {
+                                        pins_changed = true
+                                    }
+                                } else if accept_pins {
+                                    pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: state.now_iso() })
+                                    if alt_id != id {
+                                        pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                    }
+                                    if legacy_id.len() > 0 && legacy_id != id && legacy_id != alt_id {
+                                        pins = scan.pins_remove(pins, legacy_id)
+                                    }
+                                    pins_changed = true
+                                    notes.push("pin accepted (changed): ${id}")
+                                } else {
+                                    findings.push(scan.Finding {
+                                        severity: scan.HIGH, kind: "pin-changed", source: path.to_owned(),
+                                        detail: "${id} changed since it was pinned at ${old.pinned_at}; review the change, then re-run with --accept-pins to approve it",
+                                    })
                                 }
                             } else if file_has_high {
                                 // --accept-pins approves a changed
