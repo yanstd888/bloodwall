@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.3.3 — 2026-12-29
+
+Eight optimizations in one pass: hook latency back down,
+injection spotlight wrap, OpenCode adapter, report repricing
+and per-session budget reporting, state retention pruning,
+module split, lint at zero with a CI gate, and Blood 0.0.26.
+Tests grew 117 to 135.
 
 - Report USD budget eligibility is now per session, matching
   the hook: an old session with unpriced usage no longer labels

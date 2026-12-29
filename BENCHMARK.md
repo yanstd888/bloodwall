@@ -1,7 +1,7 @@
 # Benchmark — bloodwall
 
-Latest run: Blood 0.0.26 toolchain check on main (see below);
-the v0.3.2 release-binary run is kept as its own section. Earlier tables
+Latest run: v0.3.3 release binary (see below);
+earlier release runs are kept as their own sections. Earlier tables
 are historical, including the v0.1.0 loss.
 
 Measured 2026-12-28 on a shared Linux x86_64 VM (AMD EPYC 9D25,
@@ -229,6 +229,18 @@ PreToolUse 256 KiB p50 20.49 ms. Scan of
 50 files p50 10.03 ms. Raw output in
 `benchmark/results.json` / `results-v2.json` now records this
 run; the v0.3.2 numbers above are the release record.
+
+## v0.3.3 run (2026-12-29)
+
+`benchmark/results.json` / `results-v2.json` record a binary
+reporting version 0.3.3 (1,452,376 bytes, Blood 0.0.26,
+`BLOOD_CPU=generic`), one run on a shared VM. Corpus-v1
+35/35, corpus-v2 18/18, no false positives. PostToolUse
+256 KiB p50 14.02 ms / p95 24.99 ms — back
+under the v0.3.0 number after the latency work; PreToolUse
+256 KiB p50 16.87 ms / p95 35.92 ms (noisy tail,
+reported as measured). PostToolUse 16 KiB p50
+2.4 ms. Scan 50 files p50 8.44 ms.
 
 ## Q3 — What does bloodwall do to token cost? (synthetic replay, ESTIMATE)
 

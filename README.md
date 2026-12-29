@@ -27,10 +27,10 @@ proven on Claude Code; OpenCode is covered by the plugin in
 provider), plus config generation. Other agents are not supported
 yet (see FAQ).
 
-> Status: **v0.3.2.** Injection flagging, shell completions
-> and a man page, report timezone and USD budget cap, and a
-> full external review hardening pass, on top of v0.3.1.
-> `bloodwall version` reports `0.3.2`.
+> Status: **v0.3.3.** Injection spotlight wrap (opt-in),
+> OpenCode adapter, report repricing, state retention
+> pruning, and hook latency back down, on top of v0.3.2.
+> `bloodwall version` reports `0.3.3`.
 > Building from source needs Blood 0.0.26 and Clang 16+.
 
 | Platform | Verification |
@@ -84,7 +84,7 @@ binary for your platform, verifies it against the release
 in `~/.local/bin/bloodwall`. Read it before piping it into a
 shell; that advice applies to every installer, this one
 included. It lives in this repo as `install.sh`, and the
-pinned-version form is `sh install.sh v0.3.2`. To upgrade,
+pinned-version form is `sh install.sh v0.3.3`. To upgrade,
 re-run the installer; it replaces the binary in place and
 leaves your hooks and config alone. Add `--init`
 if you also want it to merge the hooks and run `doctor`.
@@ -109,7 +109,7 @@ CLI installed, check where the file was built before running
 it:
 
 ```sh
-gh attestation verify bloodwall-v0.3.2-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.3-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Then move it onto your `PATH` under the plain name
@@ -120,10 +120,10 @@ the hook.
 Linux:
 
 ```sh
-grep 'bloodwall-v0.3.2-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.2-linux-x86_64
+grep 'bloodwall-v0.3.3-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.3-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.2-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.3-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init    # merges hooks into Claude Code settings, with backup
 bloodwall doctor  # check everything is wired up (also prunes expired state)
 ```
@@ -131,21 +131,21 @@ bloodwall doctor  # check everything is wired up (also prunes expired state)
 macOS (same flow, `shasum` instead of `sha256sum`):
 
 ```sh
-grep 'bloodwall-v0.3.2-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.2-macos-arm64
+grep 'bloodwall-v0.3.3-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.3.3-macos-arm64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.2-macos-arm64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.3-macos-arm64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
 Windows (PowerShell; compare the printed hash with the
-`bloodwall-v0.3.2-windows-x86_64.exe` line in `SHA256SUMS.txt`,
+`bloodwall-v0.3.3-windows-x86_64.exe` line in `SHA256SUMS.txt`,
 then rename the file to `bloodwall.exe` in a folder on your
 `PATH`):
 
 ```powershell
-(Get-FileHash .\bloodwall-v0.3.2-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.2-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+(Get-FileHash .\bloodwall-v0.3.3-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.3.3-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
 bloodwall init; bloodwall doctor
 ```
 
@@ -320,10 +320,10 @@ not.
   word-shaped output probes at about 58 ms median; no 1 MiB
   target is claimed. Numbers and method in
   [BENCHMARK.md](BENCHMARK.md). Those numbers were measured
-  on the v0.3.0 binary. The v0.3.2 binary re-ran the same
-  corpus at p50 31.02 ms / p95 34.08 ms at 256 KiB — slower,
-  because variant detection now always runs; both numbers
-  stay published in BENCHMARK.md.
+  on the v0.3.0 binary. v0.3.2 slowed to p50 31.02 ms
+  (variant detection always running); v0.3.3 brings it back
+  to p50 14.02 ms / p95 24.99 ms at 256 KiB. All
+  numbers stay published in BENCHMARK.md.
 
 ## Configuration
 
@@ -380,7 +380,7 @@ What success looks like:
 
 ```text
 $ bloodwall doctor
-bloodwall 0.3.2 (ruleset 1)
+bloodwall 0.3.3 (ruleset 1)
 [ok] global hooks installed once each in ~/.claude/settings.json
 [ok] hook binary exists and is executable: ~/.local/bin/bloodwall
 [ok] state dir ~/.bloodwall
