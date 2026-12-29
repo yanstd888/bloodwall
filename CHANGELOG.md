@@ -2,6 +2,90 @@
 
 ## Unreleased
 
+- OpenCode adapter (`adapters/opencode/`): a thin plugin forwarding
+  `tool.execute.before`/`after` to the same `bloodwall hook` engine,
+  so credential-file reads are denied and secrets in tool output are
+  redacted before the model reads them. Verified against OpenCode
+  1.19.6 with a local mock provider; the ask tier blocks instead of
+  prompting (no prompt channel in the before hook), and the adapter
+  fails open like the Claude Code hooks. Not yet wired into CI.
+
+- State retention pruning: guard events (`events.jsonl` and its
+  rotated `.1`) and per-session loop logs older than
+  `state.retention_days` are now pruned instead of accumulating
+  forever. The default is 30 days -- events can embed redacted
+  command fragments, so unbounded retention by default was the
+  unsafe choice; `retention_days = 0` in your own
+  `~/.bloodwall/config.toml` disables pruning explicitly, and
+  values over 36500 clamp. A project `.bloodwall.toml` cannot
+  move retention in either direction: it can neither weaken
+  privacy by lengthening/disabling it nor wipe your guard
+  history by shortening it. The hook prunes at most once a day
+  (current session exempt), `init` prunes on install only
+  (`--remove` never deletes state; JSON gains
+  `retention_days`/`retention_pruned_events`/
+  `retention_pruned_session_logs`), and `doctor` prunes before
+  its checks and reports the counts -- its only mutation, so
+  it is no longer strictly read-only. Pruning is race- and
+  symlink-safe (state lock, per-file lock with identity
+  re-verification, atomic replacement, no following planted
+  links) and keeps anything it cannot date or safely replace:
+  corrupt event lines, foreign files, symlinks, and all state
+  when the config is unreadable. Config, pins, prices, and
+  transcripts are never pruned; `report` guard-event history
+  is bounded by retention.
+- Report repricing per usage date: cost is now computed from
+  dated usage buckets, each priced by the latest `prices.toml`
+  row whose `effective_from` is on or before that usage date
+  (in the report's day-boundary frame), instead of today's
+  newest row applied to all history. Usage before the first
+  row, future-dated usage, and usage without a timestamp are
+  cost-unknown with the reason named, never priced at the
+  newest row; the USD budget cap uses the same per-date
+  pricing and stays unenforced when any session usage cannot
+  be priced by date. JSON gains `price_rows` (every row
+  applied, oldest first); `price_effective_from`/`price_source`
+  remain, comma/pipe-joined when several rows applied.
+- `prices.toml` now parses common TOML instead of only exact
+  `[[price]]` blocks: `[price]` single table,
+  `price = { ... }`, `price = [ { ... }, ... ]`, dotted and
+  quoted keys, basic/literal/multiline strings with escapes,
+  comments anywhere (including trailing), underscored and
+  hex/octal/binary integers, unquoted TOML dates/datetimes for
+  `effective_from`, CRLF and a leading BOM. Unknown top-level
+  tables/keys warn once and are ignored without breaking later
+  rows. Errors are honest: malformed syntax, duplicate
+  keys/tables, conflicts, and wrong types (float/string
+  amount, non-string model, negative or out-of-range amount)
+  warn with a line number and the row is ignored, with parsing
+  recovering at the next line; nothing is silently zeroed.
+- Injection spotlight wrap (opt-in): `hook.injection_mode =
+  "wrap"` spotlights flagged tool output between BEGIN/END
+  UNTRUSTED TOOL OUTPUT markers, in addition to the warning
+  and `quarantine` event (whose detail now names the mode:
+  `wrap score N; wrapped K string value(s) ...`). The marker
+  nonce is derived deterministically from the redacted content
+  and verified absent from it, raw and JSON-decoded,
+  case-insensitive, so the content cannot contain its own
+  closing marker in plain or `\u`-escaped spelling; when no
+  such boundary can be established the flagged output is
+  withheld behind a same-shape placeholder. Every non-empty
+  string value is wrapped with the `tool_response` JSON shape
+  preserved; known structural values (`type: "text"`, common
+  `mimeType`, image/audio base64 `data`) and object keys stay
+  verbatim. `"flag"` remains the default and is unchanged,
+  `"off"` still disables the check (doctor names it a
+  weakening, unknown values are a doctor problem and keep the
+  mode in force), and a project `.bloodwall.toml` can only
+  tighten the mode (`off` -> `flag` -> `wrap`), never weaken
+  it. Honest limits: wrapping only marks what the heuristic
+  scorer caught; a missed injection passes unmarked. Measured
+  with `benchmark/injection_corpus.py` (synthetic, seeded):
+  24/24 positives flagged and wrapped, shape preserved, 0/24
+  negatives flagged, 1/240 false positives in a synthetic
+  clean session of prose/docs/code/logs (sender/data/send
+  words co-occurring across paragraphs), 0/34 README
+  paragraphs flagged; real-session FP rate unmeasured.
 - Toolchain: Blood 0.0.25 -> 0.0.26 in CI, release, and
   harness workflows (pinned archives with official SHA-256
   from the v0.0.26 release notes). Audited the silent
