@@ -1,0 +1,312 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+// Strict flag validation (audit round 2, BW2-02): unknown flags,
+// positional arguments, duplicate flags (bool and value alike,
+// re-audit 5), and missing flag values are usage errors BEFORE
+// any side effect. Value flags accept '--flag value' and
+// '--flag=value' (re-audit 5); bool flags reject '=value' with a
+// hint. A bare '--' terminator is allowed; anything after it is
+// a positional argument these commands do not take (scan is the
+// exception and parses paths itself).
+pub struct PreparedArgs {
+    pub args: Vec<str>
+    pub problem: str
+}
+
+pub fn prepare_args(args: Vec<str>, bool_flags: Vec<str>, value_flags: Vec<str>) -> PreparedArgs {
+    let normalized: Vec<str> = []
+    let i: u64 = 0
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(arg) {
+            if arg.starts_with("--") && arg.contains("=") {
+                let eq = try arg.find("=")
+                let at: u64 = 0
+                if eq is .Ok(pos) {
+                    at = pos
+                }
+                let name = arg[0..at].clone()
+                let value = arg[at + 1..arg.len()].clone()
+                if contains_str(bool_flags, name) {
+                    return PreparedArgs { args: normalized, problem: "${name} does not take a value; use ${name} on its own" }
+                }
+                if contains_str(value_flags, name) == false {
+                    return PreparedArgs { args: normalized, problem: "unknown argument '${arg}'" }
+                }
+                if value.len() == 0 {
+                    return PreparedArgs { args: normalized, problem: "${name} needs a value (got '${arg}')" }
+                }
+                normalized.push(name)
+                normalized.push(value)
+            } else {
+                normalized.push(arg.to_owned())
+            }
+        }
+        i += 1
+    }
+    let seen: Vec<str> = []
+    let j: u64 = 0
+    while (j < normalized.len()) {
+        let item = normalized.get_view(j)
+        if item is .Some(arg) {
+            if arg == "--" {
+                if j + 1 < normalized.len() {
+                    let next = normalized.get_view(j + 1)
+                    if next is .Some(value) {
+                        return PreparedArgs { args: normalized, problem: "unknown argument '${value}'" }
+                    }
+                }
+                return PreparedArgs { args: normalized, problem: "" }
+            }
+            if contains_str(bool_flags, arg) {
+                if contains_str(seen, arg) {
+                    return PreparedArgs { args: normalized, problem: "duplicate flag ${arg}" }
+                }
+                seen.push(arg.to_owned())
+                j += 1
+                continue
+            }
+            if contains_str(value_flags, arg) {
+                if contains_str(seen, arg) {
+                    return PreparedArgs { args: normalized, problem: "duplicate flag ${arg}" }
+                }
+                seen.push(arg.to_owned())
+                if j + 1 >= normalized.len() {
+                    return PreparedArgs { args: normalized, problem: "${arg} needs a value" }
+                }
+                let next = normalized.get_view(j + 1)
+                if next is .Some(value) {
+                    if value.starts_with("--") {
+                        return PreparedArgs { args: normalized, problem: "${arg} needs a value (use ${arg}=<value> if the value itself starts with --)" }
+                    }
+                }
+                j += 2
+                continue
+            }
+            return PreparedArgs { args: normalized, problem: "unknown argument '${arg}'" }
+        }
+        j += 1
+    }
+    PreparedArgs { args: normalized, problem: "" }
+}
+
+priv fn validate_args(args: Vec<str>, bool_flags: Vec<str>, value_flags: Vec<str>) -> str {
+    prepare_args(args, bool_flags, value_flags).problem
+}
+
+fn contains_str(list: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0
+    while (i < list.len()) {
+        let item = list.get_view(i)
+        if item is .Some(v) {
+            if v == needle {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// One error shape everywhere (re-audit 5, B2): with --json the
+// error is a valid JSON object on stdout, never plain text a
+// JSON consumer chokes on; without it, a clear line on stderr.
+fn error_exit_code(cmd: str, message: str, json_out: bool, code: u8) -> u8 needs { std.sys.Stdio } {
+    if json_out {
+        let out = "{\"ok\":false,\"command\":\"${hook.json_escape(cmd)}\",\"error\":\"${hook.json_escape(message)}\",\"exit_code\":${code}}\n"
+        let written = try std.sys.Stdio.write_out(out)
+        if written is .Ok(_) {
+            return code
+        }
+        return code
+    }
+    std.sys.Stdio.eprintln("bloodwall: ${message}")
+    code
+}
+
+fn error_exit(cmd: str, message: str, json_out: bool) -> u8 needs { std.sys.Stdio } {
+    error_exit_code(cmd, message, json_out, 2)
+}
+
+fn usage_error(cmd: str, problem: str) -> u8 needs { std.sys.Stdio } {
+    usage_error_json(cmd, problem, false)
+}
+
+fn usage_error_json(cmd: str, problem: str, json_out: bool) -> u8 needs { std.sys.Stdio } {
+    error_exit(cmd, "${cmd}: ${problem}. Run 'bloodwall help ${cmd}'.", json_out)
+}
+
+// Broken state must never read as success (re-audit 5): no home
+// at all, a state path that is a file, or a config.toml that is
+// a directory/other node. "" means usable.
+fn state_dir_usable(home: str) -> bool needs { std.sys.Fs } {
+    let info = state.path_info(home)
+    if info.kind == "dir" {
+        return true
+    }
+    if info.kind == "symlink" {
+        let resolved = try std.sys.Fs.resolve(home)
+        if resolved is .Ok(target) {
+            return state.path_info(target).kind == "dir"
+        }
+    }
+    false
+}
+
+fn state_problem() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = state.home_dir()
+    if home.len() == 0 {
+        return "no home directory found: set HOME (or USERPROFILE on Windows) or BLOODWALL_HOME; refusing to use /.bloodwall or a cwd-relative state dir"
+    }
+    let info = state.path_info(home)
+    if info.kind != "missing" && info.kind != "dir" {
+        if state_dir_usable(home) == false {
+            return "state path ${home} exists but is not a directory (${info.kind}); move it aside or set BLOODWALL_HOME to a directory"
+        }
+    }
+    let config_path = "${home}/config.toml"
+    let config = state.read_state(config_path)
+    if config.status == "other" {
+        return "config ${config_path} is not a regular file (directory, device, or FIFO); refusing to ignore it"
+    }
+    if config.status == "unreadable" {
+        return "config ${config_path} exists but is not readable UTF-8 text; refusing to ignore it"
+    }
+    if config.status == "missing" && state.is_symlink(config_path) {
+        return "config ${config_path} is a dangling symlink; fix or remove it"
+    }
+    ""
+}
+
+fn has_exec_bit(mode: u64) -> bool {
+    // any of 0o100 / 0o010 / 0o001
+    let m = mode % 512
+    m / 64 % 2 == 1 || m / 8 % 2 == 1 || m % 2 == 1
+}
+
+// An existing regular file that can actually be executed
+// (symlinks followed to their target; .exe by extension).
+fn executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let info = state.path_info(path)
+    if info.kind == "file" {
+        return has_exec_bit(info.mode) || path.ends_with(".exe")
+    }
+    if info.kind == "symlink" {
+        let resolved = try std.sys.Fs.resolve(path)
+        if resolved is .Ok(target) {
+            let tinfo = state.path_info(target)
+            if tinfo.kind == "file" {
+                return has_exec_bit(tinfo.mode) || target.ends_with(".exe") || path.ends_with(".exe")
+            }
+        }
+    }
+    false
+}
+
+// PATH lookup for a bare hook command (re-audit 5, B1): doctor
+// used to warn-and-pass a command no shell could find. Empty
+// PATH entries (cwd) are not trusted. Returns the found path
+// or "".
+fn path_lookup(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let path_var = std.sys.Env.var("PATH")
+    let path_text = ""
+    if path_var is .Some(v) {
+        path_text = v
+    }
+    if path_text.len() == 0 {
+        return ""
+    }
+    let windows_style = path_text.contains(";")
+    let entries = if windows_style { path_text.split(";") } else { path_text.split(":") }
+    let i: u64 = 0
+    while (i < entries.len()) {
+        let entry = entries.get_view(i)
+        if entry is .Some(dir) {
+            if dir.len() > 0 {
+                let candidate = "${dir}/${name}"
+                if executable_file(candidate) {
+                    return candidate
+                }
+                if windows_style && name.ends_with(".exe") == false {
+                    let exe_candidate = "${dir}/${name}.exe"
+                    if executable_file(exe_candidate) {
+                        return exe_candidate
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+// Why a hook command would not run, or "" when it would
+// (re-audit 5): relative path, missing/not-a-file/not
+// executable binary, or a bare name absent from PATH.
+fn command_binary_problem(command: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let bin = command.clone()
+    if bin.ends_with(" hook") {
+        bin = bin[0..bin.len() - 5].clone()
+    }
+    if bin.starts_with("\"") && bin.ends_with("\"") && bin.len() > 2 {
+        bin = bin[1..bin.len() - 1].clone()
+    }
+    if bin.contains("/") || bin.contains("\\") {
+        if command_is_relative(command) {
+            return "hook command is a relative path (${command}); it would resolve against each session cwd"
+        }
+        let info = state.path_info(bin)
+        if info.kind == "missing" {
+            return "hook binary ${bin} does not exist"
+        }
+        if executable_file(bin) == false {
+            if info.kind == "dir" {
+                return "hook binary ${bin} is a directory, not an executable file"
+            }
+            if info.kind == "file" {
+                return "hook binary ${bin} is not executable (chmod +x it)"
+            }
+            return "hook binary ${bin} is not an executable regular file (${info.kind})"
+        }
+        return ""
+    }
+    if path_lookup(bin).len() == 0 {
+        return "hook command '${bin}' was not found on PATH (install bloodwall on PATH, run init from the download directory, or pass --command /path/to/bloodwall)"
+    }
+    ""
+}
+
+fn flag_value(args: Vec<str>, name: str) -> Option<str> {
+    let i: u64 = 0
+    while (i + 1 < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(v) {
+            if v == name {
+                let next = args.get_view(i + 1)
+                if next is .Some(value) {
+                    return .Some(value.to_owned())
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    let i: u64 = 0
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(v) {
+            if v == name {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+

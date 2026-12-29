@@ -1,0 +1,1193 @@
+namespace bloodwall.policy
+
+// Part of the bloodwall.policy namespace, split out of policy.blood
+// for size; same namespace, no API change.
+
+fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed = tokenize(command)
+    if parsed.ok == false {
+        return out
+    }
+    let snapshots = segment_snapshots(parsed.segments)
+    let segments = resolve_all(parsed.segments, snapshots)
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let seg_opt = segments.get_view(i)
+        if seg_opt is .Some(seg) {
+            let assigns = snapshot_at(snapshots, i)
+            let program = program_name(seg)
+            let (pidx, pfound) = program_index(seg)
+            if depth < 3 {
+                // shell -c (any spelling), shell heredoc/herestring
+                // and eval all carry a nested command (A5-2..5)
+                let nested_cmds: Vec<str> = []
+                if is_shell(program) {
+                    let codes = inline_codes(seg, program)
+                    let ci: u64 = 0
+                    while (ci < codes.len()) {
+                        let c = codes.get_cloned(ci)
+                        if c is .Some(code) {
+                            nested_cmds.push(code)
+                        }
+                        ci += 1
+                    }
+                }
+                if (is_shell(program) || program == "eval" || program == "source" || program == ".") && seg.heredoc.len() > 0 {
+                    nested_cmds.push(seg.heredoc.clone())
+                }
+                if program == "eval" && pfound && pidx + 1 < seg.tokens.len() {
+                    let joined = expand_vars(join_raw_from(seg, pidx + 1), assigns)
+                    if joined.contains("$") == false && joined.len() > 0 {
+                        nested_cmds.push(joined)
+                    }
+                }
+                let hj: u64 = 0
+                while (hj + 1 < seg.tokens.len()) {
+                    let ht = seg.tokens.get_cloned(hj)
+                    if ht is .Some(token) {
+                        if token == "<<<" && (is_shell(program) || program == "eval") {
+                            let code_opt = seg.tokens.get_cloned(hj + 1)
+                            if code_opt is .Some(code) {
+                                nested_cmds.push(code)
+                            }
+                        }
+                    }
+                    hj += 1
+                }
+                let ni: u64 = 0
+                while (ni < nested_cmds.len()) {
+                    let nested_opt = nested_cmds.get_cloned(ni)
+                    if nested_opt is .Some(nested_cmd) {
+                        let nested = bash_reader_paths_depth(nested_cmd, depth + 1)
+                        let k: u64 = 0
+                        while (k < nested.len()) {
+                            let p = nested.get_cloned(k)
+                            if p is .Some(path) {
+                                out.push(path)
+                            }
+                            k += 1
+                        }
+                    }
+                    ni += 1
+                }
+            }
+            let reader = is_reader(program) || program == "curl" || program == "wget"
+            let options = true
+            let pattern_pending = false
+            let j: u64 = 0
+            while (j < seg.tokens.len()) {
+                let t = seg.tokens.get_cloned(j)
+                if t is .Some(token) {
+                    let after_herestring = false
+                    let skip_pattern = pattern_pending
+                    pattern_pending = false
+                    if skip_pattern == false && options && pfound && j > pidx {
+                        if token == "--" {
+                            options = false
+                            skip_pattern = true
+                        } else if is_pattern_flag(program, token) {
+                            pattern_pending = token.contains("=") == false
+                            skip_pattern = true
+                        }
+                    }
+                    if j > 0 {
+                        let prev_opt = seg.tokens.get_cloned(j - 1)
+                        if prev_opt is .Some(prev_tok) {
+                            if prev_tok == "<<<" {
+                                after_herestring = true
+                            }
+                        }
+                    }
+                    let ref_path = explicit_ref(token)
+                    if skip_pattern {
+                        // grep pattern text, not a file read
+                    } else if ref_path.len() > 0 && token.contains("=") && (token.starts_with("-") || token.contains("=@") || program == "dd" || program == "curl" || program == "wget") {
+                        out.push(ref_path)
+                    } else if reader && after_herestring == false && (options == false || token.starts_with("-") == false) &&
+                        token != ">" && token != "<" && token != "<<<" &&
+                        token != "<(" && token != ">(" && (pfound == false || j > pidx) {
+                        // expand a variable path so symlink
+                        // resolution sees the real target
+                        let expanded = expand_vars(token, assigns)
+                        out.push(expanded)
+                    }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+
+// Shell semantics the tokenizer does not model (re-audit 1,
+// BW4-02): variable indirection, brace expansion, ANSI-C quoting,
+// glob patterns that can match credential files, and flag-attached
+// file references. Each resolves to candidate paths that classify
+// like literal ones.
+fn decode_ansi_c(token: str) -> str {
+    if token.contains("\\x") == false && token.contains("\\0") == false {
+        return token.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < token.len()) {
+        if token.byte(i) == 92 && i + 3 < token.len() && token.byte(i + 1) == 120 {
+            let hi = bloodwall.redact.hex_value_pub(token.byte(i + 2))
+            let lo = bloodwall.redact.hex_value_pub(token.byte(i + 3))
+            if hi is .Some(h) {
+                if lo is .Some(l) {
+                    out.push_byte((h * 16 + l).to_u8())
+                    i += 4
+                    continue
+                }
+            }
+        }
+        if token.byte(i) == 92 && i + 3 < token.len() && token.byte(i + 1) == 48 {
+            let d1 = token.byte(i + 2)
+            let d2 = token.byte(i + 3)
+            if d1 >= 48 && d1 <= 55 && d2 >= 48 && d2 <= 55 {
+                out.push_byte(((d1.to_u64() - 48) * 8 + (d2.to_u64() - 48)).to_u8())
+                i += 4
+                continue
+            }
+        }
+        out.push_byte(token.byte(i))
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    token.clone()
+}
+
+fn brace_candidates(token: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = try token.find("{")
+    if open is .Ok(o) {
+        let close = try token.find("}")
+        if close is .Ok(c) {
+            if c > o {
+                let prefix = token[0..o].clone()
+                let suffix = token[c + 1..token.len()].clone()
+                let inner = token[o + 1..c].clone()
+                let parts = inner.split(",")
+                let i: u64 = 0
+                while (i < parts.len()) {
+                    let part = parts.get_view(i)
+                    if part is .Some(p) {
+                        out.push("${prefix}${p}${suffix}")
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+    out
+}
+
+fn glob_level(token: str) -> u64 {
+    if token.contains("*") == false && token.contains("?") == false {
+        return 0
+    }
+    let lowered = lower_str(token)
+    if lowered.contains("env") || lowered.contains(".ssh") ||
+        lowered.contains("credential") || lowered.contains("id_rsa") ||
+        lowered.contains("id_ed25519") {
+        return 2
+    }
+    let literal = lower_str(deglob(token))
+    if literal.len() >= 2 && (".env".starts_with(literal) || ".ssh".starts_with(literal) ||
+        ".aws".starts_with(literal) || ".gnupg".starts_with(literal)) {
+        return 2
+    }
+    if lowered.starts_with(".") || lowered.contains("/.") {
+        return 1
+    }
+    0
+}
+
+fn flag_attached_ref(token: str) -> str {
+    if token.starts_with("-") == false || token.len() < 3 {
+        return ""
+    }
+    let i: u64 = 1
+    while (i < token.len() && bloodwall.redact.is_alpha(token.byte(i))) {
+        i += 1
+    }
+    if i >= token.len() {
+        return ""
+    }
+    let rest = token[i..token.len()].clone()
+    if rest.starts_with(".") || rest.starts_with("/") || rest.starts_with("~") {
+        return rest
+    }
+    ""
+}
+
+// Substitute $NAME and ${NAME} from assignments in effect at
+// this point in the command, so concatenation resolves:
+// x=.e; y=nv; cat $x$y and cat ${x}nv both name .env
+// (re-audit 3). Unknown variables are left as-is;
+// ${NAME:-default} forms keep their existing path. A few
+// rounds resolve chained values (a=$b, b=.env).
+//
+// Total work is bounded: branching values (v1=$v0$v0... x50,
+// v2=$v1$v1... x50, ...) expand exponentially without a shared
+// budget, stalling the hook for seconds. Every substitution
+// charges the shared counter and the output is capped; on
+// exceeding either, expansion is unresolved (the sentinel
+// below, which still contains $) and callers ask instead of
+// hanging or allowing.
+fn expansion_limit_sentinel() -> str {
+    "$$__bloodwall_expansion_limit__"
+}
+
+fn expand_vars(token: str, assigns: Vec<str>) -> str {
+    let budget = std.bytes.Bytes.new()
+    expand_vars_depth(token, assigns, 0, mut budget)
+}
+
+// expand_vars(token, assigns) == sentinel, for callers holding
+// a borrowed token view that only need the yes/no answer.
+fn expansion_limit_hit(token: str, assigns: Vec<str>) -> bool {
+    expand_vars(token, assigns) == expansion_limit_sentinel()
+}
+
+fn expand_vars_depth(token: str, assigns: Vec<str>, depth: u64, mut budget: std.bytes.Bytes) -> str {
+    if budget.len() > 128 {
+        return expansion_limit_sentinel()
+    }
+    if depth > 4 || token.contains("$") == false {
+        return token.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let changed = false
+    let i: u64 = 0
+    while (i < token.len()) {
+        if budget.len() > 128 || out.len() > 4096 {
+            return expansion_limit_sentinel()
+        }
+        if token.byte(i) == 36 && i + 1 < token.len() {
+            let braced = token.byte(i + 1) == 123
+            let name_start = if braced { i + 2 } else { i + 1 }
+            let name_end = name_start
+            while (name_end < token.len() &&
+                (bloodwall.redact.is_alnum(token.byte(name_end)) || token.byte(name_end) == 95)) {
+                name_end += 1
+            }
+            let after = name_end
+            let op_word = ""
+            let op_kind: u64 = 0
+            if braced && after < token.len() && token.byte(after) == 125 {
+                after += 1
+            } else if braced && after < token.len() {
+                // ${name:-default} resolves to the default when
+                // name was never assigned in this command, so
+                // ${CMD:-rm} -rf src and cat ${F:-.env} judge
+                // as the words they run/read (A5-3)
+                let kind: u64 = 0
+                let op_len: u64 = 0
+                if after + 1 < token.len() && token.byte(after) == 58 && (token.byte(after + 1) == 45 || token.byte(after + 1) == 61) {
+                    kind = 1
+                    op_len = 2
+                } else if token.byte(after) == 45 || token.byte(after) == 61 {
+                    kind = 1
+                    op_len = 1
+                } else if after + 1 < token.len() && token.byte(after) == 58 && token.byte(after + 1) == 43 {
+                    kind = 2
+                    op_len = 2
+                } else if token.byte(after) == 43 {
+                    kind = 2
+                    op_len = 1
+                }
+                if kind > 0 {
+                    let scan = after + op_len
+                    let nest: u64 = 1
+                    let close = token.len()
+                    let closed = false
+                    while (scan < token.len() && closed == false) {
+                        if token.byte(scan) == 36 && scan + 1 < token.len() && token.byte(scan + 1) == 123 {
+                            nest += 1
+                            scan += 2
+                        } else if token.byte(scan) == 125 {
+                            nest -= 1
+                            if nest == 0 {
+                                close = scan
+                                closed = true
+                            } else {
+                                scan += 1
+                            }
+                        } else {
+                            scan += 1
+                        }
+                    }
+                    if closed {
+                        op_word = token[after + op_len..close].clone()
+                        op_kind = kind
+                        after = close + 1
+                    } else {
+                        after = name_start
+                    }
+                } else {
+                    after = name_start
+                }
+            }
+            if name_end > name_start && after > name_start {
+                let name = token[name_start..name_end].clone()
+                let (value, found) = lookup_assign(assigns, name)
+                if found || op_kind == 1 {
+                    budget.push_byte(1)
+                    if budget.len() > 128 {
+                        return expansion_limit_sentinel()
+                    }
+                    // Expand the value on its own before splicing:
+                    // b=$a with ${b}nv must not reparse as $anv.
+                    let piece = ""
+                    if found && op_kind != 2 {
+                        piece = expand_vars_depth(value, assigns, depth + 1, mut budget)
+                    } else {
+                        piece = expand_vars_depth(op_word, assigns, depth + 1, mut budget)
+                    }
+                    if piece == expansion_limit_sentinel() || out.len() + piece.len() > 4096 {
+                        return expansion_limit_sentinel()
+                    }
+                    out.push_str(piece)
+                    changed = true
+                    i = after
+                    continue
+                }
+                if op_kind == 2 {
+                    changed = true
+                    i = after
+                    continue
+                }
+            }
+        }
+        out.push_byte(token.byte(i))
+        i += 1
+    }
+    if changed == false {
+        return token.clone()
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    token.clone()
+}
+
+
+// ---- re-audit 5: unresolved programs, inline code, hops ----
+
+// Record one assignment into an effective-value list
+// ("name=value", one entry per name). The value is expanded
+// against the assignments in effect before it, like the shell:
+// a=.e; b=$a; a=foo leaves b as .e. NAME+=value appends to the
+// previous effective value: f=.e; f+=nv names .env.
+fn record_assign(assigns: Vec<str>, token: str) -> Vec<str> {
+    let out = assigns.clone()
+    let eq_opt = try token.find("=")
+    if eq_opt is .Err(_) {
+        return out
+    }
+    let eq: u64 = 0
+    if eq_opt is .Ok(at) {
+        eq = at
+    }
+    let append = eq > 0 && token.byte(eq - 1) == 43
+    let name_end = if append { eq - 1 } else { eq }
+    let name = token[0..name_end].clone()
+    let raw_value = token[eq + 1..token.len()].clone()
+    let expanded = expand_vars(raw_value, assigns)
+    let value = expanded.clone()
+    if append {
+        let (old, found_old) = lookup_assign(assigns, name)
+        if found_old {
+            if old == expansion_limit_sentinel() || expanded == expansion_limit_sentinel() ||
+                old.len() + expanded.len() > 4096 {
+                value = expansion_limit_sentinel()
+            } else {
+                value = "${old}${expanded}"
+            }
+        }
+    }
+    let entry = "${name}=${value}"
+    let i: u64 = 0
+    while (i < out.len()) {
+        let a = out.get_cloned(i)
+        if a is .Some(existing) {
+            let eeq = try existing.find("=")
+            if eeq is .Ok(at) {
+                if existing[0..at] == name {
+                    out[i] = entry
+                    return out
+                }
+            }
+        }
+        i += 1
+    }
+    out.push(entry)
+    out
+}
+
+// Assignments in effect for each segment, in execution order.
+// A segment sees assignments from earlier bare-assignment and
+// export/declare segments plus its own prefix assignments
+// (F=.env cat $F); a later reassignment must not rewrite an
+// earlier use: f=.env; cat $f; f=foo still reads .env, and
+// x=rm; $x -rf src; x=echo still runs rm.
+fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
+    let (snapshots, _) = collect_snapshots(segments, [], 0)
+    snapshots
+}
+
+fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (Vec<Vec<str>>, Vec<str>) {
+    let snapshots: Vec<Vec<str>> = []
+    let evolving = initial.clone()
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let seg_opt = segments.get_view(i)
+        if seg_opt is .Some(seg) {
+            let (pidx, pfound) = program_index(seg)
+            let prefix_end = if pfound { pidx } else { seg.tokens.len() }
+            let use_assigns = evolving.clone()
+            let j: u64 = 0
+            while (j < prefix_end) {
+                let t = seg.tokens.get_cloned(j)
+                if t is .Some(token) {
+                    if is_assignment(token) {
+                        use_assigns = record_assign(use_assigns, token)
+                    }
+                }
+                j += 1
+            }
+            snapshots.push(use_assigns.clone())
+            if pfound == false {
+                // Bare assignments persist. x=$(echo .env): the
+                // substitution segment prints the value, so the
+                // effective assignment carries it.
+                let augmented = ""
+                if seg.tokens.len() == 1 && i + 1 < segments.len() {
+                    let t = seg.tokens.get_cloned(0)
+                    let next_opt = segments.get_view(i + 1)
+                    if t is .Some(token) {
+                        if next_opt is .Some(next_seg) {
+                            if next_seg.from_substitution && is_assignment(token) && token.ends_with("=") {
+                                let next_program = program_name(next_seg)
+                                if next_program == "echo" || next_program == "printf" {
+                                    let (nidx, nfound) = program_index(next_seg)
+                                    if nfound && nidx + 2 == next_seg.tokens.len() {
+                                        let value_opt = next_seg.tokens.get_cloned(nidx + 1)
+                                        if value_opt is .Some(value) {
+                                            if value.starts_with("-") == false {
+                                                augmented = "${token}${value}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if augmented.len() > 0 {
+                    evolving = record_assign(evolving, augmented)
+                } else {
+                    evolving = use_assigns
+                }
+            } else {
+                let resolved = resolve_segment(seg, use_assigns)
+                let program = program_name(resolved)
+                let (arg_idx, _) = program_index(resolved)
+                if program == "eval" && depth < 4 {
+                    let code = expand_vars(join_raw_from(resolved, arg_idx + 1), use_assigns)
+                    if code.len() > 0 && code.contains("$") == false {
+                        let inner = tokenize(code)
+                        if inner.ok {
+                            let (_, updated) = collect_snapshots(inner.segments, evolving, depth + 1)
+                            evolving = updated
+                        }
+                    }
+                } else if program == "export" || program == "declare" ||
+                    program == "typeset" || program == "readonly" ||
+                    program == "local" {
+                    let k = arg_idx + 1
+                    while (k < resolved.tokens.len()) {
+                        let t = resolved.tokens.get_cloned(k)
+                        if t is .Some(token) {
+                            if is_assignment(token) {
+                                evolving = record_assign(evolving, token)
+                            }
+                        }
+                        k += 1
+                    }
+                }
+            }
+        } else {
+            snapshots.push(evolving.clone())
+        }
+        i += 1
+    }
+    (snapshots, evolving)
+}
+
+fn snapshot_at(snapshots: Vec<Vec<str>>, index: u64) -> Vec<str> {
+    let s = snapshots.get_cloned(index)
+    if s is .Some(assigns) {
+        return assigns
+    }
+    []
+}
+
+fn lookup_assign(assigns: Vec<str>, name: str) -> (str, bool) {
+    let value = ""
+    let found = false
+    let i: u64 = 0
+    while (i < assigns.len()) {
+        let a = assigns.get_cloned(i)
+        if a is .Some(assign) {
+            let eq = try assign.find("=")
+            if eq is .Ok(at) {
+                if assign[0..at] == name {
+                    value = assign[at + 1..assign.len()].clone()
+                    found = true
+                }
+            }
+        }
+        i += 1
+    }
+    (value, found)
+}
+
+// Join tokens from an index with spaces, quoting words that
+// contain whitespace, for synthetic re-judging.
+fn join_tokens_from(seg: Segment, from: u64) -> str {
+    let out = ""
+    let i = from
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            let word = token.clone()
+            if word.contains(" ") || word.contains("\t") || word.contains("\n") {
+                let cleaned = std.bytes.Bytes.new()
+                let k: u64 = 0
+                while (k < word.len()) {
+                    if word.byte(k) == 39 {
+                        cleaned.push_byte(32)
+                    } else {
+                        cleaned.push_byte(word.byte(k))
+                    }
+                    k += 1
+                }
+                let cleaned_result = try cleaned.to_str()
+                if cleaned_result is .Ok(text) {
+                    word = "'${text}'"
+                }
+            }
+            if out.len() > 0 {
+                out = "${out} ${word}"
+            } else {
+                out = word
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Raw join (eval semantics: arguments concatenate, then parse).
+fn join_raw_from(seg: Segment, from: u64) -> str {
+    let out = ""
+    let i = from
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if out.len() > 0 {
+                out = "${out} ${token}"
+            } else {
+                out = token
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Resolve the program word of one segment (A5-3): brace
+// expansion {rm,-rf,src}, variable program x=rm; $x -rf src
+// (including multi-word values and ${CMD:-rm}), ANSI-C escapes
+// and bracket globs r[m]. A clearly defined benign program
+// (x=echo; $x hi) resolves to itself and stays allowed.
+
+// A pure $name / ${name} / ${name:-default} argument whose value
+// is assigned in this command expands to that value, so
+// y=-rf; rm $y src and BUILD_DIR=node_modules; rm -rf $BUILD_DIR
+// judge as the words they run. Unknown variables stay as-is.
+fn pure_var_expansion(token: str, assigns: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if token.starts_with("$") == false {
+        return out
+    }
+    let expanded = expand_vars(token, assigns)
+    if expanded == token || expanded.contains("$") || expanded.len() == 0 {
+        return out
+    }
+    // only whole-token expansions: $x$y concatenation is handled
+    // by the credential candidate path, not rewritten here
+    let name_start: u64 = if token.len() > 1 && token.byte(1) == 123 { 2 } else { 1 }
+    let name_end = name_start
+    while (name_end < token.len() && (bloodwall.redact.is_alnum(token.byte(name_end)) || token.byte(name_end) == 95)) {
+        name_end += 1
+    }
+    if name_end == name_start {
+        return out
+    }
+    let rest = token[name_end..token.len()].clone()
+    if rest.len() > 0 && rest.starts_with("}") == false && rest.starts_with(":-") == false &&
+        rest.starts_with(":=") == false && rest.starts_with("-") == false && rest.starts_with("=") == false {
+        return out
+    }
+    if rest.len() > 0 && rest.ends_with("}") == false {
+        return out
+    }
+    let parts = expanded.split(" ")
+    let pi: u64 = 0
+    while (pi < parts.len()) {
+        let part_opt = parts.get_cloned(pi)
+        if part_opt is .Some(part) {
+            if part.len() > 0 {
+                out.push(part)
+            }
+        }
+        pi += 1
+    }
+    out
+}
+
+fn resolve_segment(seg: Segment, assigns: Vec<str>) -> Segment {
+    let (idx, found) = program_index(seg)
+    if found == false {
+        return seg.clone()
+    }
+    let token_opt = seg.tokens.get_cloned(idx)
+    let token = ""
+    if token_opt is .Some(t) {
+        token = t
+    }
+    let replacement: Vec<str> = []
+    if token.starts_with("{") && token.ends_with("}") {
+        let candidates = brace_candidates(token)
+        if candidates.len() > 1 {
+            let ci: u64 = 0
+            while (ci < candidates.len()) {
+                let c = candidates.get_cloned(ci)
+                if c is .Some(cand) {
+                    replacement.push(cand)
+                }
+                ci += 1
+            }
+        }
+    }
+    if replacement.len() == 0 {
+        let expanded = expand_vars(decode_ansi_c(token), assigns)
+        if expanded != token && expanded.contains("$") == false && expanded.len() > 0 {
+            let parts = expanded.split(" ")
+            let pi: u64 = 0
+            while (pi < parts.len()) {
+                let part_opt = parts.get_cloned(pi)
+                if part_opt is .Some(part) {
+                    let sub_parts = part.split("\t")
+                    let si: u64 = 0
+                    while (si < sub_parts.len()) {
+                        let sub_opt = sub_parts.get_view(si)
+                        if sub_opt is .Some(sub) {
+                            if sub.len() > 0 {
+                                replacement.push(sub.to_owned())
+                            }
+                        }
+                        si += 1
+                    }
+                }
+                pi += 1
+            }
+        } else if token.contains("[") {
+            let deglobbed = deglob(token)
+            if deglobbed != token {
+                replacement.push(deglobbed)
+            }
+        }
+    }
+    let tokens: Vec<str> = []
+    let changed = replacement.len() > 0
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        if i == idx && replacement.len() > 0 {
+            let ri: u64 = 0
+            while (ri < replacement.len()) {
+                let r = replacement.get_cloned(ri)
+                if r is .Some(word) {
+                    tokens.push(word)
+                }
+                ri += 1
+            }
+        } else {
+            let t = seg.tokens.get_cloned(i)
+            if t is .Some(word) {
+                let arg_expansion: Vec<str> = []
+                if i > idx {
+                    arg_expansion = pure_var_expansion(word, assigns)
+                }
+                if arg_expansion.len() > 0 {
+                    changed = true
+                    let ai: u64 = 0
+                    while (ai < arg_expansion.len()) {
+                        let a = arg_expansion.get_cloned(ai)
+                        if a is .Some(expanded_word) {
+                            tokens.push(expanded_word)
+                        }
+                        ai += 1
+                    }
+                } else {
+                    tokens.push(word)
+                }
+            }
+        }
+        i += 1
+    }
+    if changed == false {
+        return seg.clone()
+    }
+    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution }
+}
+
+// $(echo rm) -rf src: the substitution segment prints the
+// program name and the following segment carries its arguments.
+// When the following segment cannot stand alone (flag-first,
+// credential-path-first, variable-first) and the previous
+// segment prints one program name, judge them together (A5-3).
+fn resolve_all(segments: Vec<Segment>, snapshots: Vec<Vec<str>>) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let seg_opt = segments.get_cloned(i)
+        if seg_opt is .Some(seg) {
+            let resolved = resolve_segment(seg, snapshot_at(snapshots, i))
+            let (idx, found) = program_index(resolved)
+            if found && out.len() > 0 && resolved.pipe_from_prev == false {
+                let first_opt = resolved.tokens.get_cloned(idx)
+                let first = ""
+                if first_opt is .Some(f) {
+                    first = f
+                }
+                let prev_opt = out.get_cloned(out.len() - 1)
+                if prev_opt is .Some(prev) {
+                    let prev_program = program_name(prev)
+                    let candidate = ""
+                    if prev_program == "echo" || prev_program == "printf" ||
+                        prev_program == "which" || prev_program == "type" {
+                        let (pidx, pfound) = program_index(prev)
+                        if pfound {
+                            let plain: Vec<str> = []
+                            let pj = pidx + 1
+                            while (pj < prev.tokens.len()) {
+                                let pt = prev.tokens.get_cloned(pj)
+                                if pt is .Some(word) {
+                                    if word.starts_with("-") == false {
+                                        plain.push(word)
+                                    }
+                                }
+                                pj += 1
+                            }
+                            if plain.len() == 1 {
+                                let only = plain.get_cloned(0)
+                                if only is .Some(word) {
+                                    candidate = word
+                                }
+                            }
+                        }
+                    }
+                    let candidate_ok = candidate.len() > 0 && candidate.contains(" ") == false &&
+                        candidate.contains("$") == false && candidate.contains("=") == false
+                    let needs_program = first.starts_with("-") && first.len() > 1 ||
+                        first.starts_with(".") || first.starts_with("$") ||
+                        first.contains("/") && first.contains(".")
+                    if candidate_ok && needs_program {
+                        let tokens: Vec<str> = []
+                        let ti: u64 = 0
+                        while (ti < resolved.tokens.len()) {
+                            if ti == idx {
+                                tokens.push(candidate.clone())
+                            }
+                            let t = resolved.tokens.get_cloned(ti)
+                            if t is .Some(word) {
+                                tokens.push(word)
+                            }
+                            ti += 1
+                        }
+                        resolved = Segment { tokens: tokens, pipe_from_prev: resolved.pipe_from_prev, heredoc: resolved.heredoc, heredoc_quoted: resolved.heredoc_quoted, from_substitution: resolved.from_substitution }
+                    }
+                }
+            }
+            out.push(resolved)
+        }
+        i += 1
+    }
+    out
+}
+
+// Simple glob match (* ? [class]) for program patterns.
+fn glob_match_at(pattern: str, text: str, pi: u64, ti: u64) -> bool {
+    if pi >= pattern.len() {
+        return ti >= text.len()
+    }
+    let pc = pattern.byte(pi)
+    if pc == 42 {
+        let k = ti
+        while (k <= text.len()) {
+            if glob_match_at(pattern, text, pi + 1, k) {
+                return true
+            }
+            k += 1
+        }
+        return false
+    }
+    if ti >= text.len() {
+        return false
+    }
+    if pc == 63 {
+        return glob_match_at(pattern, text, pi + 1, ti + 1)
+    }
+    if pc == 91 {
+        let j = pi + 1
+        let negate = false
+        if j < pattern.len() && (pattern.byte(j) == 33 || pattern.byte(j) == 94) {
+            negate = true
+            j += 1
+        }
+        let matched = false
+        let first = true
+        while (j < pattern.len() && (pattern.byte(j) != 93 || first)) {
+            first = false
+            if j + 2 < pattern.len() && pattern.byte(j + 1) == 45 && pattern.byte(j + 2) != 93 {
+                if text.byte(ti) >= pattern.byte(j) && text.byte(ti) <= pattern.byte(j + 2) {
+                    matched = true
+                }
+                j += 3
+            } else {
+                if pattern.byte(j) == text.byte(ti) {
+                    matched = true
+                }
+                j += 1
+            }
+        }
+        if j >= pattern.len() {
+            return pattern.byte(pi) == text.byte(ti) && glob_match_at(pattern, text, pi + 1, ti + 1)
+        }
+        if matched == negate {
+            return false
+        }
+        return glob_match_at(pattern, text, j + 1, ti + 1)
+    }
+    if pc != text.byte(ti) {
+        return false
+    }
+    glob_match_at(pattern, text, pi + 1, ti + 1)
+}
+
+// Dangerous programs a glob program word can match: /bin/r?
+// can be rm, so its arguments judge as rm's (A5-3). A pattern
+// matching none of these (./scr?pt.sh) stays allowed.
+fn glob_program_matches(token: str) -> Vec<str> {
+    let known: Vec<str> = ["rm", "cat", "head", "tail", "grep", "env", "printenv", "sh", "bash", "zsh", "dash", "dd", "shred", "chmod", "chown", "kill", "curl", "wget", "python3", "python", "node", "ruby", "perl", "mv", "cp", "ln", "tar", "openssl", "source", "eval", "xargs", "sudo"]
+    let out: Vec<str> = []
+    let pattern = basename(token)
+    let i: u64 = 0
+    while (i < known.len()) {
+        let k = known.get_cloned(i)
+        if k is .Some(name) {
+            if glob_match_at(pattern, name, 0, 0) {
+                out.push(name)
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Inline code carried by a segment (A5-4): shell -c in separate,
+// clustered and attached spellings (bash -c'cat .env'), and
+// interpreter code flags attached or separate (python3 -c'...',
+// node --eval=..., ruby -e'...', perl -E ..., php -r, lua -e,
+// deno eval). Benign inline code stays allowed; the content
+// is what gets judged.
+fn inline_codes(seg: Segment, program: str) -> Vec<str> {
+    let codes: Vec<str> = []
+    let (idx, found) = program_index(seg)
+    if found == false {
+        return codes
+    }
+    let flags = ""
+    if program == "python3" || program == "python" {
+        flags = "c"
+    } else if program == "node" || program == "bun" {
+        flags = "ep"
+    } else if program == "ruby" || program == "lua" {
+        flags = "e"
+    } else if program == "perl" {
+        flags = "eE"
+    } else if program == "php" {
+        flags = "r"
+    }
+    let i = idx + 1
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if is_shell(program) {
+                if token == "--command" && i + 1 < seg.tokens.len() {
+                    let next_opt = seg.tokens.get_cloned(i + 1)
+                    if next_opt is .Some(code) {
+                        codes.push(code)
+                    }
+                    i += 1
+                } else if token.starts_with("--command=") {
+                    codes.push(token[10..token.len()].clone())
+                } else if token.starts_with("-") && token.starts_with("--") == false && token.len() > 1 {
+                    let j: u64 = 1
+                    while (j < token.len() && bloodwall.redact.is_alpha(token.byte(j))) {
+                        if token.byte(j) == 99 {
+                            if j + 1 < token.len() {
+                                codes.push(token[j + 1..token.len()].clone())
+                            } else if i + 1 < seg.tokens.len() {
+                                let next_opt = seg.tokens.get_cloned(i + 1)
+                                if next_opt is .Some(code) {
+                                    codes.push(code)
+                                }
+                                i += 1
+                            }
+                            j = token.len()
+                        } else {
+                            j += 1
+                        }
+                    }
+                }
+            } else if program == "deno" && token == "eval" && i == idx + 1 && i + 1 < seg.tokens.len() {
+                let next_opt = seg.tokens.get_cloned(i + 1)
+                if next_opt is .Some(code) {
+                    codes.push(code)
+                }
+                i += 1
+            } else if is_interpreter(program) {
+                if token == "--eval" || token == "--print" {
+                    if i + 1 < seg.tokens.len() {
+                        let next_opt = seg.tokens.get_cloned(i + 1)
+                        if next_opt is .Some(code) {
+                            codes.push(code)
+                        }
+                        i += 1
+                    }
+                } else if token.starts_with("--eval=") {
+                    codes.push(token[7..token.len()].clone())
+                } else if token.starts_with("--print=") {
+                    codes.push(token[8..token.len()].clone())
+                } else if flags.len() > 0 && token.starts_with("-") && token.starts_with("--") == false && token.len() > 1 {
+                    let j: u64 = 1
+                    while (j < token.len() && bloodwall.redact.is_alpha(token.byte(j))) {
+                        if flags.contains(token[j..j + 1].clone()) {
+                            if j + 1 < token.len() {
+                                codes.push(token[j + 1..token.len()].clone())
+                            } else if i + 1 < seg.tokens.len() {
+                                let next_opt = seg.tokens.get_cloned(i + 1)
+                                if next_opt is .Some(code) {
+                                    codes.push(code)
+                                }
+                                i += 1
+                            }
+                            j = token.len()
+                        } else {
+                            j += 1
+                        }
+                    }
+                }
+            } else if program == "awk" || program == "gawk" || program == "mawk" || program == "nawk" {
+                if token.contains("system(") {
+                    codes.push(token)
+                }
+            }
+        }
+        i += 1
+    }
+    codes
+}
+
+// Why inline interpreter code needs confirmation, or "" when it
+// is ordinary code. Mentioning a credential path in code that
+// is about to run is ask, matching the earlier -c policy.
+fn code_ask_reason(program: str, code: str) -> str {
+    if code_references_credential(code) {
+        return "bloodwall: inline ${program} code references a credential path. Confirm before running."
+    }
+    if secret_var_ref(code) {
+        return "bloodwall: inline ${program} code expands a secret-named variable. Confirm before running."
+    }
+    let lowered = lower_str(code)
+    if lowered.contains("environ") || lowered.contains("process.env") ||
+        lowered.contains("%env") || lowered.contains("env[") ||
+        lowered.contains("env.") || lowered.contains("getenv(") && lowered.contains("secret") {
+        return "bloodwall: inline ${program} code reads the process environment and can print keys. Confirm before running."
+    }
+    if lowered.contains("rm -rf") || lowered.contains("rm -fr") ||
+        lowered.contains("rmtree") || lowered.contains("os.remove") ||
+        lowered.contains("os.unlink") || lowered.contains("fs.unlink") ||
+        lowered.contains("unlink(") || lowered.contains("shred") ||
+        lowered.contains("mkfs") || sql_destructive_text(code) {
+        return "bloodwall: inline ${program} code contains a destructive operation. Confirm before running."
+    }
+    let downloads = lowered.contains("curl") || lowered.contains("wget") ||
+        lowered.contains("urlopen") || lowered.contains("requests.get") ||
+        lowered.contains("fetch(")
+    let executes = lowered.contains("system") || lowered.contains("exec") ||
+        lowered.contains("popen") || lowered.contains("spawn") ||
+        lowered.contains("eval")
+    if downloads && executes {
+        return "bloodwall: inline ${program} code downloads and executes code. Confirm the source first."
+    }
+    ""
+}
+
+// Command substitutions inside a text (unquoted heredoc body,
+// quoted program word): their inner commands really run.
+fn extract_substitutions(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i < text.len()) {
+        if text.byte(i) == 36 && i + 1 < text.len() && text.byte(i + 1) == 40 {
+            let depth: u64 = 1
+            let j = i + 2
+            while (j < text.len() && depth > 0) {
+                if text.byte(j) == 40 {
+                    depth += 1
+                } else if text.byte(j) == 41 {
+                    depth -= 1
+                }
+                j += 1
+            }
+            if depth == 0 && j >= i + 3 {
+                out.push(text[i + 2..j - 1].clone())
+            }
+            i = j
+        } else if text.byte(i) == 96 {
+            let j = i + 1
+            while (j < text.len() && text.byte(j) != 96) {
+                j += 1
+            }
+            if j < text.len() && j > i + 1 {
+                out.push(text[i + 1..j].clone())
+            }
+            i = j + 1
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+// Files a download in this command writes, so executing one of
+// them later in the same command is a download-to-shell hop
+// even without a pipe (A5-6).
+fn download_targets(segments: Vec<Segment>) -> Vec<str> {
+    let targets: Vec<str> = []
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let seg_opt = segments.get_view(i)
+        if seg_opt is .Some(seg) {
+            let program = program_name(seg)
+            if program == "curl" || program == "wget" {
+                let j: u64 = 0
+                while (j < seg.tokens.len()) {
+                    let t = seg.tokens.get_cloned(j)
+                    if t is .Some(token) {
+                        let target = ""
+                        if token == "-o" || token == "--output" || token == "--output-document" || (program == "wget" && token == "-O") || token == ">" {
+                            if j + 1 < seg.tokens.len() {
+                                let next_opt = seg.tokens.get_cloned(j + 1)
+                                if next_opt is .Some(next_token) {
+                                    target = next_token
+                                }
+                            }
+                        } else if token.starts_with("--output=") {
+                            target = token[9..token.len()].clone()
+                        } else if token.starts_with("--output-document=") {
+                            target = token[18..token.len()].clone()
+                        } else if program == "curl" && token.starts_with("-o") && token.len() > 2 {
+                            target = token[2..token.len()].clone()
+                        } else if program == "wget" && token.starts_with("-O") && token.len() > 2 {
+                            target = token[2..token.len()].clone()
+                        } else if program == "curl" && token == "-O" {
+                            // remote-name: basename of the URL token
+                            let k: u64 = 0
+                            while (k < seg.tokens.len()) {
+                                let u = seg.tokens.get_cloned(k)
+                                if u is .Some(url) {
+                                    if url.contains("://") {
+                                        target = basename(url)
+                                    }
+                                }
+                                k += 1
+                            }
+                        }
+                        if target.len() > 0 && target != "-" && target != "/dev/null" {
+                            targets.push(target)
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    targets
+}
+
+fn is_mention_program(program: str) -> bool {
+    program == "echo" || program == "printf" || program == "print"
+}
+
+// Code text an echo/printf segment pipes onward: printf format
+// and echo flags are not part of the script.
+fn piped_code_text(seg: Segment) -> str {
+    let program = program_name(seg)
+    let (idx, found) = program_index(seg)
+    if found == false {
+        return ""
+    }
+    let from = idx + 1
+    if program == "printf" && from < seg.tokens.len() {
+        let first_opt = seg.tokens.get_view(from)
+        if first_opt is .Some(first) {
+            if first.contains("%") {
+                from += 1
+            }
+        }
+    }
+    if program == "echo" {
+        let scanning = true
+        while (from < seg.tokens.len() && scanning) {
+            let t = seg.tokens.get_view(from)
+            if t is .Some(token) {
+                if token == "-n" || token == "-e" || token == "-E" || token == "-ne" || token == "-en" {
+                    from += 1
+                } else {
+                    scanning = false
+                }
+            } else {
+                scanning = false
+            }
+        }
+    }
+    join_raw_from(seg, from)
+}
+
+

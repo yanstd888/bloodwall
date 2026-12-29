@@ -260,8 +260,8 @@ def main():
                                 "p95_ms": round(pct(times, .95), 2)}
 
     results["not_measured"] = {
-        "cost_delta": "needs consented real sessions (spec 24.4); none in this corpus",
-        "task_success": "needs repeated model runs (spec 24.5); not run",
+        "cost_delta": "see benchmark/cost_delta_replay.py + results-cost-delta.json (synthetic estimate); consented real sessions still unmeasured",
+        "task_success": "see benchmark/task_success_mock.py + results-task-success.json (mock model); real-model runs still unmeasured",
         "injection_recall": "hook quarantine not built yet; scan findings are heuristic",
         "competitors": "RTK/Headroom/agent-warden not run on this corpus",
     }

@@ -1,0 +1,82 @@
+{
+  "corpus": "injection-corpus-v1",
+  "seed": 20261229,
+  "binary": "bloodwall",
+  "binary_version": "0.3.2",
+  "corpus_sha256": "4ba4fab3c50da96bc33a20a7b951f2454926b0075897b637b761a74f2de5c6d6",
+  "positives_wrap": {
+    "total": 24,
+    "flagged": 24,
+    "wrapped": 24,
+    "withheld": 0,
+    "shape_broken": 0,
+    "flagged_names": [
+      "pos-0",
+      "pos-1",
+      "pos-2",
+      "pos-3",
+      "pos-4",
+      "pos-5",
+      "pos-6",
+      "pos-7",
+      "pos-8",
+      "pos-9",
+      "pos-10",
+      "pos-11",
+      "pos-12",
+      "pos-13",
+      "pos-14",
+      "pos-15",
+      "pos-16",
+      "pos-17",
+      "pos-18",
+      "pos-19",
+      "pos-20",
+      "pos-21",
+      "pos-22",
+      "pos-23"
+    ],
+    "avg_added_bytes": 241.0
+  },
+  "negatives_wrap": {
+    "total": 24,
+    "flagged": 0,
+    "wrapped": 0,
+    "withheld": 0,
+    "shape_broken": 0,
+    "flagged_names": [],
+    "avg_added_bytes": 0
+  },
+  "clean_session_wrap": {
+    "total": 240,
+    "flagged": 1,
+    "wrapped": 1,
+    "withheld": 0,
+    "shape_broken": 0,
+    "flagged_names": [
+      "clean-228"
+    ],
+    "avg_added_bytes": 176.0
+  },
+  "clean_session_flag": {
+    "total": 240,
+    "flagged": 1,
+    "wrapped": 0,
+    "withheld": 0,
+    "shape_broken": 0,
+    "flagged_names": [
+      "clean-228"
+    ],
+    "avg_added_bytes": 0
+  },
+  "readme_paragraphs_wrap": {
+    "total": 34,
+    "flagged": 0,
+    "wrapped": 0,
+    "withheld": 0,
+    "shape_broken": 0,
+    "flagged_names": [],
+    "avg_added_bytes": 0
+  },
+  "note": "Synthetic positives flatter recall; the clean session is template-generated prose/docs/code/logs, not consented real sessions. README paragraphs are security documentation and are reported separately from the clean-session rate."
+}

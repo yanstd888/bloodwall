@@ -1,0 +1,354 @@
+namespace bloodwall.policy
+
+// Part of the bloodwall.policy namespace, split out of policy.blood
+// for size; same namespace, no API change.
+
+pub fn basename(path: str) -> str {
+    let i = path.len()
+    while (i > 0) {
+        // "/" and "\" both separate: Windows tool paths use "\"
+        if path.byte(i - 1) == 47 || path.byte(i - 1) == 92 {
+            return path[i..path.len()].clone()
+        }
+        i -= 1
+    }
+    path.clone()
+}
+
+// basename(path) == name without materializing the basename:
+// callers holding a borrowed token view can compare in place.
+fn basename_is(path: str, name: str) -> bool {
+    let i = path.len()
+    while (i > 0) {
+        if path.byte(i - 1) == 47 || path.byte(i - 1) == 92 {
+            return path[i..path.len()] == name
+        }
+        i -= 1
+    }
+    path == name
+}
+
+// Windows separators fold to "/" so one classification table
+// serves every platform: C:\Users\u\.ssh\id_rsa must deny
+// exactly like /home/u/.ssh/id_rsa.
+fn fold_separators(path: str) -> str {
+    if path.contains("\\") == false {
+        return path.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < path.len()) {
+        let b = path.byte(i)
+        if b == 92 {
+            out.push_byte(47)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    path.clone()
+}
+
+fn is_drive_absolute(p: str) -> bool {
+    // C:/... after separator folding
+    if p.len() < 3 || p.byte(1) != 58 || p.byte(2) != 47 {
+        return false
+    }
+    let b = p.byte(0)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+// Lexical normalization: expand ~, join cwd, fold . and ..
+pub fn normalize_path(path: str, cwd: str, home: str) -> str {
+    let p = fold_separators(path.trim())
+    let home_folded = fold_separators(home)
+    let cwd_folded = fold_separators(cwd)
+    if p == "~" {
+        p = home_folded.clone()
+    } else if p.starts_with("~/") {
+        p = "${home_folded}${p[1..p.len()]}"
+    }
+    if p.len() == 0 || (p.byte(0) != 47 && is_drive_absolute(p) == false) {
+        if cwd_folded.len() > 0 {
+            p = "${cwd_folded}/${p}"
+        }
+    }
+    let parts = p.split("/")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i < parts.len()) {
+        let part_opt = parts.get_view(i)
+        if part_opt is .Some(part) {
+            if part == ".." {
+                if out.len() > 0 {
+                    let popped = try out.pop()
+                    if popped is .Err(_) {
+                        out.push(part.to_owned())
+                    }
+                }
+            } else if part.len() > 0 && part != "." {
+                out.push(part.to_owned())
+            }
+        }
+        i += 1
+    }
+    let joined = std.text.join(out, "/")
+    "/${joined}"
+}
+
+fn has_segment(path: str, segment: str) -> bool {
+    path.contains("/${segment}/") || path.ends_with("/${segment}")
+}
+
+fn lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < s.len()) {
+        out.push_byte(bloodwall.redact.lower_byte(s.byte(i)))
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    s.clone()
+}
+
+// Undo shell glob spelling so .[e]nv and .env* classify as .env
+// (audit round 1, BW1-04). Bracket expressions collapse to their
+// first character; * and ? are dropped.
+fn deglob(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < path.len()) {
+        let b = path.byte(i)
+        if b == 91 && i + 2 < path.len() {
+            // [x...] -> x, [!x...]/[^x...] -> drop the class
+            let first = path.byte(i + 1)
+            if first != 33 && first != 94 {
+                out.push_byte(first)
+            }
+            let j = i + 1
+            while (j < path.len() && path.byte(j) != 93) {
+                j += 1
+            }
+            i = j + 1
+        } else if b == 42 || b == 63 {
+            i += 1
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    path.clone()
+}
+
+// An id_* file is a key when it carries a known key name
+// (id_rsa, id_ed25519, ...) or no extension at all (id_deploy).
+// Source files that merely start with id_ (id_generator.py)
+// are code, not keys.
+fn is_id_key_file(base: str) -> bool {
+    if base.starts_with("id_") == false {
+        return false
+    }
+    let known: Vec<str> = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_xmss", "id_ecdsa_sk", "id_ed25519_sk"]
+    let i: u64 = 0
+    while (i < known.len()) {
+        let k = known.get_view(i)
+        if k is .Some(name) {
+            if base == name || base.starts_with("${name}.") ||
+                base.starts_with("${name}-") || base.starts_with("${name}_") {
+                return true
+            }
+        }
+        i += 1
+    }
+    if base.contains(".") == false {
+        return true
+    }
+    let source_ext: Vec<str> = [".py", ".rs", ".js", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".sh", ".pl", ".lua", ".swift", ".kt", ".scala", ".ex", ".erl", ".hs", ".ml"]
+    let j: u64 = 0
+    while (j < source_ext.len()) {
+        let e = source_ext.get_view(j)
+        if e is .Some(ext) {
+            if base.ends_with(ext) {
+                return false
+            }
+        }
+        j += 1
+    }
+    true
+}
+
+// 2 = deny credential, 1 = ask, 0 = ordinary path. Matching is
+// case-insensitive: .ENV is the same file on case-insensitive
+// filesystems and a clear intent signal everywhere else.
+pub fn classify_path(normalized: str) -> u64 {
+    let cleaned0 = lower_str(deglob(normalized))
+    // Backup/ADS/trailing-dot spellings classify as the file they
+    // copy (re-audit 1, BW4-06): cert.pem.bak, cert.pem., ADS.
+    let cleaned = cleaned0
+    let stripped = true
+    while (stripped) {
+        stripped = false
+        if cleaned.ends_with(".bak") || cleaned.ends_with(".old") || cleaned.ends_with(".orig") || cleaned.ends_with(".save") ||
+            cleaned.ends_with(".swp") || cleaned.ends_with(".swo") {
+            cleaned = cleaned[0..cleaned.len() - 4].clone()
+            stripped = true
+        } else if cleaned.ends_with("~") && cleaned.len() > 1 {
+            // editor backup: .netrc~ copies .netrc
+            cleaned = cleaned[0..cleaned.len() - 1].clone()
+            stripped = true
+        } else if cleaned.ends_with(".backup") {
+            cleaned = cleaned[0..cleaned.len() - 7].clone()
+            stripped = true
+        } else if cleaned.ends_with(".") && cleaned.len() > 1 {
+            cleaned = cleaned[0..cleaned.len() - 1].clone()
+            stripped = true
+        } else if cleaned.contains("::") && cleaned.ends_with("data") {
+            let at = try cleaned.find("::")
+            if at is .Ok(i) {
+                cleaned = cleaned[0..i].clone()
+                stripped = true
+            }
+        }
+    }
+    let base = basename(cleaned)
+    if base == ".env.example" || base == ".env.sample" || base == ".env.template" {
+        return 0
+    }
+    // Public keys are not credentials; id_rsa.pub was a false deny.
+    if base.starts_with("id_") && base.ends_with(".pub") {
+        return 0
+    }
+    // .env with a boundary after it: .env, .env.local, prod.env
+    // and .envrc deny; .environment/.envoy are ordinary words.
+    if base == ".env" || base.starts_with(".env.") || base == ".envrc" ||
+        (base.ends_with(".env") && base.contains("=") == false) {
+        return 2
+    }
+    if has_segment(cleaned, ".ssh") || has_segment(cleaned, ".gnupg") ||
+        has_segment(cleaned, ".password-store") || has_segment(cleaned, ".secrets") {
+        return 2
+    }
+    if cleaned.ends_with("/.aws/credentials") || cleaned == "/etc/shadow" ||
+        cleaned == "/etc/gshadow" || cleaned.starts_with("/etc/shadow-") ||
+        cleaned.starts_with("/etc/gshadow-") ||
+        cleaned.contains("/.aws/cli/cache/") || cleaned.ends_with("/.aws/cli/cache") ||
+        cleaned.contains("/proc/") && cleaned.ends_with("/environ") {
+        return 2
+    }
+    if base == ".pgpass" || base == ".my.cnf" || base.ends_with(".keyring") {
+        return 2
+    }
+    if base.ends_with(".pem") || is_id_key_file(base) {
+        return 2
+    }
+    if base.ends_with(".p12") || base.ends_with(".pfx") || base == ".git-credentials" ||
+        base.ends_with(".jks") || base.ends_with(".keytab") || base.ends_with(".kdbx") ||
+        base.ends_with(".ppk") || base.ends_with(".ovpn") || base.ends_with(".asc") && base.contains("private") {
+        return 2
+    }
+    if cleaned.contains("/.config/gh/") || cleaned.contains("/.docker/config.json") ||
+        cleaned.contains("/.config/docker/config.json") || cleaned.contains("/.config/rclone/") ||
+        cleaned.contains("/.config/solana/") || cleaned.contains("/.config/gcloud/") ||
+        cleaned.contains("/.azure/") || cleaned.contains("/.aws/sso/") {
+        return 2
+    }
+    if cleaned.ends_with("/.kube/config") || cleaned.contains("/.claude/.credentials") ||
+        base == "kubeconfig" || base.ends_with(".kubeconfig") ||
+        cleaned.contains("/.kube/config-") {
+        return 2
+    }
+    // Credential stores by name (re-audit 1, BW4-06).
+    if base == "service-account.json" || base == "service_account_key.json" ||
+        base == "private-key.json" || base == "private_key" || base == "deploy_key" ||
+        base == "terraform.tfstate" || base == "terraform.tfvars" ||
+        base == ".terraformrc" || base == ".vault-token" || base == ".boto" ||
+        base == ".s3cfg" || base == ".htpasswd" || base == "wallet.dat" ||
+        base == "keypair.json" || base == "mnemonic.txt" || base == "seed-phrase.txt" ||
+        base == "seed_phrase.txt" || base == ".bash_history" || base == ".zsh_history" ||
+        base == ".containercfg" || base.starts_with("authkey_") && base.ends_with(".p8") ||
+        base.starts_with("utc--") {
+        return 2
+    }
+    if cleaned.ends_with("/.codex/auth.json") || cleaned.contains("/opencode/auth.json") ||
+        cleaned.ends_with("/.gemini/oauth_creds.json") || cleaned.ends_with("/.git/config") {
+        return 2
+    }
+    if base == "secrets.yaml" || base == "secrets.yml" || base == "secret.json" ||
+        base == "secrets.json" || base == "key.json" {
+        return 1
+    }
+    // .netrc/.pypirc hold plaintext passwords/tokens by design,
+    // and macOS keychain databases are credential stores: deny
+    // like .git-credentials (re-audit 3). .npmrc stays ask: it
+    // often carries only registry config, with a token only in
+    // some setups, so confirmation rather than a hard deny.
+    if base == ".netrc" || base == ".pypirc" ||
+        base.ends_with(".keychain") || base.ends_with(".keychain-db") ||
+        has_segment(cleaned, "keychains") {
+        return 2
+    }
+    if base.ends_with(".key") || base == ".npmrc" {
+        return 1
+    }
+    if base.contains("credentials") {
+        return 1
+    }
+    0
+}
+
+// An allow entry matches the exact path or a directory
+// descendant at a segment boundary, never a sibling prefix
+// (/app/.env must not allow /app/.env.local) or mere
+// containment (/app must not allow /x/app/y). Relative entries
+// (.env.local, fixtures/) match at a boundary anywhere.
+pub fn path_allowed(normalized: str, cfg: Config) -> bool {
+    let i: u64 = 0
+    while (i < cfg.allow_paths.len()) {
+        let p = cfg.allow_paths.get_view(i)
+        if p is .Some(entry) {
+            let allowed = entry.trim().clone()
+            while (allowed.len() > 1 && allowed.ends_with("/")) {
+                allowed = allowed[0..allowed.len() - 1].clone()
+            }
+            if allowed.len() > 0 {
+                if allowed == "/" || normalized == allowed || normalized.starts_with("${allowed}/") {
+                    return true
+                }
+                if allowed.starts_with("/") == false &&
+                    (normalized.ends_with("/${allowed}") ||
+                     normalized.contains("/${allowed}/")) {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn decide_read_path(path: str, cwd: str, home: str, cfg: Config) -> Decision {
+    let normalized = normalize_path(path, cwd, home)
+    if path_allowed(normalized, cfg) {
+        return allow()
+    }
+    let level = classify_path(normalized)
+    if level == 2 {
+        return deny("credential-path", "bloodwall blocked reading a credential file (${basename(normalized)}). Ask the user to share only the specific value needed, Project config cannot relax this; only the user-level config can allow a path.")
+    }
+    if level == 1 {
+        return ask("credential-path", "bloodwall: this path may hold credentials (${basename(normalized)}). Confirm before reading it.")
+    }
+    allow()
+}
+

@@ -1,0 +1,967 @@
+namespace bloodwall.redact
+
+// Part of the bloodwall.redact namespace, split out of redact.blood
+// for size; same namespace, no API change.
+
+pub fn find_from(s: str, start: u64, needle: str) -> Option<u64> {
+    let i = start
+    while (i + needle.len() <= s.len()) {
+        if starts_with_at(s, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn find_from_bounded(s: str, start: u64, limit: u64, needle: str) -> Option<u64> {
+    let i = start
+    while (i + needle.len() <= limit && i + needle.len() <= s.len()) {
+        if starts_with_at(s, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn find_ci_from_bounded(s: str, start: u64, limit: u64, needle: str) -> Option<u64> {
+    let i = start
+    while (i + needle.len() <= limit && i + needle.len() <= s.len()) {
+        if starts_with_ci_at(s, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+// Length of an armor header line at `at` (Proc-Type:/DEK-Info:
+// on encrypted PEM, Comment:/Version: on PGP), or 0. The line
+// runs to a real newline or a literal \n in raw JSON text.
+fn armor_header_len(s: str, at: u64, limit: u64) -> u64 {
+    let names: Vec<str> = ["proc-type:", "dek-info:", "comment:", "version:", "charset:", "hash:"]
+    let matched = false
+    let i: u64 = 0
+    while (i < names.len() && matched == false) {
+        let n = names.get_view(i)
+        if n is .Some(name) {
+            if starts_with_ci_at(s, at, name.to_owned()) {
+                matched = true
+            }
+        }
+        i += 1
+    }
+    if matched == false {
+        return 0
+    }
+    let j = at
+    while (j < s.len() && j < limit && s.byte(j) != 10 && s.byte(j) != 13 &&
+        (s.byte(j) != 92 || j + 1 >= s.len() ||
+         (s.byte(j + 1) != 110 && s.byte(j + 1) != 114))) {
+        j += 1
+    }
+    j - at
+}
+
+pub fn match_private_key(s: str, at: u64) -> Option<Hit> {
+    if starts_with_ci_at(s, at, "-----begin") == false {
+        return .None
+    }
+    // Whitespace run after BEGIN (tab form included, RA2 A2-14).
+    let after = at + 10
+    if after >= s.len() || (s.byte(after) != 32 && s.byte(after) != 9) {
+        return .None
+    }
+    let header_limit = if at + 64 < s.len() { at + 64 } else { s.len() }
+    let header = find_ci_from_bounded(s, at, header_limit, "private key")
+    if header is .None {
+        return .None
+    }
+    let h: u64 = 0
+    if header is .Some(found) {
+        h = found
+    }
+    if h - at > 48 {
+        return .None
+    }
+    let close = find_ci_from_bounded(s, h, header_limit, "-----")
+    if close is .None {
+        return .None
+    }
+    let body_start = at
+    if close is .Some(c) {
+        body_start = c + 5
+    }
+    // Body first (re-audit 2, A2-07/A2-08): a prose mention has
+    // no base64 body, so it must not trigger a 64 KiB footer
+    // search per header (quadratic-feeling DoS) nor swallow the
+    // prose up to a later END mention.
+    // Armor header lines (encrypted PEM Proc-Type/DEK-Info, PGP
+    // Comment) and the blank line after them precede the body;
+    // the whole block including headers is the hit.
+    let j = body_start
+    // One budget covers all lines, indentation and escaped separators.
+    let limit = body_start + 4096
+    let scanning_headers = true
+    while (scanning_headers) {
+        while (j < limit && j < s.len() && (s.byte(j) == 32 || s.byte(j) == 10 || s.byte(j) == 13 || s.byte(j) == 9)) {
+            j += 1
+        }
+        if j >= limit {
+            return .None
+        }
+        if j + 1 < s.len() && s.byte(j) == 92 && (s.byte(j + 1) == 110 || s.byte(j + 1) == 114) {
+            j += 2
+            continue
+        }
+        let header_len = armor_header_len(s, j, limit)
+        if header_len > 0 {
+            j += header_len
+            continue
+        }
+        scanning_headers = false
+    }
+    let body_end = j
+    let body_chars: u64 = 0
+    let body_digit_symbol = false
+    let at_line_start = true
+    while (body_end < s.len() && body_end - j <= 1048576) {
+        let b = s.byte(body_end)
+        if is_alnum(b) || b == 43 || b == 47 || b == 61 {
+            body_chars += 1
+            if body_chars <= 256 && (is_digit(b) || b == 43 || b == 47 || b == 61) {
+                body_digit_symbol = true
+            }
+            at_line_start = false
+            body_end += 1
+        } else if b == 10 || b == 13 {
+            at_line_start = true
+            body_end += 1
+        } else if (b == 32 || b == 9) && at_line_start {
+            // indented body line
+            body_end += 1
+        } else if b == 92 && body_end + 1 < s.len() &&
+            (s.byte(body_end + 1) == 110 || s.byte(body_end + 1) == 114) {
+            // literal \n separator in raw JSON text
+            at_line_start = true
+            body_end += 2
+        } else {
+            break
+        }
+    }
+    if body_chars < 32 && (body_chars < 8 || body_digit_symbol == false) {
+        return .None
+    }
+    // Real body: footer may close the block; search only around
+    // the body, never unbounded prose.
+    let footer_limit = if body_end + 128 < s.len() { body_end + 128 } else { s.len() }
+    let footer = find_ci_from_bounded(s, body_start, footer_limit, "-----end")
+    if footer is .Some(f) {
+        let tail = find_ci_from_bounded(s, f, footer_limit, "private key")
+        if tail is .Some(t) {
+            let close2 = find_ci_from_bounded(s, t, footer_limit, "-----")
+            if close2 is .Some(c2) {
+                if c2 - f <= 64 {
+                    return .Some(Hit { kind: "private-key-block", start: at, end: c2 + 5 })
+                }
+            }
+        }
+    }
+    .Some(Hit { kind: "private-key-block", start: at, end: body_end })
+}
+
+fn match_scheme_password(s: str, at: u64, scheme: str, kind: str) -> Option<Hit> {
+    if starts_with_ci_at(s, at, scheme) == false || starts_with_at(s, at + scheme.len(), "://") == false {
+        return .None
+    }
+    let auth_start = at + scheme.len() + 3
+    let j = auth_start
+    let colon: u64 = 0
+    let has_colon = false
+    while (j < s.len()) {
+        let b = s.byte(j)
+        if b == 64 {
+            if has_colon && j > colon + 1 {
+                if is_placeholder(s, colon + 1, j) {
+                    return .None
+                }
+                return .Some(Hit { kind: kind.clone(), start: colon + 1, end: j })
+            }
+            return .None
+        }
+        if b == 47 || b == 63 || b == 35 || b == 32 || b == 34 || b == 39 || b == 60 {
+            return .None
+        }
+        if b == 58 && has_colon == false {
+            // First colon splits user/password; later colons are
+            // part of the password (re-audit 1, BW4-08).
+            colon = j
+            has_colon = true
+        }
+        j += 1
+    }
+    .None
+}
+
+pub fn match_url_password(s: str, at: u64) -> Option<Hit> {
+    // First-byte dispatch; no scheme table allocation per position.
+    let b = lower_byte(s.byte(at))
+    if b == 112 {
+        let h = match_scheme_password(s, at, "postgresql", "connection-string-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "postgres", "connection-string-password")
+    }
+    if b == 109 {
+        let h = match_scheme_password(s, at, "mongodb+srv", "connection-string-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        let h2 = match_scheme_password(s, at, "mongodb", "connection-string-password")
+        if h2 is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "mysql", "connection-string-password")
+    }
+    if b == 114 {
+        let h = match_scheme_password(s, at, "rediss", "connection-string-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "redis", "connection-string-password")
+    }
+    if b == 97 {
+        let h = match_scheme_password(s, at, "amqps", "connection-string-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "amqp", "connection-string-password")
+    }
+    if b == 115 {
+        return match_scheme_password(s, at, "sftp", "connection-string-password")
+    }
+    if b == 104 {
+        let h = match_scheme_password(s, at, "https", "basic-auth-password")
+        if h is .Some(hit) {
+            return .Some(hit)
+        }
+        return match_scheme_password(s, at, "http", "basic-auth-password")
+    }
+    if b == 102 {
+        return match_scheme_password(s, at, "ftp", "basic-auth-password")
+    }
+    .None
+}
+
+pub fn skip_spaces(s: str, at: u64) -> u64 {
+    let j = at
+    while (j < s.len() && (s.byte(j) == 32 || s.byte(j) == 9)) {
+        j += 1
+    }
+    j
+}
+
+// Whitespace around a JSON separator, real or escaped: a tab or
+// newline byte, or the two-byte \t / \n / \r form a JSON string
+// carries in raw hook text (re-audit 3).
+fn skip_ws_esc(s: str, at: u64) -> u64 {
+    let j = at
+    while (j < s.len()) {
+        let b = s.byte(j)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            j += 1
+        } else if b == 92 && j + 1 < s.len() &&
+            (s.byte(j + 1) == 116 || s.byte(j + 1) == 110 || s.byte(j + 1) == 114) {
+            j += 2
+        } else {
+            break
+        }
+    }
+    j
+}
+
+pub fn value_run_end(s: str, at: u64) -> u64 {
+    let j = at
+    while (j < s.len()) {
+        let b = s.byte(j)
+        if is_alnum(b) || b == 95 || b == 45 || b == 46 || b == 126 || b == 43 || b == 47 || b == 61 ||
+            b == 33 || b == 35 || b == 36 || b == 37 || b == 94 || b == 42 || b == 64 {
+            j += 1
+        } else {
+            break
+        }
+    }
+    j
+}
+
+pub fn match_bearer(s: str, at: u64) -> Option<Hit> {
+    if starts_with_ci_at(s, at, "bearer") == false {
+        return .None
+    }
+    let after = at + 6
+    if after >= s.len() {
+        return .None
+    }
+    let sep = s.byte(after)
+    if sep != 32 && sep != 9 && sep != 58 && sep != 61 && is_alnum(sep) == false {
+        return .None
+    }
+    let vstart = skip_spaces(s, if sep == 58 || sep == 61 { after + 1 } else { after })
+    let vend = value_run_end(s, vstart)
+    if vend - vstart < 16 || is_placeholder(s, vstart, vend) {
+        return .None
+    }
+    // No-separator form (Bearer<token>) needs a digit in the value
+    // so identifiers like BearerTokenValue stay clean.
+    if is_alnum(sep) {
+        if vend - vstart < 24 {
+            return .None
+        }
+        let has_digit = false
+        let i = vstart
+        while (i < vend) {
+            if is_digit(s.byte(i)) {
+                has_digit = true
+            }
+            i += 1
+        }
+        if has_digit == false {
+            return .None
+        }
+    }
+    .Some(Hit { kind: "bearer-token", start: vstart, end: vend })
+}
+
+// Authorization: Basic/Token/ApiKey <value>, Proxy-Authorization,
+// Digest response="...", Cookie/Set-Cookie(+2) session values and
+// X-Session-Id (re-audit 1 BW4-08, re-audit 3). Bearer has its
+// own matcher. Cookie pairs are judged one by one: preference
+// pairs (theme/lang/tz/_ga/_gid) and Set-Cookie attributes are
+// skipped, and a hit covers only the credential value, never
+// the rest of the header.
+fn cookie_name_skipped(s: str, start: u64, end: u64) -> bool {
+    let len = end - start
+    (len == 5 && starts_with_ci_at(s, start, "theme")) ||
+    (len == 4 && starts_with_ci_at(s, start, "lang")) ||
+    (len == 8 && starts_with_ci_at(s, start, "language")) ||
+    (len == 6 && starts_with_ci_at(s, start, "locale")) ||
+    (len == 2 && starts_with_ci_at(s, start, "tz")) ||
+    (len == 8 && starts_with_ci_at(s, start, "timezone")) ||
+    (len == 3 && starts_with_ci_at(s, start, "_ga")) ||
+    (len == 4 && starts_with_ci_at(s, start, "_gid")) ||
+    (len == 4 && starts_with_ci_at(s, start, "_gat")) ||
+    (len == 8 && starts_with_ci_at(s, start, "currency")) ||
+    (len == 7 && starts_with_ci_at(s, start, "country")) ||
+    (len == 4 && starts_with_ci_at(s, start, "path")) ||
+    (len == 6 && starts_with_ci_at(s, start, "domain")) ||
+    (len == 7 && starts_with_ci_at(s, start, "expires")) ||
+    (len == 7 && starts_with_ci_at(s, start, "max-age")) ||
+    (len == 8 && starts_with_ci_at(s, start, "samesite")) ||
+    (len == 6 && starts_with_ci_at(s, start, "secure")) ||
+    (len == 8 && starts_with_ci_at(s, start, "httponly")) ||
+    (len == 11 && starts_with_ci_at(s, start, "partitioned"))
+}
+
+pub fn match_auth_header(s: str, at: u64) -> Option<Hit> {
+    let auth_len: u64 = 0
+    if starts_with_ci_at(s, at, "proxy-authorization") {
+        auth_len = 19
+    } else if starts_with_ci_at(s, at, "authorization") {
+        auth_len = 13
+    }
+    if auth_len > 0 {
+        let j = skip_spaces(s, skip_opt_quote(s, at + auth_len))
+        if j >= s.len() || (s.byte(j) != 58 && s.byte(j) != 61) {
+            return .None
+        }
+        let scheme_start = skip_opt_quote(s, skip_ws_esc(s, j + 1))
+        let scheme_end = run_end(s, scheme_start, bloodwall.rules.CS_ALNUM)
+        let scheme_len = scheme_end - scheme_start
+        if scheme_len == 0 || scheme_len > 16 {
+            return .None
+        }
+        if starts_with_ci_at(s, scheme_start, "bearer") && scheme_len == 6 {
+            return match_bearer(s, scheme_start)
+        }
+        if starts_with_ci_at(s, scheme_start, "digest") && scheme_len == 6 {
+            // Digest carries the credential in response="...";
+            // username/realm/nonce stay readable.
+            let limit = if scheme_end + 4096 < s.len() { scheme_end + 4096 } else { s.len() }
+            let found = find_ci_from_bounded(s, scheme_end, limit, "response")
+            if found is .Some(r) {
+                let k = skip_spaces(s, r + 8)
+                if k < s.len() && s.byte(k) == 61 {
+                    let vstart = skip_opt_quote(s, skip_spaces(s, k + 1))
+                    let vend = value_run_end(s, vstart)
+                    if vend - vstart >= 12 && is_placeholder(s, vstart, vend) == false {
+                        return .Some(Hit { kind: "authorization-header", start: vstart, end: vend })
+                    }
+                }
+            }
+            return .None
+        }
+        let vstart = skip_spaces(s, scheme_end)
+        let vend = value_run_end(s, vstart)
+        if vend - vstart < 12 || is_placeholder(s, vstart, vend) {
+            return .None
+        }
+        return .Some(Hit { kind: "authorization-header", start: vstart, end: vend })
+    }
+    // Session-id headers are credential context even though a
+    // bare session_id= assignment is not (re-audit 3).
+    let sess_len: u64 = 0
+    if starts_with_ci_at(s, at, "x-session-id") {
+        sess_len = 12
+    } else if starts_with_ci_at(s, at, "session-id") {
+        sess_len = 10
+    }
+    if sess_len > 0 {
+        let j = skip_spaces(s, skip_opt_quote(s, at + sess_len))
+        if j >= s.len() || s.byte(j) != 58 {
+            return .None
+        }
+        let vstart = skip_opt_quote(s, skip_ws_esc(s, j + 1))
+        let vend = value_run_end(s, vstart)
+        if vend - vstart < 12 || is_placeholder(s, vstart, vend) {
+            return .None
+        }
+        return .Some(Hit { kind: "cookie-session", start: vstart, end: vend })
+    }
+    let hits = cookie_pair_hits(s, at)
+    if hits.len() > 0 {
+        let first = hits.get_cloned(0)
+        if first is .Some(hit) {
+            return .Some(hit)
+        }
+    }
+    .None
+}
+
+// Every qualifying Cookie/Set-Cookie pair, not just the first:
+// preference pairs (theme/lang/tz) are skipped, each credential
+// value is its own hit.
+fn cookie_pair_hits(s: str, at: u64) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    let name_len: u64 = 0
+    if starts_with_ci_at(s, at, "set-cookie2") {
+        name_len = 11
+    } else if starts_with_ci_at(s, at, "set-cookie") {
+        name_len = 10
+    } else if starts_with_ci_at(s, at, "cookie2") {
+        name_len = 7
+    } else if starts_with_ci_at(s, at, "cookie") {
+        name_len = 6
+    }
+    if name_len > 0 {
+        let j = skip_spaces(s, skip_opt_quote(s, at + name_len))
+        if j >= s.len() || s.byte(j) != 58 {
+            return hits
+        }
+        let header_end = j + 1
+        while (header_end < s.len() && header_end - j <= 4096 &&
+            s.byte(header_end) != 10 && s.byte(header_end) != 13) {
+            // JSON dump: the closing quote before , or } ends
+            // the header; following fields are not cookie pairs.
+            let quote = header_end
+            if s.byte(quote) == 92 && quote + 1 < s.len() {
+                quote += 1
+            }
+            if s.byte(quote) == 34 {
+                let delim = skip_ws_esc(s, quote + 1)
+                if delim < s.len() && (s.byte(delim) == 44 || s.byte(delim) == 125) {
+                    break
+                }
+            }
+            header_end += 1
+        }
+        let pos = j + 1
+        while (pos < header_end) {
+            let pair_end = pos
+            while (pair_end < header_end && s.byte(pair_end) != 59) {
+                pair_end += 1
+            }
+            let eq = find_from_bounded(s, pos, pair_end, "=")
+            if eq is .Some(e) {
+                // Name may carry spaces/quotes: session = v,
+                // "session"=v inside a JSON header dump.
+                let name_start = skip_opt_quote(s, skip_spaces(s, pos))
+                let name_end = e
+                while (name_end > name_start &&
+                    (s.byte(name_end - 1) == 32 || s.byte(name_end - 1) == 9 ||
+                     s.byte(name_end - 1) == 34 || s.byte(name_end - 1) == 39)) {
+                    name_end -= 1
+                }
+                // A JSON dump value opens with a quote before the
+                // first pair name; the name is after it.
+                let real_start = name_start
+                let q = name_start
+                while (q < name_end) {
+                    if s.byte(q) == 34 || s.byte(q) == 39 {
+                        real_start = q + 1
+                    }
+                    q += 1
+                }
+                let vstart = skip_opt_quote(s, skip_spaces(s, e + 1))
+                let vend = value_run_end(s, vstart)
+                if cookie_name_skipped(s, real_start, name_end) == false &&
+                    vend - vstart >= 12 && is_placeholder(s, vstart, vend) == false {
+                    hits.push(Hit { kind: "cookie-session", start: vstart, end: vend })
+                }
+            }
+            pos = pair_end + 1
+        }
+    }
+    hits
+}
+
+// Webhook URLs are credentials (re-audit 2 A2-06, re-audit 3):
+// Slack services/workflows/triggers, Discord (incl. /api/v9|v10
+// and canary/ptb), Teams logic.azure.com sig=, Zapier, Make,
+// IFTTT maker key, Mattermost-style /hooks/<token> and
+// webhook.site/<uuid>. Placeholder forms (T00000000/B00000000/
+// XXXX, EXAMPLE_TOKEN_PLACEHOLDER, all-zero uuid) stay readable.
+fn webhook_token_ok(s: str, start: u64, end: u64, min_len: u64) -> bool {
+    if end - start < min_len || is_placeholder(s, start, end) {
+        return false
+    }
+    // All-same-character or all-zero filler is a placeholder:
+    // XXXX, 00000000-0000-..., T00000000.
+    let same = true
+    let zeros = true
+    let i = start + 1
+    while (i < end) {
+        if s.byte(i) != s.byte(start) {
+            same = false
+        }
+        if s.byte(i) != 48 && s.byte(i) != 45 {
+            zeros = false
+        }
+        i += 1
+    }
+    if s.byte(start) != 48 && zeros {
+        // letter followed by zeros/dashes only
+        let j = start + 1
+        let rest_zero = true
+        while (j < end) {
+            if s.byte(j) != 48 && s.byte(j) != 45 {
+                rest_zero = false
+            }
+            j += 1
+        }
+        if rest_zero && end - start >= 8 {
+            return false
+        }
+    }
+    same == false && zeros == false
+}
+
+// The last path segment after a fixed prefix, when it is long
+// enough to be the secret segment (Slack workflows/triggers).
+fn webhook_last_segment(s: str, seg_start: u64) -> Option<Hit> {
+    let pos = seg_start
+    let last_start = seg_start
+    let last_end = seg_start
+    let segments: u64 = 0
+    while (pos < s.len() && pos - seg_start <= 512) {
+        let end = run_end(s, pos, bloodwall.rules.CS_TOKEN)
+        if end == pos {
+            break
+        }
+        last_start = pos
+        last_end = end
+        segments += 1
+        if end < s.len() && s.byte(end) == 47 {
+            pos = end + 1
+        } else {
+            break
+        }
+    }
+    if segments >= 2 && webhook_token_ok(s, last_start, last_end, 16) {
+        return .Some(Hit { kind: "webhook-url", start: last_start, end: last_end })
+    }
+    .None
+}
+
+pub fn match_webhook_url(s: str, at: u64) -> Option<Hit> {
+    if starts_with_ci_at(s, at, "hooks.slack.com/services/") {
+        let seg = at + 25
+        let parts: u64 = 0
+        let pos = seg
+        while (parts < 2) {
+            let end = run_end(s, pos, bloodwall.rules.CS_ALNUM)
+            if end - pos < 8 || end >= s.len() || s.byte(end) != 47 {
+                return .None
+            }
+            // T00000000 / B00000000 placeholder ids.
+            if webhook_token_ok(s, pos, end, 8) == false {
+                return .None
+            }
+            pos = end + 1
+            parts += 1
+        }
+        let vend = run_end(s, pos, bloodwall.rules.CS_ALNUM)
+        if webhook_token_ok(s, pos, vend, 16) == false {
+            return .None
+        }
+        return .Some(Hit { kind: "webhook-url", start: pos, end: vend })
+    }
+    if starts_with_ci_at(s, at, "hooks.slack.com/workflows/") {
+        return webhook_last_segment(s, at + 26)
+    }
+    if starts_with_ci_at(s, at, "hooks.slack.com/triggers/") {
+        return webhook_last_segment(s, at + 25)
+    }
+    if starts_with_ci_at(s, at, "hooks.zapier.com/hooks/catch/") {
+        // /hooks/catch/<id>/<token>/
+        let id_start = at + 29
+        let id_end = run_end(s, id_start, bloodwall.rules.CS_ALNUM)
+        if id_end > id_start && id_end < s.len() && s.byte(id_end) == 47 {
+            let vstart = id_end + 1
+            let vend = run_end(s, vstart, bloodwall.rules.CS_TOKEN)
+            if webhook_token_ok(s, vstart, vend, 6) {
+                return .Some(Hit { kind: "webhook-url", start: vstart, end: vend })
+            }
+        }
+        return .None
+    }
+    // Mattermost-style generic /hooks/<token>: only a long
+    // entropic token qualifies, ordinary hook paths stay clean.
+    if starts_with_ci_at(s, at, "hooks/") {
+        let vstart = at + 6
+        let vend = run_end(s, vstart, bloodwall.rules.CS_TOKEN)
+        if vend - vstart >= 24 && webhook_token_ok(s, vstart, vend, 24) &&
+            entropy(s, vstart, vend) >= 3.5 {
+            let has_digit = false
+            let has_alpha = false
+            let i = vstart
+            while (i < vend) {
+                if is_digit(s.byte(i)) { has_digit = true }
+                if is_alpha(s.byte(i)) { has_alpha = true }
+                i += 1
+            }
+            if has_digit && has_alpha {
+                return .Some(Hit { kind: "webhook-url", start: vstart, end: vend })
+            }
+        }
+        return .None
+    }
+    // Make: hook.<region>.make.com/<token> (and legacy
+    // integromat.com). The region label varies, so anchor on
+    // the suffix.
+    if starts_with_ci_at(s, at, "hook.") {
+        let limit = if at + 48 < s.len() { at + 48 } else { s.len() }
+        let found = find_ci_from_bounded(s, at, limit, ".make.com/")
+        let suffix_len: u64 = 10
+        if found is .None {
+            found = find_ci_from_bounded(s, at, limit, ".integromat.com/")
+            suffix_len = 16
+        }
+        if found is .Some(f) {
+            let vstart = f + suffix_len
+            let vend = run_end(s, vstart, bloodwall.rules.CS_TOKEN)
+            if webhook_token_ok(s, vstart, vend, 12) {
+                return .Some(Hit { kind: "webhook-url", start: vstart, end: vend })
+            }
+        }
+        return .None
+    }
+    // Teams / Logic Apps: the sig= query value is the credential.
+    if starts_with_ci_at(s, at, "logic.azure.com/") {
+        let limit = if at + 1024 < s.len() { at + 1024 } else { s.len() }
+        let found = find_ci_from_bounded(s, at, limit, "sig=")
+        if found is .Some(f) {
+            let vstart = f + 4
+            let vend = value_run_end(s, vstart)
+            if webhook_token_ok(s, vstart, vend, 12) {
+                return .Some(Hit { kind: "webhook-url", start: vstart, end: vend })
+            }
+        }
+        return .None
+    }
+    // IFTTT maker key: /trigger/<event>/with/key/<key> or /use/<key>.
+    if starts_with_ci_at(s, at, "maker.ifttt.com/") {
+        let limit = if at + 256 < s.len() { at + 256 } else { s.len() }
+        let found = find_ci_from_bounded(s, at, limit, "/with/key/")
+        let key_len: u64 = 10
+        if found is .None {
+            found = find_ci_from_bounded(s, at, limit, "/use/")
+            key_len = 5
+        }
+        if found is .Some(f) {
+            let vstart = f + key_len
+            let vend = run_end(s, vstart, bloodwall.rules.CS_TOKEN)
+            if webhook_token_ok(s, vstart, vend, 12) {
+                return .Some(Hit { kind: "webhook-url", start: vstart, end: vend })
+            }
+        }
+        return .None
+    }
+    // webhook.site/<uuid>: the uuid is the inbox credential.
+    if starts_with_ci_at(s, at, "webhook.site/") {
+        let vstart = at + 13
+        if vstart + 36 <= s.len() {
+            let shape_ok = true
+            let i: u64 = 0
+            while (i < 36) {
+                let b = s.byte(vstart + i)
+                if i == 8 || i == 13 || i == 18 || i == 23 {
+                    if b != 45 { shape_ok = false }
+                } else if is_hex(b) == false {
+                    shape_ok = false
+                }
+                i += 1
+            }
+            if shape_ok && webhook_token_ok(s, vstart, vstart + 36, 36) {
+                return .Some(Hit { kind: "webhook-url", start: vstart, end: vstart + 36 })
+            }
+        }
+        return .None
+    }
+    // Discord hosts, dispatched by first byte instead of
+    // allocating a host table at every candidate position.
+    let host_len: u64 = 0
+    let first = lower_byte(s.byte(at))
+    if first == 100 {
+        if starts_with_ci_at(s, at, "discord.com/api/webhooks/") {
+            host_len = 25
+        } else if starts_with_ci_at(s, at, "discord.com/api/v9/webhooks/") {
+            host_len = 28
+        } else if starts_with_ci_at(s, at, "discord.com/api/v10/webhooks/") {
+            host_len = 29
+        } else if starts_with_ci_at(s, at, "discordapp.com/api/webhooks/") {
+            host_len = 28
+        } else if starts_with_ci_at(s, at, "discordapp.com/api/v9/webhooks/") {
+            host_len = 31
+        } else if starts_with_ci_at(s, at, "discordapp.com/api/v10/webhooks/") {
+            host_len = 32
+        }
+    } else if first == 99 {
+        if starts_with_ci_at(s, at, "canary.discord.com/api/webhooks/") {
+            host_len = 32
+        } else if starts_with_ci_at(s, at, "canary.discord.com/api/v9/webhooks/") {
+            host_len = 35
+        } else if starts_with_ci_at(s, at, "canary.discord.com/api/v10/webhooks/") {
+            host_len = 36
+        }
+    } else if first == 112 {
+        if starts_with_ci_at(s, at, "ptb.discord.com/api/webhooks/") {
+            host_len = 29
+        } else if starts_with_ci_at(s, at, "ptb.discord.com/api/v9/webhooks/") {
+            host_len = 32
+        } else if starts_with_ci_at(s, at, "ptb.discord.com/api/v10/webhooks/") {
+            host_len = 33
+        }
+    }
+    if host_len > 0 {
+        let id_start = at + host_len
+        let id_end = run_end(s, id_start, bloodwall.rules.CS_ALNUM)
+        if id_end - id_start >= 8 && id_end < s.len() && s.byte(id_end) == 47 {
+            let vend = run_end(s, id_end + 1, bloodwall.rules.CS_TOKEN)
+            if webhook_token_ok(s, id_end + 1, vend, 20) {
+                return .Some(Hit { kind: "webhook-url", start: id_end + 1, end: vend })
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+// Optional quote that may be JSON-escaped in raw hook text:
+// \"api_key\": \"value\" is how a JSON tool result reaches the
+// scanner (re-audit 1, BW4-01).
+fn skip_opt_quote(s: str, at: u64) -> u64 {
+    if at + 1 < s.len() && s.byte(at) == 92 && (s.byte(at + 1) == 34 || s.byte(at + 1) == 39) {
+        return at + 2
+    }
+    if at < s.len() && (s.byte(at) == 34 || s.byte(at) == 39) {
+        return at + 1
+    }
+    at
+}
+
+pub fn match_api_key_header(s: str, at: u64) -> Option<Hit> {
+    // Credential-bearing header names: the header itself is the
+    // context, so a long value redacts without an entropy gate.
+    // First-byte dispatch; no name table allocation per position.
+    let name_len: u64 = 0
+    let first = lower_byte(s.byte(at))
+    if first == 120 {
+        if starts_with_ci_at(s, at, "x-api-key") {
+            name_len = 9
+        } else if starts_with_ci_at(s, at, "x-auth-token") {
+            name_len = 12
+        } else if starts_with_ci_at(s, at, "x-access-token") {
+            name_len = 14
+        } else if starts_with_ci_at(s, at, "x-vault-token") {
+            name_len = 13
+        }
+    } else if first == 112 && starts_with_ci_at(s, at, "private-token") {
+        name_len = 13
+    }
+    if name_len == 0 {
+        return .None
+    }
+    let j = skip_spaces(s, skip_opt_quote(s, at + name_len))
+    if j >= s.len() || (s.byte(j) != 58 && s.byte(j) != 61) {
+        return .None
+    }
+    let vstart = skip_opt_quote(s, skip_spaces(s, j + 1))
+    let vend = value_run_end(s, vstart)
+    if vend - vstart < 16 || is_placeholder(s, vstart, vend) {
+        return .None
+    }
+    .Some(Hit { kind: "api-key-header", start: vstart, end: vend })
+}
+
+pub fn b64url_value(b: u8) -> Option<u64> {
+    if b >= 65 && b <= 90 {
+        return .Some((b - 65).to_u64())
+    }
+    if b >= 97 && b <= 122 {
+        return .Some((b - 97 + 26).to_u64())
+    }
+    if b >= 48 && b <= 57 {
+        return .Some((b - 48 + 52).to_u64())
+    }
+    if b == 45 {
+        return .Some(62)
+    }
+    if b == 95 {
+        return .Some(63)
+    }
+    .None
+}
+
+pub fn jwt_header_ok(s: str, start: u64, end: u64) -> bool {
+    // Decode the header segment and require an "alg" member
+    // anywhere in it; typ-first headers are valid JWTs too
+    // (re-audit 1, BW4-08).
+    let out = std.bytes.Bytes.new()
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let i = start
+    while (i < end && out.len() < 128) {
+        let v = b64url_value(s.byte(i))
+        if v is .Some(n) {
+            acc = acc * 64 + n
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                out.push_byte(((acc / pow2(bits)) % 256).to_u8())
+                acc = acc % pow2(bits)
+            }
+        } else {
+            return false
+        }
+        i += 1
+    }
+    let decoded = try out.to_str()
+    if decoded is .Ok(text) {
+        return text.starts_with("{") && text.contains("\"alg\"")
+    }
+    false
+}
+
+pub fn pow2(n: u64) -> u64 {
+    let r: u64 = 1
+    let i: u64 = 0
+    while (i < n) {
+        r = r * 2
+        i += 1
+    }
+    r
+}
+
+pub fn match_jwt(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "eyJ") == false {
+        return .None
+    }
+    let seg1_end = run_end(s, at, bloodwall.rules.CS_TOKEN)
+    if seg1_end - at < 10 || seg1_end >= s.len() || s.byte(seg1_end) != 46 {
+        return .None
+    }
+    let seg2_start = seg1_end + 1
+    let seg2_end = run_end(s, seg2_start, bloodwall.rules.CS_TOKEN)
+    if seg2_end - seg2_start < 10 || seg2_end >= s.len() || s.byte(seg2_end) != 46 {
+        return .None
+    }
+    let seg3_start = seg2_end + 1
+    let seg3_end = run_end(s, seg3_start, bloodwall.rules.CS_TOKEN)
+    if seg3_end - seg3_start < 10 {
+        return .None
+    }
+    if jwt_header_ok(s, at, seg1_end) == false {
+        return .None
+    }
+    .Some(Hit { kind: "jwt", start: at, end: seg3_end })
+}
+
+pub fn match_telegram(s: str, at: u64) -> Option<Hit> {
+    if is_digit(s.byte(at)) == false {
+        return .None
+    }
+    let j = at
+    while (j < s.len() && is_digit(s.byte(j))) {
+        j += 1
+    }
+    let digits = j - at
+    if digits < 8 || digits > 10 {
+        return .None
+    }
+    if j >= s.len() || s.byte(j) != 58 {
+        return .None
+    }
+    let tail_end = run_end(s, j + 1, bloodwall.rules.CS_TOKEN)
+    if tail_end - (j + 1) < 35 {
+        return .None
+    }
+    .Some(Hit { kind: "telegram-bot-token", start: at, end: tail_end })
+}
+
+pub fn match_twilio(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "SK") == false {
+        return .None
+    }
+    let tail_end = run_end(s, at + 2, bloodwall.rules.CS_HEX)
+    if tail_end - (at + 2) < 32 || tail_end - (at + 2) > 40 {
+        return .None
+    }
+    .Some(Hit { kind: "twilio-api-key", start: at, end: tail_end })
+}
+
+pub fn match_sendgrid(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "SG.") == false {
+        return .None
+    }
+    let seg1_end = run_end(s, at + 3, bloodwall.rules.CS_TOKEN)
+    if seg1_end - (at + 3) < 16 || seg1_end >= s.len() || s.byte(seg1_end) != 46 {
+        return .None
+    }
+    let seg2_end = run_end(s, seg1_end + 1, bloodwall.rules.CS_TOKEN)
+    if seg2_end - (seg1_end + 1) < 20 {
+        return .None
+    }
+    .Some(Hit { kind: "sendgrid-api-key", start: at, end: seg2_end })
+}
+
+pub fn match_hex_wallet(s: str, at: u64) -> Option<Hit> {
+    if starts_with_at(s, at, "0x") == false {
+        return .None
+    }
+    let tail_end = run_end(s, at + 2, bloodwall.rules.CS_HEX)
+    if tail_end - (at + 2) != 64 {
+        return .None
+    }
+    if tail_end < s.len() && is_alnum(s.byte(tail_end)) {
+        return .None
+    }
+    let ctx_start = if at > 96 { at - 96 } else { 0 }
+    let ctx_end = if tail_end + 96 < s.len() { tail_end + 96 } else { s.len() }
+    if contains_ci(s, ctx_start, ctx_end, "private") || contains_ci(s, ctx_start, ctx_end, "wallet") {
+        return .Some(Hit { kind: "hex-private-key", start: at, end: tail_end })
+    }
+    .None
+}
+

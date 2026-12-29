@@ -1,0 +1,1175 @@
+namespace bloodwall.redact
+
+// Part of the bloodwall.redact namespace, split out of redact.blood
+// for size; same namespace, no API change.
+
+// Strip zero-width carriers (U+200B..U+200D, U+FEFF anywhere,
+// U+2060) so a secret or instruction split by them is visible to
+// the scanner (audit round 2, BW2-10; round 1 residual).
+pub fn strip_zero_width(text: str) -> str {
+    strip_zero_width_mapped(text).text
+}
+
+// Native substring prefilters for the exact carrier patterns:
+// the escaped forms all start with a backslash-u, so one search
+// gates the seven escaped spellings, and each literal carrier
+// is one native search. Same pattern set the per-byte walk
+// checked, so detection is unchanged; a clean large payload no
+// longer pays a Blood loop over every byte (three times per
+// hook: state, process, scan, plus inject).
+fn has_zero_width_carrier(text: str) -> bool {
+    if text.contains("\\u") {
+        if text.contains("\\u200") || text.contains("\\ufeff") ||
+            text.contains("\\u2060") || text.contains("\\u00ad") ||
+            text.contains("\\u00AD") || text.contains("\\u202") ||
+            text.contains("\\u206") {
+            return true
+        }
+    }
+    text.contains("\u{200b}") || text.contains("\u{200c}") ||
+        text.contains("\u{200d}") || text.contains("\u{2060}") ||
+        text.contains("\u{feff}") || text.contains("\u{00ad}") ||
+        text.contains("\u{202a}") || text.contains("\u{202e}") ||
+        text.contains("\u{2066}")
+}
+
+fn strip_zero_width_mapped(text: str) -> MappedText {
+    // Fast path: no carrier present, no whole-text copy. This was
+    // a per-byte copy of every payload (audit round 3, BW3-05).
+    let has_carrier = has_zero_width_carrier(text)
+    if has_carrier == false {
+        return identity_mapped(text)
+    }
+    let out = std.bytes.Bytes.new()
+    let segs: Vec<Seg> = []
+    let run_start: u64 = 0
+    let i: u64 = 0
+    let stripped = false
+    while (i < text.len()) {
+        if i + 5 < text.len() && text.byte(i) == 92 && text.byte(i + 1) == 117 && text.byte(i + 2) == 50 && text.byte(i + 3) == 48 && text.byte(i + 4) == 48 && (text.byte(i + 5) == 98 || text.byte(i + 5) == 99 || text.byte(i + 5) == 100 || text.byte(i + 5) == 66 || text.byte(i + 5) == 67 || text.byte(i + 5) == 68) {
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 6
+            run_start = i
+        } else if i + 5 < text.len() && text.byte(i) == 92 && text.byte(i + 1) == 117 && ((text.byte(i + 2) == 102 && text.byte(i + 3) == 101 && text.byte(i + 4) == 102 && text.byte(i + 5) == 102) || (text.byte(i + 2) == 50 && text.byte(i + 3) == 48 && text.byte(i + 4) == 54 && text.byte(i + 5) == 48)) {
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 6
+            run_start = i
+        } else if i + 5 < text.len() && text.byte(i) == 92 && text.byte(i + 1) == 117 &&
+            ((text.byte(i + 2) == 48 && text.byte(i + 3) == 48 &&
+              (text.byte(i + 4) == 97 || text.byte(i + 4) == 65) &&
+              (text.byte(i + 5) == 100 || text.byte(i + 5) == 68)) ||
+             (text.byte(i + 2) == 50 && text.byte(i + 3) == 48 && text.byte(i + 4) == 50 &&
+              ((text.byte(i + 5) >= 97 && text.byte(i + 5) <= 101) ||
+               (text.byte(i + 5) >= 65 && text.byte(i + 5) <= 69))) ||
+             (text.byte(i + 2) == 50 && text.byte(i + 3) == 48 && text.byte(i + 4) == 54 &&
+              text.byte(i + 5) >= 54 && text.byte(i + 5) <= 57)) {
+            // literal \u00ad / \u202a-\u202e / \u2066-\u2069
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 6
+            run_start = i
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 128 && (text.byte(i + 2) == 139 || text.byte(i + 2) == 140 || text.byte(i + 2) == 141) {
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 3
+            run_start = i
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 129 && text.byte(i + 2) == 160 {
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 3
+            run_start = i
+        } else if i + 2 < text.len() && text.byte(i) == 239 && text.byte(i + 1) == 187 && text.byte(i + 2) == 191 {
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 3
+            run_start = i
+        } else if i + 1 < text.len() && text.byte(i) == 194 && text.byte(i + 1) == 173 {
+            // soft hyphen U+00AD (re-audit 2, RA2-07)
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 2
+            run_start = i
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 128 && text.byte(i + 2) >= 170 && text.byte(i + 2) <= 174 {
+            // bidi controls U+202A..U+202E
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 3
+            run_start = i
+        } else if i + 2 < text.len() && text.byte(i) == 226 && text.byte(i + 1) == 129 && text.byte(i + 2) >= 166 && text.byte(i + 2) <= 169 {
+            // bidi isolates U+2066..U+2069
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 3
+            run_start = i
+        } else if i + 3 < text.len() && text.byte(i) == 243 && text.byte(i + 1) == 160 {
+            // tag characters U+E0000..
+            flush_run(mut out, mut segs, text, run_start, i)
+            stripped = true
+            i += 4
+            run_start = i
+        } else {
+            i += 1
+        }
+    }
+    flush_run(mut out, mut segs, text, run_start, text.len())
+    finish_mapped(text, move out, move segs, stripped)
+}
+
+// Line-split evasion (audit round 3, BW3-01): remove a line break
+// (literal, CRLF, or JSON-escaped \n) plus following indent only
+// when it falls inside a token — token char before, token char
+// after. Ordinary wrapped prose keeps its breaks unless the join
+// forms a recognizable secret.
+fn is_token_byte(b: u8) -> bool {
+    is_alnum(b) || b == 95 || b == 45
+}
+
+pub fn join_line_split(text: str) -> str {
+    if text.contains("\n") == false && text.contains("\\n") == false {
+        return text.clone()
+    }
+    // Bulk-copy the runs between joins; only break bytes are
+    // examined, ordinary bytes are never pushed one by one.
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    let run_start: u64 = 0
+    let joined = false
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b != 10 && b != 13 && b != 92 {
+            i += 1
+            continue
+        }
+        let break_len: u64 = 0
+        if b == 10 {
+            break_len = 1
+        } else if b == 13 && i + 1 < text.len() && text.byte(i + 1) == 10 {
+            break_len = 2
+        } else if b == 92 && i + 5 < text.len() && text.byte(i + 1) == 92 && text.byte(i + 2) == 114 && text.byte(i + 3) == 92 && text.byte(i + 4) == 92 && text.byte(i + 5) == 110 {
+            // JSON-escaped literal \r\n in the raw payload text
+            break_len = 6
+        } else if b == 92 && i + 2 < text.len() && text.byte(i + 1) == 92 && text.byte(i + 2) == 110 {
+            // JSON-escaped literal \n in the raw payload text
+            break_len = 3
+        } else if b == 92 && i + 1 < text.len() && text.byte(i + 1) == 110 {
+            break_len = 2
+        } else if b == 92 && i + 3 < text.len() && text.byte(i + 1) == 114 && text.byte(i + 2) == 92 && text.byte(i + 3) == 110 {
+            break_len = 4
+        }
+        if break_len > 0 && i > 0 && is_token_byte(text.byte(i - 1)) {
+            let j = i + break_len
+            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                j += 1
+            }
+            if j < text.len() && is_token_byte(text.byte(j)) {
+                out.push_str(text[run_start..i])
+                joined = true
+                i = j
+                run_start = j
+                continue
+            }
+        }
+        i += 1
+    }
+    if joined == false {
+        return text.clone()
+    }
+    out.push_str(text[run_start..text.len()])
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+// Separator-split evasion (re-audit 1, BW4-10 + round-3
+// residual): remove a single space/tab/NBSP between token bytes.
+// Only consulted when the plain scan is clean, so ordinary prose
+// is never rewritten unless joining exposes a secret.
+fn join_separator_split_mapped(text: str) -> MappedText {
+    let out = std.bytes.Bytes.new()
+    let segs: Vec<Seg> = []
+    let run_start: u64 = 0
+    let i: u64 = 0
+    let joined = false
+    while (i < text.len()) {
+        let b = text.byte(i)
+        let sep_len: u64 = 0
+        if b == 32 || b == 9 {
+            sep_len = 1
+        } else if b == 92 && i + 1 < text.len() && text.byte(i + 1) == 116 {
+            // JSON-escaped tab in raw hook text
+            sep_len = 2
+        } else if b == 194 && i + 1 < text.len() && text.byte(i + 1) == 160 {
+            sep_len = 2
+        }
+        if sep_len > 0 && i > 0 && is_token_byte(text.byte(i - 1)) {
+            let j = i
+            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                j += 1
+            }
+            if j > i && j < text.len() && is_token_byte(text.byte(j)) {
+                flush_run(mut out, mut segs, text, run_start, i)
+                joined = true
+                i = j
+                run_start = j
+                continue
+            }
+            if i + sep_len < text.len() && is_token_byte(text.byte(i + sep_len)) {
+                flush_run(mut out, mut segs, text, run_start, i)
+                joined = true
+                i += sep_len
+                run_start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    flush_run(mut out, mut segs, text, run_start, text.len())
+    finish_mapped(text, move out, move segs, joined)
+}
+
+// URL percent-encoding and HTML entities are how secrets appear
+// in logs and URLs (re-audit 1, BW4-10). Decode ASCII forms only;
+// consulted only when the plain scan is clean.
+fn decode_percent_entities_mapped(text: str) -> MappedText {
+    if text.contains("%") == false && text.contains("&#") == false {
+        return identity_mapped(text)
+    }
+    let out = std.bytes.Bytes.new()
+    let segs: Vec<Seg> = []
+    let run_start: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while (i < text.len()) {
+        if text.byte(i) == 37 && i + 2 < text.len() {
+            let hi = hex_value_pub(text.byte(i + 1))
+            let lo = hex_value_pub(text.byte(i + 2))
+            if hi is .Some(h) {
+                if lo is .Some(l) {
+                    let code = h * 16 + l
+                    if code >= 32 && code < 127 {
+                        flush_run(mut out, mut segs, text, run_start, i)
+                        push_special(mut out, mut segs, code.to_u8(), i, i + 3)
+                        changed = true
+                        i += 3
+                        run_start = i
+                        continue
+                    }
+                }
+            }
+        }
+        if text.byte(i) == 38 && i + 2 < text.len() && text.byte(i + 1) == 35 {
+            let j = i + 2
+            let hex_mode = false
+            if j < text.len() && (text.byte(j) == 120 || text.byte(j) == 88) {
+                hex_mode = true
+                j += 1
+            }
+            let code: u64 = 0
+            let digits: u64 = 0
+            while (j < text.len() && digits < 6) {
+                if hex_mode {
+                    let v = hex_value_pub(text.byte(j))
+                    if v is .Some(n) {
+                        code = code * 16 + n
+                        digits += 1
+                        j += 1
+                    } else {
+                        break
+                    }
+                } else if is_digit(text.byte(j)) {
+                    code = code * 10 + (text.byte(j) - 48).to_u64()
+                    digits += 1
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if digits > 0 && j < text.len() && text.byte(j) == 59 && code >= 32 && code < 127 {
+                flush_run(mut out, mut segs, text, run_start, i)
+                push_special(mut out, mut segs, code.to_u8(), i, j + 1)
+                changed = true
+                i = j + 1
+                run_start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    flush_run(mut out, mut segs, text, run_start, text.len())
+    finish_mapped(text, move out, move segs, changed)
+}
+
+// Comment-split evasion (re-audit 2 RA2-02, re-audit 3): a
+// comment marker or separator spliced into a token, with or
+// without surrounding spaces — frag # frag, frag // frag,
+// frag /*x*/ frag, frag <!--x--> frag, frag -- frag, and the
+// single separators , \ = - _ / : ; . | +. String concatenation
+// "a"+"b" (also single-quoted and JSON-escaped \"a\"+\"b\") joins
+// too. Markers are removed only between token bytes and the
+// variant is accepted only when a specific provider kind trips,
+// so ordinary code comments and split/join code are never
+// rewritten.
+fn comment_sep_len(text: str, at: u64) -> u64 {
+    if at >= text.len() {
+        return 0
+    }
+    let b = text.byte(at)
+    if at + 3 < text.len() && starts_with_at(text, at, "<!--") {
+        let j = at + 4
+        while (j + 2 < text.len() && j - at <= 68 && text.byte(j) != 10 &&
+            starts_with_at(text, j, "-->") == false) {
+            j += 1
+        }
+        if j + 2 < text.len() && starts_with_at(text, j, "-->") {
+            return j + 3 - at
+        }
+        return 0
+    }
+    if at + 1 < text.len() && b == 47 && text.byte(at + 1) == 42 {
+        // /* ... */ bounded, no newline inside
+        let j = at + 2
+        while (j + 1 < text.len() && j - at <= 66 && text.byte(j) != 10 &&
+            (text.byte(j) != 42 || text.byte(j + 1) != 47)) {
+            j += 1
+        }
+        if j + 1 < text.len() && text.byte(j) == 42 && text.byte(j + 1) == 47 {
+            return j + 2 - at
+        }
+        return 0
+    }
+    if at + 1 < text.len() && ((b == 47 && text.byte(at + 1) == 47) ||
+        (b == 45 && text.byte(at + 1) == 45)) {
+        return 2
+    }
+    if b == 35 || b == 59 || b == 46 || b == 44 || b == 124 ||
+        b == 92 || b == 61 || b == 43 || b == 45 || b == 95 ||
+        b == 47 || b == 58 {
+        return 1
+    }
+    0
+}
+
+fn join_comment_split_mapped(text: str, skip_fragment_bridge: bool) -> MappedText {
+    let out = std.bytes.Bytes.new()
+    let segs: Vec<Seg> = []
+    let run_start: u64 = 0
+    let i: u64 = 0
+    let joined = false
+    let last: u64 = 256
+    while (i < text.len()) {
+        let sep_len: u64 = 0
+        if last < 256 && is_token_byte(last.to_u8()) {
+            // String concatenation: "frag" + "frag", 'a'+'b',
+            // and the JSON-escaped \"frag\"+\"frag\" form.
+            let q = i
+            if q + 1 < text.len() && text.byte(q) == 92 &&
+                (text.byte(q + 1) == 34 || text.byte(q + 1) == 39) {
+                q += 1
+            }
+            if q < text.len() && (text.byte(q) == 34 || text.byte(q) == 39) {
+                let j = q + 1
+                if j + 1 < text.len() && text.byte(j) == 92 &&
+                    (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                    j += 1
+                }
+                while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) { j += 1 }
+                if j < text.len() && text.byte(j) == 43 {
+                    j += 1
+                    while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) { j += 1 }
+                    if j + 1 < text.len() && text.byte(j) == 92 &&
+                        (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                        j += 1
+                    }
+                    if j < text.len() && (text.byte(j) == 34 || text.byte(j) == 39) {
+                        sep_len = j + 1 - i
+                    }
+                }
+            }
+            if skip_fragment_bridge && sep_len > 0 && i + sep_len < text.len() &&
+                is_token_byte(text.byte(i + sep_len)) == false {
+                // Separator fragment as its own concatenated
+                // string: "AK"+"//"+"IA..." — the // is a
+                // fragment, not token bytes, so skip the whole
+                // "+"//"+" bridge when a token byte follows it.
+                let frag = i + sep_len
+                while (frag < text.len() && (text.byte(frag) == 32 || text.byte(frag) == 9)) {
+                    frag += 1
+                }
+                let marker = comment_sep_len(text, frag)
+                if marker > 0 {
+                    let j = frag + marker
+                    while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                        j += 1
+                    }
+                    if j + 1 < text.len() && text.byte(j) == 92 &&
+                        (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                        j += 1
+                    }
+                    if j < text.len() && (text.byte(j) == 34 || text.byte(j) == 39) {
+                        j += 1
+                        while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                            j += 1
+                        }
+                        if j < text.len() && text.byte(j) == 43 {
+                            j += 1
+                            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                                j += 1
+                            }
+                            if j + 1 < text.len() && text.byte(j) == 92 &&
+                                (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                                j += 1
+                            }
+                            if j < text.len() && (text.byte(j) == 34 || text.byte(j) == 39) &&
+                                j + 1 < text.len() && is_token_byte(text.byte(j + 1)) {
+                                sep_len = j + 1 - i
+                            }
+                        }
+                    }
+                }
+            }
+            if sep_len == 0 {
+                // Marker/separator with optional surrounding
+                // spaces: frag # frag, frag , frag, frag = frag.
+                let m = i
+                while (m < text.len() && (text.byte(m) == 32 || text.byte(m) == 9)) {
+                    m += 1
+                }
+                if m - i <= 4 {
+                    let marker = comment_sep_len(text, m)
+                    // Single - _ / : separators join only when
+                    // spaced; bare, they are part of the token
+                    // itself (sk_live_ must survive the variant).
+                    if marker == 1 && m == i && m + 1 < text.len() &&
+                        text.byte(m + 1) != 32 && text.byte(m + 1) != 9 &&
+                        (text.byte(m) == 45 || text.byte(m) == 95 ||
+                         text.byte(m) == 47 || text.byte(m) == 58) {
+                        marker = 0
+                    }
+                    if marker > 0 {
+                        let j = m + marker
+                        while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                            j += 1
+                        }
+                        if j - (m + marker) <= 4 && j < text.len() &&
+                            is_token_byte(text.byte(j)) {
+                            // A lone space is separator-split's
+                            // job; here a marker must be present.
+                            sep_len = j - i
+                        }
+                    }
+                }
+            }
+        }
+        if sep_len > 0 && i + sep_len < text.len() &&
+            is_token_byte(text.byte(i + sep_len)) {
+            flush_run(mut out, mut segs, text, run_start, i)
+            joined = true
+            i += sep_len
+            run_start = i
+            continue
+        }
+        last = text.byte(i).to_u64()
+        i += 1
+    }
+    flush_run(mut out, mut segs, text, run_start, text.len())
+    finish_mapped(text, move out, move segs, joined)
+}
+
+// Confusable folding (re-audit 2, RA2-03): fullwidth ASCII and
+// Cyrillic/Greek homoglyphs that render as Latin letters. A
+// secret typed with a Cyrillic ѕ or in fullwidth is the same
+// leak to a reader; fold to ASCII and rescan. Accepted only
+// when a specific kind trips.
+pub fn fold_confusables(text: str) -> str {
+    // Confusables are all non-ASCII; pure ASCII cannot fold.
+    let i: u64 = 0
+    while (i < text.len()) {
+        if text.byte(i) >= 128 {
+            return fold_confusables_mapped(text).text
+        }
+        i += 1
+    }
+    text.clone()
+}
+
+fn fold_confusables_mapped(text: str) -> MappedText {
+    let out = std.bytes.Bytes.new()
+    let segs: Vec<Seg> = []
+    let run_start: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while (i < text.len()) {
+        let b = text.byte(i)
+        // Fullwidth U+FF01..U+FF5E: EF BC 81..BE, EF BD 80..9E
+        if b == 239 && i + 2 < text.len() && (text.byte(i + 1) == 188 || text.byte(i + 1) == 189) {
+            let cp = 0xFF00 + (text.byte(i + 1).to_u64() - 188) * 64 + (text.byte(i + 2).to_u64() - 128)
+            if cp >= 0xFF01 && cp <= 0xFF5E {
+                flush_run(mut out, mut segs, text, run_start, i)
+                push_special(mut out, mut segs, (cp - 0xFEE0).to_u8(), i, i + 3)
+                changed = true
+                i += 3
+                run_start = i
+                continue
+            }
+        }
+        if (b == 208 || b == 209 || b == 206 || b == 207 || b == 210) && i + 1 < text.len() {
+            let pair = b.to_u64() * 256 + text.byte(i + 1).to_u64()
+            let folded: u64 = 0
+            // Cyrillic lookalikes
+            if pair == 0xD0B0 { folded = 97 }
+            if pair == 0xD0B5 { folded = 101 }
+            if pair == 0xD0BE { folded = 111 }
+            if pair == 0xD180 { folded = 112 }
+            if pair == 0xD181 { folded = 99 }
+            if pair == 0xD185 { folded = 120 }
+            if pair == 0xD183 { folded = 121 }
+            if pair == 0xD195 { folded = 115 }
+            if pair == 0xD196 { folded = 105 }
+            if pair == 0xD198 { folded = 106 }
+            if pair == 0xD090 { folded = 65 }
+            if pair == 0xD092 { folded = 66 }
+            if pair == 0xD095 { folded = 69 }
+            if pair == 0xD09A { folded = 75 }
+            if pair == 0xD09C { folded = 77 }
+            if pair == 0xD09D { folded = 72 }
+            if pair == 0xD09E { folded = 79 }
+            if pair == 0xD0A0 { folded = 80 }
+            if pair == 0xD0A1 { folded = 67 }
+            if pair == 0xD0A2 { folded = 84 }
+            if pair == 0xD0A5 { folded = 88 }
+            if pair == 0xD2BB { folded = 104 }
+            // Greek lookalikes
+            if pair == 0xCEB1 { folded = 97 }
+            if pair == 0xCEBF { folded = 111 }
+            if pair == 0xCF81 { folded = 112 }
+            if pair == 0xCF84 { folded = 116 }
+            if pair == 0xCF85 { folded = 117 }
+            if pair == 0xCF87 { folded = 120 }
+            if pair == 0xCE91 { folded = 65 }
+            if pair == 0xCE92 { folded = 66 }
+            if pair == 0xCE95 { folded = 69 }
+            if pair == 0xCE97 { folded = 72 }
+            if pair == 0xCE99 { folded = 73 }
+            if pair == 0xCE9A { folded = 75 }
+            if pair == 0xCE9C { folded = 77 }
+            if pair == 0xCE9D { folded = 78 }
+            if pair == 0xCE9F { folded = 79 }
+            if pair == 0xCEA1 { folded = 80 }
+            if pair == 0xCEA4 { folded = 84 }
+            if pair == 0xCEA7 { folded = 88 }
+            if pair == 0xCE96 { folded = 90 }
+            if folded > 0 {
+                flush_run(mut out, mut segs, text, run_start, i)
+                push_special(mut out, mut segs, folded.to_u8(), i, i + 2)
+                changed = true
+                i += 2
+                run_start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    flush_run(mut out, mut segs, text, run_start, text.len())
+    finish_mapped(text, move out, move segs, changed)
+}
+
+// JSON unicode escapes (re-audit 2): a homoglyph or fullwidth
+// secret inside a JSON string often arrives as \u0455-style
+// escapes in the raw hook payload, not as UTF-8 bytes. Decode
+// \uXXXX (BMP, no surrogate pairing needed for confusables)
+// to UTF-8, then the fold variant sees it.
+fn decode_unicode_escapes_mapped(text: str) -> MappedText {
+    if text.contains("\\u") == false && text.contains("\\x") == false {
+        return identity_mapped(text)
+    }
+    let out = std.bytes.Bytes.new()
+    let segs: Vec<Seg> = []
+    let run_start: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while (i < text.len()) {
+        // Optional extra backslash: double-escaped \\uXXXX in a
+        // nested JSON layer decodes the same way.
+        let esc = i
+        if text.byte(esc) == 92 && esc + 2 < text.len() &&
+            text.byte(esc + 1) == 92 &&
+            (text.byte(esc + 2) == 117 || text.byte(esc + 2) == 120) {
+            esc += 1
+        }
+        if text.byte(esc) == 92 && esc + 1 < text.len() &&
+            (text.byte(esc + 1) == 117 || text.byte(esc + 1) == 120) {
+            let code: u64 = 0
+            let ok = true
+            let next = esc + 2
+            if text.byte(esc + 1) == 120 {
+                // \xHH hex escape
+                let k: u64 = 0
+                while (k < 2) {
+                    if esc + 2 + k >= text.len() {
+                        ok = false
+                        break
+                    }
+                    let v = hex_value_pub(text.byte(esc + 2 + k))
+                    if v is .Some(n) {
+                        code = code * 16 + n
+                    } else {
+                        ok = false
+                    }
+                    k += 1
+                }
+                next = esc + 4
+            } else if esc + 2 < text.len() && text.byte(esc + 2) == 123 {
+                // \u{XXXX} brace form
+                let j = esc + 3
+                let digits: u64 = 0
+                while (j < text.len() && digits < 6) {
+                    let v = hex_value_pub(text.byte(j))
+                    if v is .Some(n) {
+                        code = code * 16 + n
+                        digits += 1
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                if digits == 0 || j >= text.len() || text.byte(j) != 125 {
+                    ok = false
+                }
+                next = j + 1
+            } else {
+                let k: u64 = 0
+                while (k < 4) {
+                    if esc + 2 + k >= text.len() {
+                        ok = false
+                        break
+                    }
+                    let v = hex_value_pub(text.byte(esc + 2 + k))
+                    if v is .Some(n) {
+                        code = code * 16 + n
+                    } else {
+                        ok = false
+                    }
+                    k += 1
+                }
+                next = esc + 6
+            }
+            if ok && code >= 32 && code != 127 && code < 65536 {
+                flush_run(mut out, mut segs, text, run_start, i)
+                changed = true
+                if code < 128 {
+                    push_special(mut out, mut segs, code.to_u8(), i, next)
+                } else if code < 2048 {
+                    push_special(mut out, mut segs, (192 + code / 64).to_u8(), i, next)
+                    push_special(mut out, mut segs, (128 + code % 64).to_u8(), i, next)
+                } else {
+                    push_special(mut out, mut segs, (224 + code / 4096).to_u8(), i, next)
+                    push_special(mut out, mut segs, (128 + (code / 64) % 64).to_u8(), i, next)
+                    push_special(mut out, mut segs, (128 + code % 64).to_u8(), i, next)
+                }
+                i = next
+                run_start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    flush_run(mut out, mut segs, text, run_start, text.len())
+    finish_mapped(text, move out, move segs, changed)
+}
+
+fn rot13_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if is_lower(b) {
+            out.push_byte(97 + (b - 97 + 13) % 26)
+        } else if is_upper(b) {
+            out.push_byte(65 + (b - 65 + 13) % 26)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+fn reversed_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = text.len()
+    while (i > 0) {
+        i -= 1
+        out.push_byte(text.byte(i))
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+// Collect specific-kind hits with spans, for transforms whose
+// output must be mapped back onto the original bytes (rot13 is
+// position-preserving, reversal mirrors spans).
+fn specific_hits(text: str) -> Vec<Hit> {
+    let table = bloodwall.rules.table()
+    let hits: Vec<Hit> = []
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if is_alnum(b) == false && b != 95 && b != 45 {
+            i += 1
+            continue
+        }
+        let ident_end = i
+        while (ident_end < text.len() && is_ident(text.byte(ident_end))) {
+            ident_end += 1
+        }
+        let hit_opt = hit_at(text, i, table, 1, ident_end - i)
+        if hit_opt is .Some(hit) {
+            if hit.kind != "bearer-token" && hit.kind != "generic-secret" &&
+                hit.kind != "authorization-header" && hit.kind != "cookie-session" &&
+                hit.kind != "api-key-header" {
+                hits.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
+            }
+            i = hit.end
+        } else {
+            i = ident_end
+        }
+    }
+    hits
+}
+
+fn redact_spans(original: str, hits: Vec<Hit>, mirrored: bool) -> Redaction {
+    if hits.len() == 0 {
+        return Redaction { text: original.clone(), kinds: [], changed: false }
+    }
+    let spans: Vec<Hit> = []
+    let k: u64 = 0
+    while (k < hits.len()) {
+        let h = hits.get_view(k)
+        if h is .Some(hit) {
+            if mirrored {
+                spans.push(Hit { kind: hit.kind.clone(), start: original.len() - hit.end, end: original.len() - hit.start })
+            } else {
+                spans.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
+            }
+        }
+        k += 1
+    }
+    // Sort by start (bubble sort; merged hit lists arrive
+    // sorted, so the common path skips it).
+    let already_sorted = true
+    let si: u64 = 0
+    while (si + 1 < spans.len()) {
+        let left = spans.get_view(si)
+        let right = spans.get_view(si + 1)
+        if left is .Some(l) {
+            if right is .Some(r) {
+                if l.start > r.start {
+                    already_sorted = false
+                }
+            }
+        }
+        si += 1
+    }
+    let n = if already_sorted { 0 } else { spans.len() }
+    let a: u64 = 0
+    while (a < n) {
+        let bidx: u64 = 0
+        while (bidx + 1 < n - a) {
+            let left = spans.get_view(bidx)
+            let right = spans.get_view(bidx + 1)
+            if left is .Some(l) {
+                if right is .Some(r) {
+                    if l.start > r.start {
+                        let tmp = spans.get_cloned(bidx)
+                        let next = spans.get_cloned(bidx + 1)
+                        if tmp is .Some(t) {
+                            if next is .Some(nx) {
+                                spans[bidx] = nx
+                                spans[bidx + 1] = t
+                            }
+                        }
+                    }
+                }
+            }
+            bidx += 1
+        }
+        a += 1
+    }
+    let out = std.bytes.Bytes.new()
+    let kinds: Vec<str> = []
+    let copied: u64 = 0
+    let m: u64 = 0
+    while (m < spans.len()) {
+        let s = spans.get_view(m)
+        if s is .Some(span) {
+            if span.start >= copied && span.end <= original.len() {
+                out.push_str(original[copied..span.start])
+                out.push_str("[bloodwall: redacted ")
+                out.push_str(span.kind)
+                out.push_str("]")
+                kinds.push(span.kind.clone())
+                copied = span.end
+            }
+        }
+        m += 1
+    }
+    if kinds.len() == 0 {
+        return Redaction { text: original.clone(), kinds: [], changed: false }
+    }
+    out.push_str(original[copied..original.len()])
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return Redaction { text: clean, kinds: kinds, changed: true }
+    }
+    Redaction { text: original.clone(), kinds: [], changed: false }
+}
+
+// Joined-prose false positives wear generic kinds; a split
+// provider key wears its specific kind.
+fn is_specific_kind(kind: str) -> bool {
+    kind != "bearer-token" && kind != "generic-secret" &&
+        kind != "authorization-header" && kind != "cookie-session" &&
+        kind != "api-key-header"
+}
+
+// Nested JSON escaping (re-audit 2, A2-09): a generic secret
+// two JSON layers deep arrives as \\\"api_key\\\":\\\"...\\\".
+// Peel one escape layer and rescan; accepted only when a
+// secret actually trips, so innocent escaped text is untouched.
+fn unescape_json_layer_mapped(text: str) -> MappedText {
+    if text.contains("\\\"") == false && text.contains("\\/") == false {
+        return identity_mapped(text)
+    }
+    let out = std.bytes.Bytes.new()
+    let segs: Vec<Seg> = []
+    let run_start: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while (i < text.len()) {
+        if text.byte(i) == 92 && i + 1 < text.len() &&
+            (text.byte(i + 1) == 34 || text.byte(i + 1) == 47 || text.byte(i + 1) == 92) {
+            flush_run(mut out, mut segs, text, run_start, i)
+            push_special(mut out, mut segs, text.byte(i + 1), i, i + 2)
+            changed = true
+            i += 2
+            run_start = i
+            continue
+        }
+        i += 1
+    }
+    flush_run(mut out, mut segs, text, run_start, text.len())
+    finish_mapped(text, move out, move segs, changed)
+}
+
+// Hits from one transformed variant, mapped back onto the
+// original bytes. Join/fold variants accept specific kinds
+// only (joined prose false positives wear generic kinds);
+// decode/unescape variants accept generic hits too, since the
+// decoded assignment is unambiguous evidence.
+// Shortest catalog hit for a kind (prefix + min tail), or
+// u64.MAX for structural kinds with no catalog rule.
+fn min_catalog_len(kind: str) -> u64 {
+    let table = bloodwall.rules.table()
+    let best = std.u64.MAX - 4
+    let i: u64 = 0
+    while (i < table.len()) {
+        let r = table.get_view(i)
+        if r is .Some(rule) {
+            if rule.kind == kind && rule.prefix.len() + rule.min_tail < best {
+                best = rule.prefix.len() + rule.min_tail
+            }
+        }
+        i += 1
+    }
+    best
+}
+
+priv fn variant_hits(mapped: MappedText, specific_only: bool, join_variant: bool, plain_hits: Vec<Hit>) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let hits = scan_plain_hits(mapped.text, 0)
+    let i: u64 = 0
+    while (i < hits.len()) {
+        let h = hits.get_cloned(i)
+        if h is .Some(hit) {
+            if specific_only == false || is_specific_kind(hit.kind) {
+                let start = hit.start
+                let end = hit.end
+                if mapped.segs.len() > 0 && hit.end > hit.start &&
+                    hit.end <= mapped.text.len() {
+                    start = map_start(mapped, hit.start)
+                    end = map_end(mapped, hit.end - 1)
+                }
+                if end > start {
+                    // A join variant must not swallow following
+                    // prose: when the plain scan already found a
+                    // specific hit well past its minimum tail,
+                    // joining the next word is prose, not a split
+                    // secret. Split-after-min-tail (plain hit at
+                    // the minimum) still extends to the suffix.
+                    let swallow = false
+                    if join_variant {
+                        let pi: u64 = 0
+                        while (pi < plain_hits.len() && swallow == false) {
+                            let ph = plain_hits.get_view(pi)
+                            if ph is .Some(plain) {
+                                if is_specific_kind(plain.kind) &&
+                                    start < plain.end && plain.start < end &&
+                                    plain.end - plain.start > min_catalog_len(plain.kind) + 4 {
+                                    swallow = true
+                                }
+                            }
+                            pi += 1
+                        }
+                    }
+                    if swallow == false {
+                        out.push(Hit { kind: hit.kind.clone(), start: start, end: end })
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Merge sorted hit lists (plain + every variant) into one
+// non-overlapping list. A plain specific hit must not suppress
+// a variant copy elsewhere (plain + rot13, split suffix), and
+// a variant hit must not discard plain redactions: all lists
+// merge, overlaps dedupe with the longest span's kind winning
+// and the union span redacted so no tail leaks.
+fn merge_hit_lists(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
+    let heads: Vec<u64> = []
+    let li: u64 = 0
+    while (li < lists.len()) {
+        heads.push(0)
+        li += 1
+    }
+    let merged: Vec<Hit> = []
+    let done = false
+    while (done == false) {
+        let best_list = std.u64.MAX
+        let best = Hit { kind: "", start: 0, end: 0 }
+        let k: u64 = 0
+        while (k < lists.len()) {
+            let head_opt = heads.get_cloned(k)
+            let list_opt = lists.get_cloned(k)
+            if head_opt is .Some(head) {
+                if list_opt is .Some(list) {
+                    if head < list.len() {
+                        let cand_opt = list.get_cloned(head)
+                        if cand_opt is .Some(cand) {
+                            let better = false
+                            if best_list == std.u64.MAX {
+                                better = true
+                            } else if cand.start < best.start {
+                                better = true
+                            } else if cand.start == best.start &&
+                                cand.end - cand.start > best.end - best.start {
+                                better = true
+                            } else if cand.start == best.start &&
+                                cand.end - cand.start == best.end - best.start &&
+                                is_specific_kind(cand.kind) && is_specific_kind(best.kind) == false {
+                                better = true
+                            }
+                            if better {
+                                best_list = k
+                                best = cand
+                            }
+                        }
+                    }
+                }
+            }
+            k += 1
+        }
+        if best_list == std.u64.MAX {
+            done = true
+            continue
+        }
+        let head_now = heads.get_cloned(best_list)
+        if head_now is .Some(head) {
+            heads[best_list] = head + 1
+        }
+        if merged.len() > 0 {
+            let last_opt = merged.get_cloned(merged.len() - 1)
+            if last_opt is .Some(last) {
+                if best.start < last.end {
+                    let last_len = last.end - last.start
+                    let best_len = best.end - best.start
+                    if best.end > last.end {
+                        last.end = best.end
+                    }
+                    if best_len > last_len ||
+                        (best_len == last_len && is_specific_kind(best.kind) &&
+                         is_specific_kind(last.kind) == false) {
+                        last.kind = best.kind.clone()
+                    }
+                    merged[merged.len() - 1] = last
+                    continue
+                }
+            }
+        }
+        merged.push(best)
+    }
+    merged
+}
+
+// Cheap one-pass prefilter for the evasion variants: each bit
+// is a necessary condition for that variant to change anything,
+// so a clean payload never pays variant construction or rescan.
+//   1 separator-split: space/tab/NBSP/escaped-tab between token bytes
+//   2 comment-split: marker or quote-concat between token bytes
+//   4 fold: non-ASCII byte or unicode escape (confusable/zero-width)
+//   8 rot13 hint prefix, 16 reversed hint prefix
+// Over-approximation is fine (variant runs, finds nothing);
+// under-approximation would weaken detection, so every join
+// shape the transforms accept is covered here.
+fn variant_indicators(text: str) -> u64 {
+    let bits: u64 = 0
+    let i: u64 = 0
+    while (i < text.len()) {
+        if bits == 31 {
+            return bits
+        }
+        let b = text.byte(i)
+        // Fast path: an alphanumeric byte that starts no hint
+        // prefix sets no bit (markers, spaces, quotes and
+        // backslashes are not alphanumeric).
+        if is_alnum(b) && b != 102 && b != 116 && b != 78 && b != 107 &&
+            b != 106 && b != 113 && b != 65 {
+            i += 1
+            continue
+        }
+        if b >= 128 {
+            bits = bits | 4
+            if b == 194 && i > 0 && is_token_byte(text.byte(i - 1)) &&
+                i + 2 < text.len() && text.byte(i + 1) == 160 &&
+                is_token_byte(text.byte(i + 2)) {
+                bits = bits | 1
+            }
+            i += 1
+            continue
+        }
+        if b == 92 && i + 1 < text.len() {
+            let n = text.byte(i + 1)
+            if n == 117 || n == 120 {
+                bits = bits | 4
+            }
+            if n == 116 && i > 0 && is_token_byte(text.byte(i - 1)) &&
+                i + 2 < text.len() && is_token_byte(text.byte(i + 2)) {
+                bits = bits | 1
+            }
+        }
+        if (b == 32 || b == 9) && i > 0 && is_token_byte(text.byte(i - 1)) {
+            let j = i
+            while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) {
+                j += 1
+            }
+            if j < text.len() && is_token_byte(text.byte(j)) {
+                bits = bits | 1
+            }
+        }
+        if b == 35 || b == 59 || b == 46 || b == 44 || b == 124 ||
+            b == 92 || b == 61 || b == 43 || b == 45 || b == 95 ||
+            b == 47 || b == 58 || b == 60 {
+            let back = i
+            let steps: u64 = 0
+            while (back > 0 && steps < 8 &&
+                (text.byte(back - 1) == 32 || text.byte(back - 1) == 9)) {
+                back -= 1
+                steps += 1
+            }
+            if back > 0 && is_token_byte(text.byte(back - 1)) {
+                if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 42 {
+                    let j = i + 2
+                    while (j + 1 < text.len() && j - i <= 70 && text.byte(j) != 10 &&
+                        (text.byte(j) != 42 || text.byte(j + 1) != 47)) {
+                        j += 1
+                    }
+                    if j + 1 < text.len() && text.byte(j) == 42 && text.byte(j + 1) == 47 {
+                        bits = bits | 2
+                    }
+                } else if b == 60 && starts_with_at(text, i, "<!--") {
+                    bits = bits | 2
+                } else {
+                    let j = i + 1
+                    if b == 47 && j < text.len() && text.byte(j) == 47 {
+                        j += 1
+                    }
+                    let ahead: u64 = 0
+                    while (j < text.len() && ahead < 8 &&
+                        (text.byte(j) == 32 || text.byte(j) == 9)) {
+                        j += 1
+                        ahead += 1
+                    }
+                    if j < text.len() && is_token_byte(text.byte(j)) {
+                        bits = bits | 2
+                    }
+                }
+            }
+        }
+        if b == 34 || b == 39 {
+            let back = i
+            if back > 0 && text.byte(back - 1) == 92 {
+                back -= 1
+            }
+            if back > 0 && is_token_byte(text.byte(back - 1)) {
+                let j = i + 1
+                if j + 1 < text.len() && text.byte(j) == 92 &&
+                    (text.byte(j + 1) == 34 || text.byte(j + 1) == 39) {
+                    j += 1
+                }
+                while (j < text.len() && (text.byte(j) == 32 || text.byte(j) == 9)) { j += 1 }
+                if j < text.len() && text.byte(j) == 43 {
+                    bits = bits | 2
+                }
+            }
+        }
+        if b == 102 {
+            if starts_with_at(text, i, "fx_yvir_") || starts_with_at(text, i, "fx-nag-") ||
+                starts_with_at(text, i, "fcng_") {
+                bits = bits | 8
+            }
+        } else if b == 116 {
+            if starts_with_at(text, i, "tuc_") || starts_with_at(text, i, "tvguho_cng_") ||
+                starts_with_at(text, i, "tfx_") || starts_with_at(text, i, "tcng-") {
+                bits = bits | 8
+            }
+        } else if b == 78 {
+            if starts_with_at(text, i, "NPVN") { bits = bits | 8 }
+        } else if b == 107 {
+            if starts_with_at(text, i, "knv-") || starts_with_at(text, i, "kbb") { bits = bits | 8 }
+        } else if b == 106 {
+            if starts_with_at(text, i, "jufrp_") { bits = bits | 8 }
+        } else if b == 113 {
+            if starts_with_at(text, i, "qbc_i1_") { bits = bits | 8 }
+        } else if b == 95 {
+            if starts_with_at(text, i, "_evil_ks") || starts_with_at(text, i, "_phg") ||
+                starts_with_at(text, i, "_tap_buhtig") || starts_with_at(text, i, "_ksg") ||
+                starts_with_at(text, i, "_ceshw") || starts_with_at(text, i, "_fh") {
+                bits = bits | 16
+            }
+        } else if b == 45 {
+            if starts_with_at(text, i, "-tna-ks") || starts_with_at(text, i, "-iax") ||
+                starts_with_at(text, i, "-tapl") {
+                bits = bits | 16
+            }
+        } else if b == 65 {
+            if starts_with_at(text, i, "AIKA") { bits = bits | 16 }
+        }
+        i += 1
+    }
+    bits
+}
+

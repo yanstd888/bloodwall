@@ -1,0 +1,488 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+pub struct ScanArgs {
+    pub problem: str
+    pub json_out: bool
+    pub accept_pins: bool
+    pub paths: Vec<str>
+}
+
+pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
+    let json_out = false
+    let accept_pins = false
+    let pin_seen = false
+    let paths: Vec<str> = []
+    let after_terminator = false
+    let i: u64 = 0
+    while (i < args.len()) {
+        let arg_opt = args.get_view(i)
+        if arg_opt is .Some(arg) {
+            if after_terminator {
+                paths.push(arg.to_owned())
+            } else if arg == "--" {
+                after_terminator = true
+            } else if arg == "--json" {
+                if json_out {
+                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, paths: paths }
+                }
+                json_out = true
+            } else if arg == "--pin" || arg == "--accept-pins" {
+                if pin_seen {
+                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, paths: paths }
+                }
+                pin_seen = true
+                accept_pins = true
+            } else if arg.starts_with("--json=") || arg.starts_with("--accept-pins=") || arg.starts_with("--pin=") {
+                let eq = try arg.find("=")
+                let at: u64 = 0
+                if eq is .Ok(pos) {
+                    at = pos
+                }
+                let name = arg[0..at].clone()
+                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, paths: paths }
+            } else if arg.starts_with("-") && arg != "-" {
+                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, paths: paths }
+            } else {
+                paths.push(arg.to_owned())
+            }
+        }
+        i += 1
+    }
+    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, paths: paths }
+}
+
+pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Usage, home/state, and missing-path errors are decided
+    // before the state lock so they create no .bloodwall state
+    // (re-audit 5).
+    let parsed = parse_scan_args(args)
+    if parsed.problem.len() > 0 {
+        return usage_error_json("scan", parsed.problem, parsed.json_out || wants_json(args))
+    }
+    let broken = state_problem()
+    if broken.len() > 0 {
+        return error_exit("scan", "scan: ${broken}", parsed.json_out)
+    }
+    let p: u64 = 0
+    while (p < parsed.paths.len()) {
+        let path_opt = parsed.paths.get_view(p)
+        if path_opt is .Some(path) {
+            let readable = is_dir(path.to_owned()) && state.is_symlink(path.to_owned()) == false
+            if readable == false && state.read_lossy(path.to_owned()) is .None {
+                return error_exit("scan", "scan: cannot read '${path}'", parsed.json_out)
+            }
+        }
+        p += 1
+    }
+    let lock_fd = acquire_state_lock()
+    let rc = run_scan_inner(parsed)
+    release_state_lock(lock_fd)
+    rc
+}
+
+fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let json_out = parsed.json_out
+    let accept_pins = parsed.accept_pins
+    let paths = parsed.paths
+    let files: Vec<str> = []
+    let missing: Vec<str> = []
+    let scan_skipped: u64 = 0
+    if paths.len() == 0 {
+        let home = state.user_home()
+        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json"]
+        if home.len() > 0 {
+            candidates.push("${home}/.claude/settings.json")
+        }
+        let c: u64 = 0
+        while (c < candidates.len()) {
+            let cand = candidates.get_view(c)
+            if cand is .Some(path) {
+                if state.read_opt(path.to_owned()) is .Some(_) {
+                    files.push(path.to_owned())
+                }
+            }
+            c += 1
+        }
+    } else {
+        let p: u64 = 0
+        while (p < paths.len()) {
+            let path_opt = paths.get_view(p)
+            if path_opt is .Some(path) {
+                if is_dir(path.to_owned()) && state.is_symlink(path.to_owned()) == false {
+                    let (grown, skipped_here) = collect_files(path.to_owned(), 0, move files)
+                    files = grown
+                    scan_skipped += skipped_here
+                } else if state.read_lossy(path.to_owned()) is .Some(_) {
+                    files.push(path.to_owned())
+                } else {
+                    missing.push(path.to_owned())
+                }
+            }
+            p += 1
+        }
+    }
+    if missing.len() > 0 {
+        let first_missing = ""
+        let item = missing.get_view(0)
+        if item is .Some(path) {
+            first_missing = path.to_owned()
+        }
+        return error_exit("scan", "scan: cannot read '${first_missing}' (${missing.len()} unreadable path(s))", json_out)
+    }
+    // Dedupe repeated paths: same device+inode, or a symlink
+    // whose content matches an already-listed file (stat reads
+    // the link itself, so inode alone cannot alias-match).
+    let deduped: Vec<str> = []
+    let seen_inodes: Vec<str> = []
+    let seen_contents: Vec<str> = []
+    let seen_symlink_contents: Vec<str> = []
+    let d: u64 = 0
+    while (d < files.len()) {
+        let item = files.get_view(d)
+        if item is .Some(path) {
+            let identity = state.file_identity(path.to_owned())
+            let content_id = ""
+            let lossy = state.read_lossy(path.to_owned())
+            if lossy is .Some(l) {
+                content_id = scan.pin_hash(l.text)
+            }
+            let link = state.is_symlink(path.to_owned())
+            let duplicate = false
+            if identity.len() > 0 && contains_str(seen_inodes, identity) {
+                duplicate = true
+            }
+            if content_id.len() > 0 && link && contains_str(seen_contents, content_id) {
+                duplicate = true
+            }
+            if content_id.len() > 0 && link == false && contains_str(seen_symlink_contents, content_id) {
+                duplicate = true
+            }
+            if duplicate == false {
+                if identity.len() > 0 {
+                    seen_inodes.push(identity)
+                }
+                if content_id.len() > 0 {
+                    seen_contents.push(content_id.clone())
+                    if link {
+                        seen_symlink_contents.push(content_id)
+                    }
+                }
+                deduped.push(path.to_owned())
+            }
+        }
+        d += 1
+    }
+    files = deduped
+    let home = state.home_dir()
+    state.ensure_dirs(home)
+    let pins: Vec<scan.Pin> = []
+    let pins_recovery_note = ""
+    let pins_info = state.path_info("${home}/pins.json")
+    if pins_info.kind != "missing" && pins_info.kind != "file" {
+        return error_exit("scan", "scan: ${home}/pins.json is not a regular file (${pins_info.kind}); refusing to read or replace it", json_out)
+    }
+    let pins_text = state.read_opt("${home}/pins.json")
+    // A regular pins.json that cannot be read as UTF-8 text is
+    // corrupt, not absent (finding 4): treating it as absent
+    // silently overwrote it with fresh pins, resetting rug-pull
+    // protection. Same refusal / --accept-pins recovery as a
+    // schema-corrupt file below.
+    let pins_corrupt = pins_info.kind == "file" && pins_text is .None
+    if pins_text is .Some(text) {
+        let parsed_pins = scan.pins_parse_valid(text)
+        if parsed_pins is .Some(valid) {
+            pins = valid
+        } else {
+            pins_corrupt = true
+        }
+    }
+    if pins_corrupt {
+        if accept_pins {
+            // Explicit recovery: keep the corrupt file aside,
+            // start from empty pins, say so in the output notes.
+            let aside = "${home}/pins.json.corrupt-${state.now_iso()}"
+            let moved = try std.sys.Fs.rename("${home}/pins.json", aside)
+            if moved is .Err(_) {
+                return error_exit("scan", "scan: ${home}/pins.json is corrupt and could not be moved aside; refusing to overwrite it", json_out)
+            }
+            pins_recovery_note = "warning: corrupt pins.json moved to ${aside}; starting with empty pins because --accept-pins was given"
+            if json_out == false {
+                std.sys.Stdio.eprintln("bloodwall: ${pins_recovery_note}.")
+            }
+        } else {
+            return error_exit("scan", "scan: ${home}/pins.json is corrupt or has an unknown schema; refusing to reset rug-pull pins silently. Inspect it, or re-run with --accept-pins to move it aside and start fresh", json_out)
+        }
+    }
+    let pins_changed = false
+    let findings: Vec<scan.Finding> = []
+    let notes: Vec<str> = []
+    if pins_recovery_note.len() > 0 {
+        notes.push(pins_recovery_note)
+    }
+    if scan_skipped > 0 {
+        notes.push("warning: ${scan_skipped} directorie(s) not descended (depth limit or symlinked directory); scan them explicitly to cover them")
+    }
+    notes.push("coverage: directory scans read .json/.md/.toml/.txt files (case-insensitive) to depth 3, skipping .git and node_modules; pass other files explicitly to scan them")
+    if files.len() == 0 {
+        notes.push("nothing scanned: no target files were found, so this is not a clean result")
+    }
+    let f: u64 = 0
+    while (f < files.len()) {
+        let file_opt = files.get_view(f)
+        if file_opt is .Some(path) {
+            let lossy_opt = state.read_lossy(path.to_owned())
+            if lossy_opt is .Some(lossy) {
+                let text = lossy.text
+                let file_findings = scan.assess(path.to_owned(), text)
+                if ends_with_ci(path, ".json") && scan.canonical_json(text) is .None {
+                    // Invalid JSON was pinned as clean (RA2-11):
+                    // the agent would fail or fall back, and the
+                    // pin would bless a broken config.
+                    file_findings.push(scan.Finding {
+                        severity: scan.HIGH, kind: "invalid-json", source: path.to_owned(),
+                        detail: "file is not valid JSON; fix it before installing, it was not pinned as clean",
+                    })
+                }
+                if lossy.binary {
+                    file_findings.push(scan.Finding {
+                        severity: scan.MEDIUM, kind: "binary-file", source: path.to_owned(),
+                        detail: "file contains non-text bytes; scanned lossily for embedded secrets, review it manually",
+                    })
+                }
+                let file_has_high = false
+                let k: u64 = 0
+                while (k < file_findings.len()) {
+                    let item = file_findings.get_view(k)
+                    if item is .Some(finding) {
+                        if finding.severity == scan.HIGH {
+                            file_has_high = true
+                        }
+                        findings.push(scan.Finding {
+                            severity: finding.severity, kind: finding.kind.clone(),
+                            source: finding.source.clone(), detail: finding.detail.clone(),
+                        })
+                    }
+                    k += 1
+                }
+                // Pin items: each top-level MCP server AND always
+                // the whole file (finding 3). Server-only pins
+                // left the rest of the file unpinned: adding
+                // hooks/permissions, or deleting a server
+                // outright, produced no pin-changed finding.
+                let items: Vec<str> = []
+                let item_ids: Vec<str> = []
+                let alt_ids: Vec<str> = []
+                let legacy_ids: Vec<str> = []
+                let canon_path = canonical_pin_path(path.to_owned())
+                let scanned_path = scanned_abs_path(path.to_owned())
+                let servers = scan.mcp_servers(text)
+                let sidx: u64 = 0
+                while (sidx < servers.len()) {
+                    let server = servers.get_view(sidx)
+                    if server is .Some(entry) {
+                        item_ids.push("mcp:${canon_path}:${entry.name}")
+                        alt_ids.push("mcp:${scanned_path}:${entry.name}")
+                        legacy_ids.push("mcp:${path}:${entry.name}")
+                        items.push(entry.canonical.clone())
+                    }
+                    sidx += 1
+                }
+                item_ids.push("file:${canon_path}")
+                alt_ids.push("file:${scanned_path}")
+                legacy_ids.push("file:${path}")
+                items.push(text)
+                let item_idx: u64 = 0
+                while (item_idx < items.len()) {
+                    let id_opt = item_ids.get_view(item_idx)
+                    let canon_opt = items.get_view(item_idx)
+                    if id_opt is .Some(id) {
+                        if canon_opt is .Some(canon) {
+                            let hash = scan.pin_hash(canon.to_owned())
+                            let alt_id = id.to_owned()
+                            let alt_opt = alt_ids.get_view(item_idx)
+                            if alt_opt is .Some(alt) {
+                                alt_id = alt.to_owned()
+                            }
+                            let existing = scan.pin_lookup(pins, id.to_owned())
+                            let alt_existing = scan.pin_lookup(pins, alt_id)
+                            if existing is .None && alt_existing is .Some(alt_old) {
+                                // As-scanned identity pinned before
+                                // (symlink retarget): its hash is
+                                // the rug-pull check (re-audit 4).
+                                existing = .Some(alt_old)
+                            }
+                            if existing is .None {
+                                // Migrate a pre-canonical pin id
+                                // (same file, older spelling) instead
+                                // of minting a fresh pin (RA2-10).
+                                let legacy_opt = legacy_ids.get_view(item_idx)
+                                if legacy_opt is .Some(legacy) {
+                                    if legacy != id {
+                                        existing = scan.pin_lookup(pins, legacy.to_owned())
+                                    }
+                                }
+                            }
+                            if existing is .Some(old) {
+                                if old.hash != hash {
+                                    if accept_pins {
+                                        pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: state.now_iso() })
+                                        if alt_id != id {
+                                            pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                        }
+                                        pins_changed = true
+                                        notes.push("pin accepted (changed): ${id}")
+                                    } else {
+                                        findings.push(scan.Finding {
+                                            severity: scan.HIGH, kind: "pin-changed", source: path.to_owned(),
+                                            detail: "${id} changed since it was pinned at ${old.pinned_at}; review the change, then re-run with --accept-pins to approve it",
+                                        })
+                                    }
+                                }
+                            } else if file_has_high {
+                                // --accept-pins approves a changed
+                                // pin; it never blesses a first-seen
+                                // high finding into a pin (re-audit 5).
+                                if accept_pins {
+                                    notes.push("not pinned (high findings present; --accept-pins only approves changed pins, fix the high findings first): ${id}")
+                                } else {
+                                    notes.push("not pinned (high findings present): ${id}")
+                                }
+                            } else {
+                                pins = scan.pins_upsert(pins, scan.Pin { id: id.to_owned(), hash: hash.clone(), source: path.to_owned(), pinned_at: state.now_iso() })
+                                if alt_id != id {
+                                    pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash, source: path.to_owned(), pinned_at: state.now_iso() })
+                                }
+                                pins_changed = true
+                                notes.push("pinned: ${id}")
+                            }
+                        }
+                    }
+                    item_idx += 1
+                }
+            }
+        }
+        f += 1
+    }
+    if pins_changed {
+        if write_text_file("${home}/pins.json", scan.pins_render(pins)) == false {
+            return error_exit("scan", "scan: could not write ${home}/pins.json", json_out)
+        }
+    }
+    let high: u64 = 0
+    let medium: u64 = 0
+    let low_count: u64 = 0
+    let fi: u64 = 0
+    while (fi < findings.len()) {
+        let item = findings.get_view(fi)
+        if item is .Some(finding) {
+            if finding.severity == scan.HIGH {
+                high += 1
+            } else if finding.severity == scan.MEDIUM {
+                medium += 1
+            } else {
+                low_count += 1
+            }
+        }
+        fi += 1
+    }
+    if json_out {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"scanned\":[")
+        let sidx: u64 = 0
+        while (sidx < files.len()) {
+            let item = files.get_view(sidx)
+            if item is .Some(path) {
+                if sidx > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(path.to_owned())}\"")
+            }
+            sidx += 1
+        }
+        out.push_str("],\"findings\":[")
+        let fj: u64 = 0
+        while (fj < findings.len()) {
+            let item = findings.get_view(fj)
+            if item is .Some(finding) {
+                if fj > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("{\"severity\":\"${scan.severity_name(finding.severity)}\",\"kind\":\"${hook.json_escape(finding.kind.clone())}\",\"source\":\"${hook.json_escape(finding.source.clone())}\",\"detail\":\"${hook.json_escape(finding.detail.clone())}\"}")
+            }
+            fj += 1
+        }
+        out.push_str("],\"notes\":[")
+        let n: u64 = 0
+        while (n < notes.len()) {
+            let item = notes.get_view(n)
+            if item is .Some(note) {
+                if n > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(note.to_owned())}\"")
+            }
+            n += 1
+        }
+        out.push_str("],\"nothing_scanned\":${files.len() == 0},\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                if high + medium > 0 || files.len() == 0 {
+                    return 1
+                }
+                return 0
+            }
+        }
+        return error_exit("scan", "scan: could not write output", true)
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodwall scan: ${files.len()} file(s) scanned\n")
+    let sidx: u64 = 0
+    while (sidx < files.len()) {
+        let item = files.get_view(sidx)
+        if item is .Some(path) {
+            out.push_str("  scanned ${path}\n")
+        }
+        sidx += 1
+    }
+    if files.len() == 0 {
+        if paths.len() == 0 {
+            out.push_str("  nothing found to scan (looked for .mcp.json, SKILL.md, AGENTS.md, .claude/settings.json, ~/.claude/settings.json); this is not a clean result\n")
+        } else {
+            out.push_str("  nothing found to scan under the given path(s) (directory scans read .json/.md/.toml/.txt to depth 3); this is not a clean result\n")
+        }
+    }
+    let fj: u64 = 0
+    while (fj < findings.len()) {
+        let item = findings.get_view(fj)
+        if item is .Some(finding) {
+            out.push_str("[${scan.severity_name(finding.severity)}] ${finding.kind} ${finding.source}: ${finding.detail}\n")
+        }
+        fj += 1
+    }
+    let n: u64 = 0
+    while (n < notes.len()) {
+        let item = notes.get_view(n)
+        if item is .Some(note) {
+            out.push_str("note: ${note}\n")
+        }
+        n += 1
+    }
+    out.push_str("summary: ${high} high, ${medium} medium, ${low_count} low\n")
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            if high + medium > 0 || files.len() == 0 {
+                return 1
+            }
+            return 0
+        }
+    }
+    error_exit("scan", "scan: could not write output", false)
+}
+

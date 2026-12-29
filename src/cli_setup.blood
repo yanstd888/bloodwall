@@ -1,0 +1,423 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+fn preset_menu() -> str {
+    "bloodwall setup - choose a preset (all equal footing, opt-in)\n\n  9routerx   9RouterX local gateway, http://127.0.0.1:20128/v1\n             (maintainer's project; runs on your machine)\n  supertoken SUPERTOKEN prepaid API, https://std.ai.id/v1\n             (maintainer's project, supertoken.id; std.ai.id is the\n             current functional endpoint while migration is postponed)\n  other      any OpenAI-compatible provider, your --base-url\n  manual     print a snippet, write nothing\n\nExamples:\n  bloodwall setup --target opencode --preset 9routerx --model <id>\n  bloodwall setup --target opencode --preset supertoken --model <id>\n  bloodwall setup --target opencode --preset other --base-url https://api.example.com/v1 --model <id>\n  bloodwall setup --target claude-code --preset 9routerx\n\nAPI keys are written only as {env:...} references. Nothing is\nrerouted silently; bloodwall never changes a default endpoint.\n"
+}
+
+pub fn valid_model_id(model: str) -> bool {
+    if model.len() == 0 || model.len() > 256 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < model.len()) {
+        let b = model.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 45 || b == 95 || b == 47 || b == 58
+        if ok == false {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn run_setup(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // No state lock here (re-audit 3): manual/no-args/claude-code
+    // setup and validation failures write nothing and must not
+    // create ~/.bloodwall state. The lock is taken only around
+    // the OpenCode config write below.
+    run_setup_inner(args)
+}
+
+fn run_setup_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let prep = prepare_args(args, ["--json", "--fetch-models"], ["--target", "--preset", "--base-url", "--model", "--config", "--schema", "--env-var"])
+    if prep.problem.len() > 0 {
+        return usage_error_json("setup", prep.problem, wants_json(args))
+    }
+    let setup_args = prep.args
+    let json_out = has_flag(setup_args, "--json")
+    if has_flag(setup_args, "--fetch-models") {
+        return error_exit("setup", "setup: --fetch-models is not available in this build (no network code ships yet). Pass --model with an ID you choose; nothing was fetched or written", json_out)
+    }
+    let preset_id = flag_value(setup_args, "--preset")
+    if preset_id is .None {
+        if setup_args.len() == 0 {
+            let written = try std.sys.Stdio.write_out(preset_menu())
+            if written is .Ok(_) {
+                return 0
+            }
+            return 1
+        }
+        if setup_args.len() == 1 && json_out {
+            let out = "{\"presets\":[{\"id\":\"9routerx\",\"base_url\":\"http://127.0.0.1:20128/v1\"},{\"id\":\"supertoken\",\"base_url\":\"https://std.ai.id/v1\"},{\"id\":\"other\",\"base_url\":\"\"},{\"id\":\"manual\",\"base_url\":\"\"}],\"targets\":[\"opencode\",\"claude-code\"],\"wrote\":false}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return 1
+        }
+        return usage_error_json("setup", "--preset is required when other setup flags are given", json_out)
+    }
+    let pid = ""
+    if preset_id is .Some(v) {
+        pid = v
+    }
+    // No silent default target (re-audit 5): a preset without
+    // --target used to write OpenCode config unasked.
+    let target_flag = flag_value(setup_args, "--target")
+    if target_flag is .None {
+        return error_exit("setup", "setup: --target is required with --preset (opencode or claude-code); no default target is assumed and nothing was written.\n\n${preset_menu()}", json_out)
+    }
+    let target = ""
+    if target_flag is .Some(v) {
+        target = v
+    }
+    if target != "opencode" && target != "claude-code" {
+        return error_exit("setup", "setup: --target must be opencode or claude-code, got '${target}'", json_out)
+    }
+    // Flags that do not apply are rejected, never ignored
+    // (re-audit 5).
+    if pid == "manual" {
+        let irrelevant: Vec<str> = ["--base-url", "--model", "--config", "--schema", "--env-var"]
+        let i: u64 = 0
+        while (i < irrelevant.len()) {
+            let item = irrelevant.get_view(i)
+            if item is .Some(flag) {
+                if flag_value(setup_args, flag) is .Some(_) {
+                    return usage_error_json("setup", "${flag} does not apply to the manual preset (manual writes nothing)", json_out)
+                }
+            }
+            i += 1
+        }
+        if json_out {
+            let out = "{\"ok\":true,\"target\":\"${target}\",\"preset\":\"manual\",\"wrote\":false,\"message\":\"Manual setup: point your agent at any OpenAI-compatible base URL, set the API key via an environment variable, and run 'bloodwall init' for the guard hook. No file was written.\"}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return error_exit_code("setup", "setup: could not write output", true, 1)
+        }
+        let text = "Manual setup: point your agent at any OpenAI-compatible base URL,\nset the API key via an environment variable, and run\n'bloodwall init' for the guard hook. No file was written.\n"
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    if target == "claude-code" {
+        let irrelevant: Vec<str> = ["--config", "--schema", "--model"]
+        let i: u64 = 0
+        while (i < irrelevant.len()) {
+            let item = irrelevant.get_view(i)
+            if item is .Some(flag) {
+                if flag_value(setup_args, flag) is .Some(_) {
+                    return usage_error_json("setup", "${flag} does not apply to --target claude-code (it is an OpenCode config option)", json_out)
+                }
+            }
+            i += 1
+        }
+    }
+    let schema_flag = flag_value(setup_args, "--schema")
+    if schema_flag is .Some(v) {
+        if v != "v1" && v != "v2" {
+            return error_exit("setup", "setup: --schema must be v1 or v2, got '${v}'", json_out)
+        }
+    }
+    let found = install.preset(pid)
+    if found is .None {
+        return error_exit("setup", "setup: unknown preset '${pid}' (9routerx, supertoken, other, manual)", json_out)
+    }
+    let p = install.Preset { id: "", name: "", base_url: "", env_var: "", note: "" }
+    if found is .Some(v) {
+        p = v
+    }
+    let base_url = p.base_url.clone()
+    let base_flag = flag_value(setup_args, "--base-url")
+    if base_flag is .Some(v) {
+        base_url = v
+    }
+    if base_url.len() == 0 {
+        return error_exit("setup", "setup: preset 'other' needs --base-url https://...", json_out)
+    }
+    let env_var = p.env_var.clone()
+    let env_flag = flag_value(setup_args, "--env-var")
+    if env_flag is .Some(v) {
+        env_var = v
+    }
+    let model = ""
+    let model_flag = flag_value(setup_args, "--model")
+    if model_flag is .Some(v) {
+        model = v
+    }
+    if install.valid_base_url(base_url) == false {
+        return error_exit("setup", "setup: --base-url must be an http(s) URL with a host, no embedded credentials, no whitespace or shell characters, no query/fragment or path traversal, and not a cloud metadata or link-local endpoint", json_out)
+    }
+    if install.env_var_denied(env_var) {
+        return error_exit("setup", "setup: --env-var '${env_var}' is a system variable or another provider's credential; setup would send its value to the base URL. Choose a dedicated name for this provider (e.g. SUPERTOKEN_API_KEY)", json_out)
+    }
+    if install.valid_env_var(env_var) == false {
+        return error_exit("setup", "setup: --env-var must be a valid environment variable name ([A-Za-z_][A-Za-z0-9_]*)", json_out)
+    }
+    // A named preset with a foreign --base-url keeps the preset
+    // name in the config; say so loudly instead of letting the
+    // name claim an endpoint the traffic does not use.
+    let base_warning = ""
+    if (pid == "9routerx" || pid == "supertoken") && base_url != p.base_url {
+        base_warning = "warning: --base-url ${base_url} overrides the ${p.name} preset endpoint (${p.base_url}); the config entry is still named '${p.id}' but traffic goes to the --base-url host"
+    }
+    if model.len() > 0 && valid_model_id(model) == false {
+        return error_exit("setup", "setup: --model contains characters that are not valid in a model ID", json_out)
+    }
+    if target == "claude-code" {
+        let anthropic_base = base_url.clone()
+        if anthropic_base.ends_with("/v1") {
+            anthropic_base = anthropic_base[0..anthropic_base.len() - 3].clone()
+        }
+        let text = "Claude Code via ${p.name} (${p.note}).\n"
+        if base_warning.len() > 0 {
+            text = "${base_warning}\n${text}"
+        }
+        text = "${text}Run these yourself; bloodwall does not edit your shell profile:\n\n  export ANTHROPIC_BASE_URL=${install.shell_quote(anthropic_base)}\n  export ANTHROPIC_API_KEY=\"$$${env_var}\"\n\nNote: ANTHROPIC_BASE_URL is shown without the /v1 suffix because\nClaude Code appends its own API path; verify against the\nprovider's current docs before relying on it (unverified for\nthis preset). Then run 'bloodwall init' for the guard hook.\n"
+        if json_out {
+            let out = "{\"ok\":true,\"target\":\"claude-code\",\"preset\":\"${p.id}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"anthropic_base_url\":\"${hook.json_escape(anthropic_base)}\",\"env_var\":\"${env_var}\",\"verified\":false,\"wrote\":false,\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return error_exit_code("setup", "setup: could not write output", true, 1)
+        }
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    return run_setup_opencode(setup_args, p, base_url, env_var, model, json_out, base_warning)
+}
+
+// Default OpenCode config path (finding 12): XDG_CONFIG_HOME
+// wins when absolute (relative XDG values are ignored per the
+// XDG spec), else ~/.config. "" when neither is knowable.
+pub fn default_opencode_config_path(xdg: str, home: str) -> str {
+    if xdg.starts_with("/") || (std.os.windows() && state.is_absolute_home(xdg)) {
+        if xdg.ends_with("/") || (std.os.windows() && xdg.ends_with("\\")) {
+            return "${xdg}opencode/opencode.json"
+        }
+        return "${xdg}/opencode/opencode.json"
+    }
+    if home.len() > 0 {
+        return "${home}/.config/opencode/opencode.json"
+    }
+    ""
+}
+
+fn opencode_config_path(args: Vec<str>) -> str needs { std.sys.Env } {
+    let config_flag = flag_value(args, "--config")
+    if config_flag is .Some(v) {
+        return v
+    }
+    let xdg = ""
+    let xdg_var = std.sys.Env.var("XDG_CONFIG_HOME")
+    if xdg_var is .Some(dir) {
+        xdg = dir
+    }
+    default_opencode_config_path(xdg, state.user_home())
+}
+
+// Sibling .jsonc for a .json config path, "" when not applicable.
+pub fn opencode_jsonc_sibling(config_path: str) -> str {
+    if config_path.ends_with(".json") {
+        return "${config_path[0..config_path.len() - 5].clone()}.jsonc"
+    }
+    ""
+}
+
+// An existing opencode.jsonc with no opencode.json (finding
+// 12): creating a parallel .json leaves two configs and which
+// one OpenCode reads is ambiguous, so refuse clearly instead.
+fn opencode_jsonc_problem(config_path: str) -> str needs { std.sys.Fs } {
+    let jsonc = opencode_jsonc_sibling(config_path)
+    if jsonc.len() == 0 {
+        return ""
+    }
+    if state.path_info(config_path).kind != "missing" {
+        return ""
+    }
+    if state.path_info(jsonc).kind != "missing" {
+        return "setup: ${jsonc} already exists and ${config_path} does not; refusing to create a parallel config OpenCode may ignore or prefer unpredictably. Convert the .jsonc to plain JSON and pass --config ${jsonc}, or rename it to opencode.json yourself, then re-run setup; nothing was written"
+    }
+    ""
+}
+
+// Read-only preflight mirroring the inner checks (re-audit 5).
+fn setup_opencode_problem(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let config_path = opencode_config_path(args)
+    let jsonc_problem = opencode_jsonc_problem(config_path)
+    if jsonc_problem.len() > 0 {
+        return jsonc_problem
+    }
+    if ancestor_symlink(config_path).len() > 0 {
+        return "setup: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory"
+    }
+    if state.is_symlink(config_path) {
+        return "setup: ${config_path} is a symlink; refusing to replace it with a regular file"
+    }
+    let existing = state.read_state(config_path)
+    if existing.status == "other" {
+        return "setup: ${config_path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point --config at a regular file"
+    }
+    if existing.status == "unreadable" {
+        return "setup: ${config_path} exists but is not readable UTF-8 text; refusing to overwrite it"
+    }
+    let old_text = existing.text.clone()
+    let schema = install.detect_opencode_schema(old_text)
+    let schema_flag = flag_value(args, "--schema")
+    if schema_flag is .Some(v) {
+        schema = v
+    }
+    let present_schema = install.opencode_schema_present(old_text)
+    if (present_schema == "v1" || present_schema == "v2") && present_schema != schema {
+        return "setup: ${config_path} already uses the ${present_schema} schema key; forcing ${schema} would leave both keys and setup would refuse the file it created. Re-run without --schema, or migrate the file yourself; nothing was written"
+    }
+    if install.opencode_schema_conflict(old_text) {
+        return "setup: ${config_path} has both 'provider' (v1) and 'providers' (v2) keys; which one OpenCode reads is ambiguous. Remove one schema key yourself, then re-run setup; nothing was written"
+    }
+    let entry_state = install.opencode_entry_state(old_text, schema, p, base_url, model, env_var)
+    if entry_state == "collision" {
+        return "setup: ${config_path} already has a '${p.id}' provider entry that bloodwall setup did not write (different name, plaintext apiKey, or extra keys); refusing to overwrite it. Rename or remove that entry yourself, then re-run setup; nothing was written"
+    }
+    if entry_state != "identical" && install.opencode_merge(old_text, schema, p, base_url, model, env_var) is .None {
+        return "setup: ${config_path} is not valid JSON; refusing to overwrite it"
+    }
+    ""
+}
+
+fn run_setup_opencode(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str, json_out: bool, base_warning: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Config/home errors are decided before the state lock so a
+    // usage error creates no .bloodwall state (re-audit 5); the
+    // inner function re-checks under the lock.
+    if flag_value(args, "--config") is .None && opencode_config_path(args).len() == 0 {
+        return error_exit("setup", "setup: no home directory found: set HOME (or USERPROFILE on Windows), XDG_CONFIG_HOME, or pass --config PATH; refusing to use /.config/opencode/opencode.json", json_out)
+    }
+    let preflight = setup_opencode_problem(args, p, base_url, env_var, model)
+    if preflight.len() > 0 {
+        return error_exit("setup", preflight, json_out)
+    }
+    let lock_fd = acquire_state_lock()
+    let rc = run_setup_opencode_inner(args, p, base_url, env_var, model, json_out, base_warning)
+    release_state_lock(lock_fd)
+    rc
+}
+
+fn run_setup_opencode_inner(args: Vec<str>, p: install.Preset, base_url: str, env_var: str, model: str, json_out: bool, base_warning: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // OpenCode target.
+    let config_path = opencode_config_path(args)
+    let jsonc_problem = opencode_jsonc_problem(config_path)
+    if jsonc_problem.len() > 0 {
+        return error_exit("setup", jsonc_problem, json_out)
+    }
+    if ancestor_symlink(config_path).len() > 0 {
+        return error_exit("setup", "setup: ${parent_dir(config_path)} is a symlink; refusing to write through it into another directory", json_out)
+    }
+    if state.is_symlink(config_path) {
+        return error_exit("setup", "setup: ${config_path} is a symlink; refusing to replace it with a regular file", json_out)
+    }
+    let existing = state.read_state(config_path)
+    if existing.status == "other" {
+        return error_exit("setup", "setup: ${config_path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point --config at a regular file", json_out)
+    }
+    if existing.status == "unreadable" {
+        return error_exit("setup", "setup: ${config_path} exists but is not readable UTF-8 text; refusing to overwrite it", json_out)
+    }
+    let old_text = existing.text.clone()
+    let had_file = existing.status == "ok"
+    let schema = install.detect_opencode_schema(old_text)
+    let schema_flag = flag_value(args, "--schema")
+    if schema_flag is .Some(v) {
+        if v != "v1" && v != "v2" {
+            return error_exit("setup", "setup: --schema must be v1 or v2, got '${v}'", json_out)
+        }
+        schema = v
+    }
+    let present_schema = install.opencode_schema_present(old_text)
+    if (present_schema == "v1" || present_schema == "v2") && present_schema != schema {
+        return error_exit("setup", "setup: ${config_path} already uses the ${present_schema} schema key; forcing ${schema} would leave both keys and setup would refuse the file it created. Re-run without --schema, or migrate the file yourself; nothing was written.", json_out)
+    }
+    if install.opencode_schema_conflict(old_text) {
+        return error_exit("setup", "setup: ${config_path} has both 'provider' (v1) and 'providers' (v2) keys; which one OpenCode reads is ambiguous. Remove one schema key yourself, then re-run setup; nothing was written.", json_out)
+    }
+    let entry_state = install.opencode_entry_state(old_text, schema, p, base_url, model, env_var)
+    if entry_state == "collision" {
+        return error_exit("setup", "setup: ${config_path} already has a '${p.id}' provider entry that bloodwall setup did not write (different name, plaintext apiKey, or extra keys); refusing to overwrite it. Rename or remove that entry yourself, then re-run setup; nothing was written.", json_out)
+    }
+    if entry_state == "identical" {
+        if json_out {
+            let out = "{\"ok\":true,\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"already_configured\":true,\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return 1
+        }
+        let out = "OpenCode ${schema} config already has this ${p.name} entry: ${config_path}\n  no file was written\n"
+        if base_warning.len() > 0 {
+            out = "${out}  ${base_warning}\n"
+        }
+        let written = try std.sys.Stdio.write_out(out)
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    let merged = install.opencode_merge(old_text, schema, p, base_url, model, env_var)
+    if merged is .None {
+        return error_exit("setup", "setup: ${config_path} is not valid JSON; refusing to overwrite it.", json_out)
+    }
+    let new_text = ""
+    if merged is .Some(text) {
+        new_text = text
+    }
+    if install.parse_json(new_text) is .None {
+        return error_exit("setup", "setup: generated config failed validation; nothing written.", json_out)
+    }
+    let backup = ""
+    if had_file && old_text != new_text {
+        backup = backup_file(config_path, old_text)
+        if backup.len() == 0 {
+            return error_exit("setup", "setup: backup of ${config_path} failed; refusing to overwrite without one.", json_out)
+        }
+    }
+    let made = try std.sys.Fs.make_dir_all(parent_dir(config_path))
+    if made is .Err(_) {
+        return error_exit("setup", "setup: cannot create ${parent_dir(config_path)}", json_out)
+    }
+    if write_text_file_mode(config_path, new_text, existing_mode(config_path)) == false {
+        return error_exit("setup", "setup: cannot write ${config_path}", json_out)
+    }
+    if json_out {
+        let out = "{\"ok\":true,\"target\":\"opencode\",\"preset\":\"${p.id}\",\"schema\":\"${schema}\",\"config\":\"${hook.json_escape(config_path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"base_url\":\"${hook.json_escape(base_url)}\",\"api_key_ref\":\"{env:${env_var}}\",\"model\":\"${hook.json_escape(model)}\",\"warning\":\"${hook.json_escape(base_warning)}\"}\n"
+        let written = try std.sys.Stdio.write_out(out)
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    let out = "OpenCode ${schema} config updated: ${config_path}\n  preset: ${p.name} (${p.note})\n  baseURL: ${base_url}\n  apiKey: {env:${env_var}} (set ${env_var} in your environment; no key was written)\n"
+    if backup.len() > 0 {
+        out = "${out}  backup: ${backup}\n"
+    }
+    if base_warning.len() > 0 {
+        out = "${out}  ${base_warning}\n"
+    }
+    if model.len() == 0 {
+        out = "${out}  no --model given; add a model ID in the config or re-run with --model <id>\n"
+    }
+    let written = try std.sys.Stdio.write_out(out)
+    if written is .Ok(_) {
+        return 0
+    }
+    1
+}
+

@@ -1,0 +1,597 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+// Config schema + weakening check for doctor (BW2-08,
+// re-audit 3): known keys must have parseable values, and values
+// that silently disable a guard are problems, not preferences
+// doctor blesses. Comment lines never count.
+pub fn config_problems(text: str) -> Vec<str> {
+    let problems: Vec<str> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let raw = lines.get_view(i)
+        if raw is .Some(line_raw) {
+            let line = line_raw.trim()
+            if line.len() > 0 && line.byte(0) != 35 {
+                if line.byte(0) == 91 {
+                    if line.ends_with("]") == false {
+                        problems.push("config line ${i + 1}: malformed section header")
+                    }
+                } else {
+                    let eq = try line.find("=")
+                    if eq is .Err(_) {
+                        problems.push("config line ${i + 1}: not a key = value line")
+                    } else if eq is .Ok(at) {
+                        let key = line[0..at].trim()
+                        let value = line[at + 1..line.len()].trim()
+                        // Strip a trailing comment for value checks.
+                        let bare = value.clone()
+                        let hash = try value.find(" #")
+                        if hash is .Ok(h) {
+                            bare = value[0..h].trim()
+                        }
+                        if key == "max_identical_calls" || key == "session_cap_tokens" || key == "warn_at_percent" {
+                            let parsed: Option<u64> = try std.num.parse_u64(bare)
+                            if parsed is .None {
+                                problems.push("config line ${i + 1}: ${key} must be a non-negative integer")
+                            } else if parsed is .Some(n) {
+                                if key == "max_identical_calls" && n == 0 {
+                                    problems.push("config line ${i + 1}: max_identical_calls = 0 disables the loop guard")
+                                }
+                                if key == "warn_at_percent" && n > 100 {
+                                    problems.push("config line ${i + 1}: warn_at_percent = ${n} is over 100; the budget warning can never fire")
+                                }
+                            }
+                        } else if key == "retention_days" {
+                            let parsed: Option<u64> = try std.num.parse_u64(bare.replace("_", ""))
+                            if parsed is .None {
+                                problems.push("config line ${i + 1}: retention_days must be a non-negative integer (0 disables pruning)")
+                            } else if parsed is .Some(n) {
+                                if n > policy.MAX_RETENTION_DAYS {
+                                    problems.push("config line ${i + 1}: retention_days = ${n} is over ${policy.MAX_RETENTION_DAYS}; it is clamped to ${policy.MAX_RETENTION_DAYS}")
+                                }
+                            }
+                        } else if key == "session_cap_usd" {
+                            if policy.parse_usd_micro(bare, std.u64.MAX) == std.u64.MAX {
+                                problems.push("config line ${i + 1}: session_cap_usd must be a non-negative USD amount like 2.50")
+                            }
+                        } else if key == "tz_offset_hours" {
+                            if policy.parse_tz_offset(bare) == 99 {
+                                problems.push("config line ${i + 1}: tz_offset_hours must be a whole-hour UTC offset -12..+14")
+                            }
+                        } else if key == "fail_closed" {
+                            if bare != "true" && bare != "false" {
+                                problems.push("config line ${i + 1}: fail_closed must be true or false")
+                            }
+                        } else if key == "allow_paths" {
+                            if value.starts_with("[") == false {
+                                problems.push("config line ${i + 1}: allow_paths must be a list")
+                            } else if allow_paths_broad(value) {
+                                problems.push("config line ${i + 1}: allow_paths contains a broad entry (/, ~, *, or a home/root directory) that un-denies credential paths wholesale")
+                            }
+                        } else if key == "injection_mode" {
+                            // injection_mode = "off" disables the
+                            // injection flagging guard (finding 14);
+                            // doctor names the weakening instead of
+                            // blessing it as a preference. "wrap"
+                            // (spotlight markers) tightens flag and
+                            // is not a problem.
+                            if bare == "\"off\"" || bare == "'off'" {
+                                problems.push("config line ${i + 1}: injection_mode = \"off\" disables injection flagging of tool output (weakening)")
+                            } else if bare != "\"flag\"" && bare != "'flag'" &&
+                                bare != "\"wrap\"" && bare != "'wrap'" {
+                                problems.push("config line ${i + 1}: injection_mode must be \"flag\", \"wrap\", or \"off\"")
+                            }
+                        } else if key == "disable_tier_a" {
+                            if bare == "true" {
+                                problems.push("config line ${i + 1}: disable_tier_a = true would weaken Tier A provider-key redaction")
+                            }
+                        } else if key == "tier_a" {
+                            if bare == "false" {
+                                problems.push("config line ${i + 1}: tier_a = false would weaken Tier A provider-key redaction")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    problems
+}
+
+fn allow_paths_broad(value: str) -> bool {
+    // Quoted entries in the list literal.
+    let i: u64 = 0
+    while (i < value.len()) {
+        if value.byte(i) == 34 {
+            let j = i + 1
+            while (j < value.len() && value.byte(j) != 34) {
+                j += 1
+            }
+            if j < value.len() {
+                let entry = value[i + 1..j].clone()
+                if entry == "/" || entry == "/*" || entry == "~" || entry == "~/" ||
+                    entry == "~/*" || entry == "*" || entry == "." || entry == "./" ||
+                    entry == ".." || entry == "../" || entry == "/home" || entry == "/Users" ||
+                    entry == "/root" || entry == "\\\\" || entry == "C:\\\\" || entry == "C:/" {
+                    return true
+                }
+                i = j + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn local_settings_path(settings: str) -> str {
+    if settings.ends_with("settings.json") {
+        return "${settings[0..settings.len() - 13].clone()}settings.local.json"
+    }
+    "${settings}.local.json"
+}
+
+pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let prep = prepare_args(args, ["--json"], [])
+    if prep.problem.len() > 0 {
+        return usage_error_json("doctor", prep.problem, wants_json(args))
+    }
+    let doctor_args = prep.args
+    let json_out = has_flag(doctor_args, "--json")
+    let problems: u64 = 0
+    let lines: Vec<str> = []
+    lines.push("bloodwall ${VERSION} (ruleset ${rules.RULESET_VERSION})")
+    // Hooks in global + project settings. any_hook is known up
+    // front so first-run output stays short (re-audit 5): an
+    // absent scope, state dir, config, events, or pins file is
+    // only news once hooks exist; before that the single
+    // "not installed" problem below says it all.
+    let scopes: Vec<str> = ["global", "project"]
+    let any_hook = false
+    let home_known = state.home_dir().len() > 0
+    let global_problem = global_settings_problem()
+    let pre_i: u64 = 0
+    while (pre_i < scopes.len()) {
+        let scope = scopes.get_view(pre_i)
+        if scope is .Some(name) {
+            let path = settings_path(name == "project")
+            if path.len() > 0 {
+                let read = state.read_state(path)
+                if read.status == "ok" {
+                    let st = install.hook_status(read.text)
+                    if st.parse_ok && st.pre + st.post > 0 {
+                        any_hook = true
+                    }
+                }
+            }
+        }
+        pre_i += 1
+    }
+    if global_problem.len() > 0 {
+        problems += 1
+        lines.push("[problem] ${global_problem}")
+    }
+    let i: u64 = 0
+    while (i < scopes.len()) {
+        let scope = scopes.get_view(i)
+        if scope is .Some(name) {
+            let path = settings_path(name == "project")
+            let read = state.read_state(path)
+            if path.len() > 0 {
+            if read.status == "unreadable" {
+                problems += 1
+                lines.push("[problem] ${name} settings ${path} exists but is not readable UTF-8 text")
+            } else if read.status == "other" {
+                problems += 1
+                lines.push("[problem] ${name} settings ${path} is not a regular file (device, FIFO, or directory)")
+            } else if read.status == "ok" {
+                let text = read.text.clone()
+                let st = install.hook_status(text)
+                if st.parse_ok == false {
+                    problems += 1
+                    if st.duplicate.len() > 0 {
+                        lines.push("[problem] ${name} settings ${path} has duplicate key '${st.duplicate}'; parsers read it inconsistently, fix the file")
+                    } else {
+                        lines.push("[problem] ${name} settings ${path} is not valid JSON")
+                    }
+                } else if st.pre > 0 || st.post > 0 {
+                    any_hook = true
+                    if st.pre == 1 && st.post == 1 {
+                        lines.push("[ok] ${name} hooks installed once each in ${path}")
+                    } else {
+                        problems += 1
+                        lines.push("[problem] ${name} hooks: PreToolUse x${st.pre}, PostToolUse x${st.post} in ${path} (expected 1 each; re-run init)")
+                    }
+                    let bin = st.command
+                    let bin_path = bin.clone()
+                    if bin_path.ends_with(" hook") {
+                        bin_path = bin_path[0..bin_path.len() - 5].clone()
+                    }
+                    if bin_path.starts_with("\"") && bin_path.ends_with("\"") && bin_path.len() > 2 {
+                        bin_path = bin_path[1..bin_path.len() - 1].clone()
+                    }
+                    if command_is_relative(bin) {
+                        problems += 1
+                        lines.push("[problem] hook command is a relative path: ${bin} (resolved against each session cwd; re-run init to pin an absolute path)")
+                    } else if bin_path.contains("/") || bin_path.contains("\\") {
+                        let info = state.path_info(bin_path)
+                        // Windows has no exec bit; a .exe file is
+                        // executable by extension
+                        if info.kind == "file" && (has_exec_bit(info.mode) || bin_path.ends_with(".exe")) {
+                            lines.push("[ok] hook binary exists and is executable: ${bin_path}")
+                        } else if info.kind == "symlink" {
+                            // Target must be an executable file,
+                            // not merely exist (re-audit 4).
+                            let target_ok = false
+                            let resolved = try std.sys.Fs.resolve(bin_path)
+                            if resolved is .Ok(target) {
+                                let tinfo = state.path_info(target)
+                                if tinfo.kind == "file" && (has_exec_bit(tinfo.mode) || target.ends_with(".exe")) {
+                                    target_ok = true
+                                }
+                            }
+                            if target_ok {
+                                lines.push("[ok] hook binary is a symlink to an executable file: ${bin_path}")
+                            } else {
+                                problems += 1
+                                lines.push("[problem] hook binary symlink target missing, not a file, or not executable: ${bin_path}")
+                            }
+                        } else if info.kind == "dir" {
+                            problems += 1
+                            lines.push("[problem] hook binary path is a directory: ${bin_path}")
+                        } else if info.kind == "file" {
+                            problems += 1
+                            lines.push("[problem] hook binary is not executable: ${bin_path} (chmod +x it or re-run init)")
+                        } else {
+                            problems += 1
+                            lines.push("[problem] hook binary not found: ${bin_path} (re-run init from the installed binary)")
+                        }
+                    } else {
+                        let found = path_lookup(bin_path)
+                        if found.len() > 0 {
+                            lines.push("[ok] hook command found on PATH: ${found}")
+                        } else {
+                            problems += 1
+                            lines.push("[problem] hook command '${bin_path}' was not found on PATH; Claude Code cannot run it (install bloodwall on PATH or re-run init from the download directory)")
+                        }
+                    }
+                }
+                if st.bad_matcher {
+                    problems += 1
+                    lines.push("[problem] ${name} bloodwall hook matcher does not cover Bash|Read|Grep|Glob|WebFetch|mcp__.* (or type is not command) in ${path}; re-run init")
+                }
+                if st.disabled_all {
+                    problems += 1
+                    lines.push("[problem] ${name} settings ${path} sets disableAllHooks: true; no hook runs")
+                }
+                if st.bad_options {
+                    problems += 1
+                    lines.push("[problem] ${name} bloodwall hook has async/once/timeout/shell options that neuter it in ${path}; re-run init")
+                }
+                if st.command2.len() > 0 && st.command2 != st.command {
+                    let bin2 = st.command2.clone()
+                    if bin2.ends_with(" hook") {
+                        bin2 = bin2[0..bin2.len() - 5].clone()
+                    }
+                    if bin2.starts_with("\"") && bin2.ends_with("\"") && bin2.len() > 2 {
+                        bin2 = bin2[1..bin2.len() - 1].clone()
+                    }
+                    if command_is_relative(st.command2) {
+                        problems += 1
+                        lines.push("[problem] PostToolUse hook command is a relative path: ${st.command2} (re-run init to pin an absolute path)")
+                    } else if bin2.contains("/") || bin2.contains("\\") {
+                        // Same exec/type check as PreToolUse:
+                        // a non-executable or FIFO post binary
+                        // means no redaction (re-audit 4).
+                        let info2 = state.path_info(bin2)
+                        let post_ok = false
+                        if info2.kind == "file" && (has_exec_bit(info2.mode) || bin2.ends_with(".exe")) {
+                            post_ok = true
+                        } else if info2.kind == "symlink" {
+                            let resolved2 = try std.sys.Fs.resolve(bin2)
+                            if resolved2 is .Ok(target2) {
+                                let tinfo2 = state.path_info(target2)
+                                if tinfo2.kind == "file" && (has_exec_bit(tinfo2.mode) || target2.ends_with(".exe")) {
+                                    post_ok = true
+                                }
+                            }
+                        }
+                        if post_ok == false {
+                            problems += 1
+                            lines.push("[problem] PostToolUse hook binary missing, not a regular file, or not executable: ${bin2}")
+                        }
+                    } else if path_lookup(bin2).len() == 0 {
+                        problems += 1
+                        lines.push("[problem] PostToolUse hook command '${bin2}' was not found on PATH; Claude Code cannot run it")
+                    }
+                }
+            }
+            }
+        }
+        i += 1
+    }
+    // Only project settings have a local override.
+    let base_path = settings_path(true)
+    if base_path.len() > 0 {
+        let local_path = local_settings_path(base_path)
+        let local_read = state.read_state(local_path)
+        if local_read.status == "ok" {
+            let local_status = install.hook_status(local_read.text)
+            if local_status.parse_ok == false {
+                problems += 1
+                lines.push("[problem] project local settings ${local_path} is not valid JSON; Claude Code may ignore or misread it")
+            } else if local_status.disabled_all {
+                problems += 1
+                lines.push("[problem] project local settings ${local_path} sets disableAllHooks: true; no hook runs")
+            }
+        } else if local_read.status == "unreadable" || local_read.status == "other" {
+            problems += 1
+            lines.push("[problem] project local settings ${local_path} exists but is not readable UTF-8 text")
+        }
+    }
+    if any_hook == false {
+        problems += 1
+        lines.push("[problem] bloodwall hook is not installed anywhere; run 'bloodwall init'")
+    }
+    // Retention pruning (item 5): doctor prunes expired events
+    // and session logs before checking state, so the counts
+    // below describe what remains. This is doctor's only
+    // mutation; it never creates a missing state dir, and an
+    // unreadable config skips pruning instead of assuming the
+    // default. Non-blocking: a held state lock skips this run.
+    let retention = state.PruneResult { ran: false, reason: "", retention_days: 0, events_pruned: 0, session_logs_pruned: 0 }
+    if home_known && state_dir_usable(state.home_dir()) {
+        retention = state.prune_retention(state.home_dir(), "", true)
+    }
+    // State + config.
+    let home = state.home_dir()
+    if home_known == false {
+        if global_problem.len() == 0 {
+            problems += 1
+            lines.push("[problem] no home directory found: set HOME (or USERPROFILE on Windows) or BLOODWALL_HOME")
+        }
+    }
+    let home_info = state.path_info(home)
+    if home_known == false {
+        // state/config/events/pins checks need a home; the
+        // problem above already says so (re-audit 5).
+    } else if state_dir_usable(home) {
+        if home_info.kind == "dir" && home_info.mode % 512 > 0 && (home_info.mode % 64) != 0 {
+            problems += 1
+            lines.push("[problem] state dir ${home} is group/other-accessible; it should be owner-only 0700")
+        } else {
+            lines.push("[ok] state dir ${home}")
+        }
+    } else if home_info.kind == "missing" {
+        if any_hook {
+            lines.push("[warn] state dir ${home} does not exist yet (init creates it)")
+        }
+    } else {
+        problems += 1
+        lines.push("[problem] state path ${home} exists but is not a directory")
+    }
+    let config_read = state.read_state("${home}/config.toml")
+    if home_known == false {
+        // covered by the no-home problem above
+    } else if config_read.status == "unreadable" || config_read.status == "other" {
+        problems += 1
+        lines.push("[problem] config at ${home}/config.toml exists but is not readable UTF-8 text; defaults are NOT silently assumed")
+    } else if config_read.status == "ok" {
+        let text = config_read.text.clone()
+        let cfg_problems = config_problems(text)
+        if cfg_problems.len() == 0 {
+            lines.push("[ok] config readable: ${home}/config.toml")
+        } else {
+            let cp: u64 = 0
+            while (cp < cfg_problems.len()) {
+                let item = cfg_problems.get_view(cp)
+                if item is .Some(msg) {
+                    problems += 1
+                    lines.push("[problem] ${msg} in ${home}/config.toml")
+                }
+                cp += 1
+            }
+        }
+    } else if any_hook {
+        lines.push("[warn] no config at ${home}/config.toml (defaults apply)")
+    }
+    let events_info = state.path_info("${home}/events.jsonl")
+    if home_known && events_info.kind == "file" && events_info.mode % 512 > 0 && (events_info.mode % 64) != 0 {
+        problems += 1
+        lines.push("[problem] events.jsonl is group/other-accessible; it should be owner-only 0600")
+    }
+    let events_read = state.read_state("${home}/events.jsonl")
+    if home_known == false {
+        // covered above
+    } else if events_read.status == "unreadable" || events_read.status == "other" {
+        problems += 1
+        lines.push("[problem] events.jsonl exists but is not readable UTF-8 text: ${home}/events.jsonl")
+    } else if events_read.status == "ok" {
+        let text = events_read.text.clone()
+        let count: u64 = 0
+        let parts = text.split("\n")
+        let j: u64 = 0
+        while (j < parts.len()) {
+            let part = parts.get_view(j)
+            if part is .Some(line) {
+                if line.trim().len() > 0 {
+                    count += 1
+                }
+            }
+            j += 1
+        }
+        let broken_events: u64 = 0
+        let bj: u64 = 0
+        while (bj < parts.len()) {
+            let part = parts.get_view(bj)
+            if part is .Some(line) {
+                if line.trim().len() > 0 {
+                    let parsed = install.parse_json(line.trim())
+                    let valid = false
+                    if parsed is .Some(v) {
+                        if v.kind == "object" {
+                            let ev = install.obj_get(v, "event")
+                            if ev is .Some(e) {
+                                if e.kind == "string" && e.text.len() > 0 {
+                                    valid = true
+                                }
+                            }
+                        }
+                    }
+                    if valid == false {
+                        broken_events += 1
+                    }
+                }
+            }
+            bj += 1
+        }
+        if broken_events > 0 {
+            problems += 1
+            lines.push("[problem] events.jsonl has ${broken_events} corrupt line(s) out of ${count}")
+        } else {
+            lines.push("[ok] events.jsonl readable (${count} events)")
+        }
+    } else if any_hook {
+        lines.push("[warn] no events yet at ${home}/events.jsonl")
+    }
+    let pins_read = state.read_state("${home}/pins.json")
+    if home_known == false {
+        // covered above
+    } else if pins_read.status == "unreadable" || pins_read.status == "other" {
+        problems += 1
+        lines.push("[problem] pins.json exists but is not readable UTF-8 text: ${home}/pins.json (scan will refuse it)")
+    } else if pins_read.status == "ok" {
+        let text = pins_read.text.clone()
+        if scan.pins_parse_valid(text) is .Some(_) {
+            lines.push("[ok] pins.json readable")
+        } else {
+            problems += 1
+            lines.push("[problem] pins.json is corrupt or has an unknown schema: ${home}/pins.json (scan will refuse until fixed or --accept-pins recovers)")
+        }
+    } else if any_hook {
+        lines.push("[warn] no pins yet (scan creates them)")
+    }
+    let prices_read = state.read_state("${home}/prices.toml")
+    if home_known && (prices_read.status == "unreadable" || prices_read.status == "other") {
+        problems += 1
+        lines.push("[problem] prices.toml exists but is not readable UTF-8 text: ${home}/prices.toml (report cost would silently be unknown)")
+    }
+    // USD budget cap honesty: set without usable price rows it
+    // cannot be enforced; doctor says so instead of blessing it.
+    if home_known {
+        let doctor_cfg = policy.default_config()
+        let doctor_cfg_text = state.read_opt("${home}/config.toml")
+        if doctor_cfg_text is .Some(text) {
+            doctor_cfg = policy.parse_config(text, move doctor_cfg)
+        }
+        if doctor_cfg.session_cap_usd_micro > 0 {
+            let usable_rows: u64 = 0
+            if prices_read.status == "ok" {
+                let checked = report.parse_prices_checked(prices_read.text)
+                let ri: u64 = 0
+                while (ri < checked.prices.len()) {
+                    let row = checked.prices.get_view(ri)
+                    if row is .Some(r) {
+                        if r.present_mask == 31 {
+                            usable_rows += 1
+                        }
+                    }
+                    ri += 1
+                }
+            }
+            if usable_rows == 0 {
+                problems += 1
+                lines.push("[problem] budget.session_cap_usd is set but ${home}/prices.toml has no complete dated price row; the USD cap will NOT be enforced (no price is invented)")
+            } else {
+                lines.push("[ok] budget.session_cap_usd ${report.format_usd(doctor_cfg.session_cap_usd_micro)} with ${usable_rows} complete price row(s); enforced only for sessions whose usage can all be priced by usage date")
+            }
+        }
+        if doctor_cfg.tz_offset_set {
+            lines.push("[ok] report day boundary ${report.tz_label(doctor_cfg.tz_offset_hours)} from report.tz_offset_hours")
+        }
+    }
+    // Retention visibility: what pruning did, or why it kept
+    // everything, plus the remaining session-log count.
+    let session_count: u64 = 0
+    let session_listing: Option<Vec<std.sys.DirEntry>> = if home_known { try std.sys.Fs.list("${home}/sessions") } else { .None }
+    if session_listing is .Some(entries) {
+        session_count = entries.len()
+    }
+    if retention.ran {
+        let status = "ok"
+        let detail = ""
+        if retention.reason.len() > 0 {
+            status = "problem"
+            problems += 1
+            detail = "; pruning incomplete: ${retention.reason}"
+        }
+        lines.push("[${status}] retention ${retention.retention_days} day(s): pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s); ${session_count} session log(s) remain${detail}")
+    } else if retention.reason == "off" {
+        lines.push("[warn] retention is off (state.retention_days = 0 in ${home}/config.toml); events and session logs accumulate without bound (${session_count} session log(s) present)")
+    } else if home_known && state_dir_usable(home) && retention.reason.len() > 0 {
+        lines.push("[warn] retention pruning skipped (${retention.reason}); expired events and session logs were kept (${session_count} session log(s) present)")
+    } else if session_count > 0 {
+        lines.push("[warn] ${session_count} session log(s) in ${home}/sessions")
+    }
+    if any_hook {
+        lines.push("[warn] old Claude Code transcripts on disk may still contain tool output from before bloodwall was installed; bloodwall does not clean past transcripts")
+    }
+    let verdict = "healthy"
+    if problems > 0 {
+        verdict = "problems found"
+    }
+    if json_out {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"version\":\"${VERSION}\",\"problems\":${problems},\"verdict\":\"${verdict}\",\"checks\":[")
+        let j: u64 = 0
+        while (j < lines.len()) {
+            let line = lines.get_view(j)
+            if line is .Some(text) {
+                if j > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(text)}\"")
+            }
+            j += 1
+        }
+        out.push_str("]}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                if problems > 0 {
+                    return 1
+                }
+                return 0
+            }
+        }
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    let j: u64 = 0
+    while (j < lines.len()) {
+        let line = lines.get_view(j)
+        if line is .Some(text) {
+            out.push_str(text)
+            out.push_str("\n")
+        }
+        j += 1
+    }
+    out.push_str("doctor: ${verdict} (${problems} problem(s))\n")
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            if problems > 0 {
+                return 1
+            }
+            return 0
+        }
+    }
+    2
+}

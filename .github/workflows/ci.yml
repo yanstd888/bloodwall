@@ -129,11 +129,23 @@ jobs:
         shell: bash
         run: blood test
 
-      - name: Check and lint
+      - name: Check and lint (zero findings)
         shell: bash
         run: |
           blood check
-          blood lint
+          # blood lint exits 0 when only advice findings remain,
+          # so its exit code alone would let advice accumulate
+          # again. Require the exact clean line: any advice or
+          # warning finding fails this step.
+          if ! lint_out="$(blood lint 2>&1)"; then
+            printf '%s\n' "$lint_out"
+            exit 1
+          fi
+          printf '%s\n' "$lint_out"
+          if [ "$lint_out" != "ok: 0 lint findings" ]; then
+            echo "blood lint findings are not allowed (advice or warning)" >&2
+            exit 1
+          fi
 
       - name: Build release binary
         shell: bash

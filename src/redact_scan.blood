@@ -1,0 +1,229 @@
+namespace bloodwall.redact
+
+// Part of the bloodwall.redact namespace, split out of redact.blood
+// for size; same namespace, no API change.
+
+pub fn scan(text: str) -> Redaction {
+    let normalized = join_line_split(strip_zero_width(text))
+    // Plain hits never end the search: every evasion variant
+    // runs too and all hits merge on the original bytes, so a
+    // plain secret cannot suppress a transformed copy and the
+    // output keeps the original shape (valid JSON included).
+    let lists: Vec<Vec<Hit>> = []
+    let plain_hits = scan_plain_hits(normalized, 0)
+    lists.push(plain_hits.clone())
+    let indicators = variant_indicators(normalized)
+    if indicators & 1 != 0 {
+        let joined = join_separator_split_mapped(normalized)
+        if joined.text != normalized {
+            lists.push(variant_hits(joined, true, true, plain_hits))
+        }
+    }
+    let decoded = decode_percent_entities_mapped(normalized)
+    if decoded.text != normalized {
+        lists.push(variant_hits(decoded, false, false, plain_hits))
+        if variant_indicators(decoded.text) & 1 != 0 {
+            let joined_decoded = join_separator_split_mapped(decoded.text)
+            if joined_decoded.text != decoded.text {
+                lists.push(variant_hits(compose_mapped(joined_decoded, decoded), true, true, plain_hits))
+            }
+        }
+    }
+    // Nested-JSON escape layers (re-audit 2, A2-09).
+    let unescaped = unescape_json_layer_mapped(normalized)
+    if unescaped.text != normalized {
+        lists.push(variant_hits(unescaped, false, false, plain_hits))
+        let unescaped2 = unescape_json_layer_mapped(unescaped.text)
+        if unescaped2.text != unescaped.text {
+            lists.push(variant_hits(compose_mapped(unescaped2, unescaped), false, false, plain_hits))
+        }
+    }
+    // Comment-split and confusable variants (re-audit 2).
+    if indicators & 2 != 0 {
+        let uncommented = join_comment_split_mapped(normalized, true)
+        if uncommented.text != normalized {
+            lists.push(variant_hits(uncommented, true, true, plain_hits))
+        }
+        // Earlier join (fragment retained) as an additional scan
+        // input: bridge removal can glue a long clean prefix onto
+        // a split secret and hide its prefix beyond the attached
+        // search limit (CodeRabbit PR #24).
+        // The retained form differs from the bridge-removing
+        // form only at a quote-concat bridge, which requires a
+        // '+'; without one the second build is identical.
+        let retained = if normalized.contains("+") {
+            join_comment_split_mapped(normalized, false)
+        } else {
+            identity_mapped(normalized)
+        }
+        if retained.text != normalized && retained.text != uncommented.text {
+            lists.push(variant_hits(retained, true, true, plain_hits))
+        }
+    }
+    if indicators & 4 != 0 {
+        let unicode_decoded = decode_unicode_escapes_mapped(normalized)
+        let zero_stripped = strip_zero_width_mapped(unicode_decoded.text)
+        let folded_inner = fold_confusables_mapped(zero_stripped.text)
+        let folded = compose_mapped(folded_inner, compose_mapped(zero_stripped, unicode_decoded))
+        if folded.text != normalized {
+            lists.push(variant_hits(folded, true, false, plain_hits))
+            if variant_indicators(folded.text) & 2 != 0 {
+                let folded_joined = join_comment_split_mapped(folded.text, true)
+                if folded_joined.text != folded.text {
+                    lists.push(variant_hits(compose_mapped(folded_joined, folded), true, true, plain_hits))
+                }
+                let folded_retained = if folded.text.contains("+") {
+                    join_comment_split_mapped(folded.text, false)
+                } else {
+                    identity_mapped(folded.text)
+                }
+                if folded_retained.text != folded.text &&
+                    folded_retained.text != folded_joined.text {
+                    lists.push(variant_hits(compose_mapped(folded_retained, folded), true, true, plain_hits))
+                }
+            }
+        }
+    }
+    // rot13 and reversed secrets (re-audit 2, RA2-04): gated by
+    // transformed-prefix hints so clean payloads pay only a few
+    // substring searches. Spans map back onto the original.
+    if indicators & 8 != 0 {
+        lists.push(specific_hits(rot13_text(normalized)))
+    }
+    if indicators & 16 != 0 {
+        let rev_hits = specific_hits(reversed_text(normalized))
+        let mirrored: Vec<Hit> = []
+        let ri = rev_hits.len()
+        while (ri > 0) {
+            ri -= 1
+            let h = rev_hits.get_cloned(ri)
+            if h is .Some(hit) {
+                mirrored.push(Hit { kind: hit.kind.clone(), start: normalized.len() - hit.end, end: normalized.len() - hit.start })
+            }
+        }
+        lists.push(mirrored)
+    }
+    let merged = merge_hit_lists(lists)
+    if merged.len() == 0 {
+        // Clean apart from normalization: leave the original
+        // bytes untouched rather than rewriting innocent output.
+        return Redaction { text: text.clone(), kinds: [], changed: false }
+    }
+    redact_spans(normalized, merged, false)
+}
+
+fn scan_plain(text: str, depth: u64) -> Redaction {
+    redact_spans(text, scan_plain_hits(text, depth), false)
+}
+
+fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
+    let table = bloodwall.rules.table()
+    let hits: Vec<Hit> = []
+    let cookies: Vec<Hit> = []
+    let cookie_end: u64 = 0
+    let i: u64 = 0
+    let last_blob = ""
+    while (i < text.len()) {
+        // Only alnum, _ and - can start a matcher; every other byte
+        // (space, punctuation, quote) is skipped without a probe
+        // (audit round 3, BW3-05).
+        let b = text.byte(i)
+        if is_alnum(b) == false && b != 95 && b != 45 {
+            i += 1
+            continue
+        }
+        // Memoize the last long token that missed: dense base64
+        // output repeats blobs, and decoding each copy again was
+        // the 1 MiB cliff (audit round 3, BW3-05).
+        let ident_end = i
+        while (ident_end < text.len() && is_ident(text.byte(ident_end))) {
+            ident_end += 1
+        }
+        if depth == 0 && ident_end - i >= 32 && last_blob.len() > 0 && text[i..ident_end] == last_blob {
+            i = ident_end
+            continue
+        }
+        // Every qualifying cookie pair, not just the first.
+        let lower = lower_byte(b)
+        if i >= cookie_end && (lower == 99 || lower == 115) && boundary_before(text, i) {
+            let cookie_hits = cookie_pair_hits(text, i)
+            if cookie_hits.len() > 0 {
+                let ci: u64 = 0
+                while (ci < cookie_hits.len()) {
+                    let ch = cookie_hits.get_cloned(ci)
+                    if ch is .Some(hit) {
+                        cookie_end = hit.end
+                        cookies.push(hit)
+                    }
+                    ci += 1
+                }
+                // Keep probing ordinary matchers between cookie values.
+                i = ident_end
+                continue
+            }
+        }
+        let hit_opt = hit_at(text, i, table, depth, ident_end - i)
+        if hit_opt is .None && depth == 0 && ident_end - i >= 12 {
+            // Prefix attached inside an identifier run
+            // (re-audit 2, A2-02): x<secret>, foo-<secret>,
+            // backup_<secret>.txt, two secrets with no separator,
+            // and bot<digits>:<token> all hid behind the
+            // word-boundary rule. Long distinctive prefixes or
+            // exact-length AWS ids, entropic tail — xhf_...
+            // identifiers and risk_live_... words stay clean.
+            let off: u64 = 0
+            while (off <= 16 && i + off < ident_end && hit_opt is .None) {
+                if is_digit(text.byte(i + off)) {
+                    let tg = match_telegram(text, i + off)
+                    if tg is .Some(hit) {
+                        hit_opt = .Some(hit)
+                    }
+                }
+                if ident_end - i < 20 {
+                    off += 1
+                    continue
+                }
+                let cand: Option<Hit> = .None
+                if i + off + 1 < text.len() &&
+                    catalog_possible(lower_byte(text.byte(i + off)), lower_byte(text.byte(i + off + 1))) {
+                    cand = match_catalog(text, i + off, table)
+                }
+                if cand is .Some(h) {
+                    // Long prefix only: a _ or - separator at offset
+                    // 4..15 (sk_live_, glpat-, github_pat_). Short
+                    // prefixes (hf_, gsk_, npm_) stay boundary-only.
+                    let long_prefix = false
+                    let p = i + off + 4
+                    while (p < h.end && p < i + off + 16) {
+                        if text.byte(p) == 95 || text.byte(p) == 45 {
+                            long_prefix = true
+                        }
+                        p += 1
+                    }
+                    let exact_aws = h.kind == "aws-access-key-id" && h.end - (i + off) == 20
+                    if (long_prefix || exact_aws) && h.end - (i + off) >= 20 && entropy(text, i + off, h.end) >= 3.2 {
+                        hit_opt = .Some(h)
+                    }
+                }
+                off += 1
+            }
+        }
+        if hit_opt is .Some(hit) {
+            hits.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
+            i = hit.end
+        } else {
+            if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 {
+                last_blob = text[i..ident_end].clone()
+            }
+            // No matcher can start inside an identifier run: every
+            // matcher needs a non-identifier byte before it. The
+            // byte at i is alnum/_/- here, so ident_end > i.
+            i = ident_end
+        }
+    }
+    if cookies.len() > 0 {
+        return merge_hit_lists([cookies, hits])
+    }
+    hits
+}
+

@@ -1,0 +1,234 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+test "cli parse" {
+    assert parse([]) is .Help
+    assert parse(["help"]) is .Help
+    assert parse(["--help"]) is .Help
+    assert parse(["version"]) is .Version
+    assert parse(["version", "--json"]) is .VersionJson
+    assert parse(["hook"]) is .Hook
+    assert parse(["scan"]) is .Scan(_)
+    assert parse(["scan", "--json", "x"]) is .Scan(_)
+    assert parse(["init", "--project"]) is .Init(_)
+    assert parse(["report", "--days", "7"]) is .Report(_)
+    assert parse(["setup"]) is .Setup(_)
+    assert parse(["doctor"]) is .Doctor(_)
+    assert parse(["frobnicate"]) is .Unknown(_)
+    // extra arguments get a real diagnosis, not "unknown
+    // command" (re-audit 5)
+    assert parse(["hook", "extra"]) is .Usage(_, _, _)
+    assert parse(["version", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash"]) is .Completions(_)
+    assert parse(["completions", "powershell"]) is .Completions(_)
+    assert parse(["completions"]) is .Usage(_, _, _)
+    assert parse(["completions", "tcsh"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "--json"]) is .Usage(_, _, _)
+    assert parse(["help", "completions"]) is .HelpTopic(_)
+    assert help_text().contains("completions <bash|zsh|fish|powershell>")
+}
+
+test "cli texts are honest" {
+    assert help_text().contains("init [--project]")
+    assert help_text().contains("doctor [--json]")
+    assert unknown("xyz").contains("unknown command")
+}
+
+test "bw2-02 strict arg validation" {
+    assert validate_args(["--bogus"], ["--project", "--remove", "--json"], ["--command"]).len() > 0
+    assert validate_args(["--command"], ["--json"], ["--command"]).len() > 0
+    assert validate_args(["--command", "--json"], ["--json"], ["--command"]).len() > 0
+    assert validate_args(["extra"], ["--json"], []).len() > 0
+    assert validate_args(["--preset"], ["--json"], ["--preset"]).len() > 0
+    assert validate_args(["--preset", "other", "--preset", "manual"], [], ["--preset"]).len() > 0
+    assert validate_args(["--project", "--json"], ["--project", "--remove", "--json"], ["--command"]) == ""
+    assert validate_args(["--command", "/opt/bloodwall", "--json"], ["--json"], ["--command"]) == ""
+    assert validate_args([], ["--json"], []) == ""
+}
+
+test "bw2-08 doctor config schema" {
+    assert config_problems("[loop]\nmax_identical_calls = 4\n[hook]\nfail_closed = false\n").len() == 0
+    assert config_problems("max_identical_calls = banana\n").len() == 1
+    assert config_problems("this is not toml\n").len() == 1
+    assert config_problems("fail_closed = maybe\n").len() == 1
+    assert config_problems("# comment\nunknown_key = 1\n").len() == 0
+    assert valid_model_id("claude-sonnet-4-5")
+    assert valid_model_id("provider/model:v1.2")
+    assert valid_model_id("bad model;rm") == false
+    assert valid_model_id("") == false
+}
+
+test "reaudit3 command absolutize config weakening backup name" {
+    // relative hook commands pin to init cwd, never session cwd
+    assert absolutize_hook_command("./bloodwall hook", "/home/u/tools", "/home/u") == "/home/u/tools/bloodwall hook"
+    assert absolutize_hook_command("sub/bloodwall hook", "/home/u/tools", "/home/u") == "/home/u/tools/sub/bloodwall hook"
+    assert absolutize_hook_command("../bloodwall hook", "/home/u/tools", "/home/u") == "/home/u/bloodwall hook"
+    assert absolutize_hook_command("~/bloodwall hook", "/tmp/x", "/home/u") == "/home/u/bloodwall hook"
+    assert absolutize_hook_command("/opt/bloodwall hook", "/tmp/x", "/home/u") == "/opt/bloodwall hook"
+    assert absolutize_hook_command("bloodwall hook", "/tmp/x", "/home/u") == "bloodwall hook"
+    assert absolutize_hook_command("./bloodwall hook", "", "/home/u") == ""
+    assert command_is_relative("./bloodwall hook")
+    assert command_is_relative("sub/bloodwall hook")
+    assert command_is_relative("/opt/bloodwall hook") == false
+    assert command_is_relative("bloodwall hook") == false
+    assert command_is_relative("C:\\tools\\bloodwall.exe hook") == false
+    // backup names distinct per uniquifier
+    assert backup_name("/x/settings.json", "2026-12-28T00-00-00Z", "111-1") != backup_name("/x/settings.json", "2026-12-28T00-00-00Z", "222-1")
+    // config weakening is a doctor problem; comments are not
+    assert config_problems("[loop]\nmax_identical_calls = 0\n").len() == 1
+    assert config_problems("[budget]\nwarn_at_percent = 250\n").len() == 1
+    assert config_problems("allow_paths = [\"/\"]\n").len() == 1
+    assert config_problems("allow_paths = [\"~\"]\n").len() == 1
+    assert config_problems("allow_paths = [\".env.local\", \"fixtures/\"]\n").len() == 0
+    assert config_problems("# disable_tier_a = true\n").len() == 0
+    assert config_problems("# tier_a = false\n").len() == 0
+    assert config_problems("disable_tier_a = true\n").len() == 1
+    assert config_problems("tier_a=false\n").len() == 1
+    assert config_problems("tier_a = true\n").len() == 0
+    assert config_problems("[loop]\nmax_identical_calls = 4\n[budget]\nwarn_at_percent = 80\n").len() == 0
+}
+
+test "reaudit5 cli help version diagnosis" {
+    assert parse(["scan", "--help"]) is .HelpTopic(_)
+    assert parse(["init", "-h"]) is .HelpTopic(_)
+    assert parse(["doctor", "--help"]) is .HelpTopic(_)
+    assert parse(["setup", "--preset", "manual", "--help"]) is .HelpTopic(_)
+    assert parse(["hook", "--help"]) is .HelpTopic(_)
+    assert parse(["help", "scan"]) is .HelpTopic(_)
+    assert parse(["--help", "init"]) is .HelpTopic(_)
+    assert parse(["help", "bogus"]) is .Usage(_, _, _)
+    assert parse(["help", "scan", "extra"]) is .Usage(_, _, _)
+    assert parse(["version", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash"]) is .Completions(_)
+    assert parse(["completions", "powershell"]) is .Completions(_)
+    assert parse(["completions"]) is .Usage(_, _, _)
+    assert parse(["completions", "tcsh"]) is .Usage(_, _, _)
+    assert parse(["completions", "bash", "extra"]) is .Usage(_, _, _)
+    assert parse(["completions", "--json"]) is .Usage(_, _, _)
+    assert parse(["help", "completions"]) is .HelpTopic(_)
+    assert help_text().contains("completions <bash|zsh|fish|powershell>")
+    assert parse(["version", "--json", "extra"]) is .Usage(_, _, true)
+    assert parse(["hook", "extra"]) is .Usage(_, _, _)
+    assert parse(["bogus", "--json"]) is .Usage(_, _, true)
+    // a path after -- is not a help flag; a flag value is not either
+    assert parse(["scan", "--", "--help"]) is .Scan(_)
+    assert parse(["init", "--command", "--help"]) is .Init(_)
+    assert command_help("scan").contains("--accept-pins")
+    assert command_help("setup").contains("--target is required")
+    assert command_help("report").contains("--days 0")
+    assert command_help("report").contains("--tz +7")
+    assert report_window_label_tz(1, "2026-12-29", 7).contains("UTC+7")
+    assert report_window_label(1, "2026-12-29").contains("UTC date")
+    assert config_problems("[budget]\nsession_cap_usd = 2.50\n[report]\ntz_offset_hours = +7\n").len() == 0
+    assert config_problems("session_cap_usd = banana\n").len() == 1
+    assert config_problems("tz_offset_hours = 99\n").len() == 1
+    assert help_text().contains("nothing was")
+}
+
+test "reaudit5 flag equals duplicates terminator" {
+    // --flag=value supported for value flags, consistently
+    assert validate_args(["--days=7", "--json"], ["--json", "--compare"], ["--days"]) == ""
+    assert validate_args(["--command=/opt/bloodwall"], ["--json"], ["--command"]) == ""
+    assert validate_args(["--target=opencode", "--preset=manual"], ["--json"], ["--target", "--preset"]) == ""
+    let prep = prepare_args(["--days=7"], ["--json"], ["--days"])
+    assert prep.problem == ""
+    assert flag_value(prep.args, "--days") is .Some(_)
+    // bool flags reject =value with a hint
+    assert validate_args(["--json=true"], ["--json"], []).contains("does not take a value")
+    assert validate_args(["--days="], ["--json"], ["--days"]).contains("needs a value")
+    assert validate_args(["--bogus=1"], ["--json"], []).contains("unknown argument")
+    // duplicates consistent for bool and value flags, mixed forms too
+    assert validate_args(["--json", "--json"], ["--json"], []).contains("duplicate")
+    assert validate_args(["--project", "--project"], ["--project", "--json"], []).contains("duplicate")
+    assert validate_args(["--days", "1", "--days=2"], ["--json"], ["--days"]).contains("duplicate")
+    // bare -- terminator ok, positionals after it are not
+    assert validate_args(["--json", "--"], ["--json"], []) == ""
+    assert validate_args(["--", "--json"], ["--json"], []).contains("unknown argument")
+    assert wants_json(["--json=true"])
+    assert wants_json(["--days=7"]) == false
+}
+
+test "reaudit5 scan args and days zero" {
+    let plain = parse_scan_args(["--json", "x.md"])
+    assert plain.problem == ""
+    assert plain.json_out
+    assert plain.paths.len() == 1
+    let dashed = parse_scan_args(["--", "--weird.md", "--json"])
+    assert dashed.problem == ""
+    assert dashed.paths.len() == 2
+    assert dashed.json_out == false
+    assert parse_scan_args(["--json", "--json"]).problem.contains("duplicate")
+    assert parse_scan_args(["--pin", "--accept-pins"]).problem.contains("duplicate")
+    assert parse_scan_args(["--json=true"]).problem.contains("does not take a value")
+    assert parse_scan_args(["--bogus"]).problem.contains("unknown scan flag")
+    assert report_window_label(0, "2026-01-01") == "all recorded time (UTC day boundary)"
+    assert report_window_label(7, "2026-01-01").contains("last 7")
+}
+
+test "review lossy ancestor invoked doctor setup helpers" {
+    // finding 1: overlong/surrogate/>U+10FFFF bytes become
+    // spaces; the rest of the payload survives (no empty fail-open)
+    let bytes = std.bytes.Bytes.new()
+    let seq: Vec<u64> = [123, 224, 128, 128, 237, 160, 128, 244, 144, 128, 128, 97, 125]
+    let i: u64 = 0
+    while (i < seq.len()) {
+        let v = seq.get_view(i)
+        if v is .Some(n) {
+            bytes.push_byte(n.to_u8())
+        }
+        i += 1
+    }
+    let payload = lossy_utf8(bytes)
+    assert payload.len() == 13
+    assert payload.contains("a")
+    // finding 6: relative ancestors stay relative
+    if std.os.windows() == false {
+        let unusual = ancestor_paths("/work/a\\b/x:/config")
+        assert unusual.len() == 3
+    }
+    let rel = ancestor_paths("./.claude/settings.json")
+    assert rel.len() == 2
+    let rel_last = rel.get_view(1)
+    if rel_last is .Some(v) {
+        assert v == "./.claude"
+    }
+    let bare = ancestor_paths(".claude/settings.json")
+    assert bare.len() == 1
+    let abs = ancestor_paths("/home/u/.claude/settings.json")
+    assert abs.len() == 3
+    let cfg = ancestor_paths("relative/config/settings.json")
+    assert cfg.len() == 2
+    let cfg_last = cfg.get_view(1)
+    if cfg_last is .Some(v) {
+        assert v == "relative/config"
+    }
+    // finding 5: only the invoked binary is adopted
+    assert invoked_binary_command(".\\bloodwall.exe", "C:/tools") == "C:/tools/bloodwall.exe hook"
+    assert invoked_binary_command("/opt/bloodwall", "/home/u/repo") == "/opt/bloodwall hook"
+    assert invoked_binary_command("bloodwall", "/home/u/repo") == ""
+    assert invoked_binary_command("./bloodwall-v0.3.2-linux-x86_64", "/home/u/dl") == "/home/u/dl/bloodwall-v0.3.2-linux-x86_64 hook"
+    // finding 14: injection_mode off is a doctor problem
+    assert config_problems("[hook]\ninjection_mode = \"off\"\n").len() == 1
+    assert config_problems("[hook]\ninjection_mode = \"flag\"\n").len() == 0
+    assert config_problems("[hook]\ninjection_mode = \"wrap\"\n").len() == 0
+    assert config_problems("[hook]\ninjection_mode = 'wrap'\n").len() == 0
+    assert config_problems("[hook]\ninjection_mode = wrap\n").len() == 1
+    assert config_problems("[hook]\ninjection_mode = flag\n").len() == 1
+    assert config_problems("[hook]\ninjection_mode = off\n").len() == 1
+    assert config_problems("[hook]\ninjection_mode = \"coffee\"\n").len() == 1
+    assert local_settings_path("/home/u/.claude/settings.json") == "/home/u/.claude/settings.local.json"
+    assert local_settings_path("./.claude/settings.json") == "./.claude/settings.local.json"
+    // finding 12: XDG default path + jsonc sibling
+    assert default_opencode_config_path("/", "") == "/opencode/opencode.json"
+    assert default_opencode_config_path("/xdg", "/home/u") == "/xdg/opencode/opencode.json"
+    assert default_opencode_config_path("relative", "/home/u") == "/home/u/.config/opencode/opencode.json"
+    assert default_opencode_config_path("", "") == ""
+    assert opencode_jsonc_sibling("/home/u/.config/opencode/opencode.json") == "/home/u/.config/opencode/opencode.jsonc"
+    assert opencode_jsonc_sibling("/home/u/config.txt") == ""
+    // report --tz consumes its value; --help there is not help
+    assert parse(["report", "--tz", "--help"]) is .Report(_)
+    assert parse(["report", "--help"]) is .HelpTopic(_)
+}
