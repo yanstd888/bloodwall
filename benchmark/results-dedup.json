@@ -1,0 +1,129 @@
+{
+  "binary": "bloodwall",
+  "scenarios": [
+    {
+      "scenario": "repeated_file_read_8k_x5",
+      "calls": 5,
+      "visible_bytes_dedup_on": 9848,
+      "visible_bytes_dedup_off": 41340,
+      "saved_bytes": 31492,
+      "saved_percent": 76.2,
+      "references": 4,
+      "store_files": 1,
+      "store_bytes": 8251,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    },
+    {
+      "scenario": "repeated_command_output_4k_with_secret_x3",
+      "calls": 3,
+      "visible_bytes_dedup_on": 5403,
+      "visible_bytes_dedup_off": 13041,
+      "saved_bytes": 7638,
+      "saved_percent": 58.6,
+      "references": 2,
+      "store_files": 1,
+      "store_bytes": 4198,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    },
+    {
+      "scenario": "partial_repeat_shared_2k_paragraph_x4",
+      "calls": 4,
+      "visible_bytes_dedup_on": 7359,
+      "visible_bytes_dedup_off": 12408,
+      "saved_bytes": 5049,
+      "saved_percent": 40.7,
+      "references": 3,
+      "store_files": 5,
+      "store_bytes": 6217,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    },
+    {
+      "scenario": "within_one_output_block_x3",
+      "calls": 1,
+      "visible_bytes_dedup_on": 2589,
+      "visible_bytes_dedup_off": 6187,
+      "saved_bytes": 3598,
+      "saved_percent": 58.2,
+      "references": 2,
+      "store_files": 1,
+      "store_bytes": 2061,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    },
+    {
+      "scenario": "unique_large_blocks_4k_x5_no_repeat",
+      "calls": 5,
+      "visible_bytes_dedup_on": 20750,
+      "visible_bytes_dedup_off": 20750,
+      "saved_bytes": 0,
+      "saved_percent": 0.0,
+      "references": 0,
+      "store_files": 5,
+      "store_bytes": 20750,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    },
+    {
+      "scenario": "near_repeat_one_char_changed_4k_x4",
+      "calls": 4,
+      "visible_bytes_dedup_on": 16660,
+      "visible_bytes_dedup_off": 16660,
+      "saved_bytes": 0,
+      "saved_percent": 0.0,
+      "references": 0,
+      "store_files": 4,
+      "store_bytes": 16660,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    },
+    {
+      "scenario": "small_repeat_200b_x10_under_threshold",
+      "calls": 10,
+      "visible_bytes_dedup_on": 2150,
+      "visible_bytes_dedup_off": 2150,
+      "saved_bytes": 0,
+      "saved_percent": 0.0,
+      "references": 0,
+      "store_files": 0,
+      "store_bytes": 0,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    },
+    {
+      "scenario": "flagged_injection_block_x2_never_deduped",
+      "calls": 2,
+      "visible_bytes_dedup_on": 4888,
+      "visible_bytes_dedup_off": 4888,
+      "saved_bytes": 0,
+      "saved_percent": 0.0,
+      "references": 0,
+      "store_files": 0,
+      "store_bytes": 0,
+      "secret_in_store": false,
+      "recall_verified": true,
+      "ok": true
+    }
+  ],
+  "overhead": {
+    "reference_bytes": 146,
+    "note_bytes": 232,
+    "break_even_block_bytes": 378,
+    "configured_min_block_bytes": 1024
+  },
+  "notes": [
+    "Synthetic corpus; byte counts, not measured tokens.",
+    "First occurrence always passes in full: saving starts at the second identical block.",
+    "Unique/near-repeat/small/flagged cases save 0 model bytes; unique large blocks still cost store disk.",
+    "Recalling a block costs its full bytes again; a repeat that is always recalled nets a loss of the reference + note overhead."
+  ]
+}
