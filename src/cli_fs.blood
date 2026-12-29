@@ -120,6 +120,23 @@ fn scanned_abs_path(path: str) -> str needs { std.sys.Fs } {
     path.clone()
 }
 
+// May a pre-canonical (legacy id) pin be deleted once the
+// canonical/as-scanned ids carry the pin (CodeRabbit PR31
+// #6)? Only when its stored source proves unambiguous
+// ownership of this file: an absolute path that canonicalizes
+// to the scanned file's canonical path. A relative or empty
+// source may name a same-spelled file in another directory,
+// and an absolute source for a different file is that file's
+// pin; deleting either would silently drop its rug-pull
+// protection. Keeping such a pin is always safe: the
+// canonical id is consulted first on later scans.
+fn legacy_pin_removable(source: str, canon_path: str) -> bool needs { std.sys.Fs } {
+    if state.is_absolute_home(source) == false {
+        return false
+    }
+    canonical_pin_path(source) == canon_path
+}
+
 fn is_dir(path: str) -> bool needs { std.sys.Fs } {
     let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
     listing is .Some(_)

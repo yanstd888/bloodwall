@@ -844,8 +844,10 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
                 if op == ">" || op == ">|" || op == ">&" {
                     let target_opt = raw_seg.tokens.get_view(ri + 1)
                     if target_opt is .Some(target) {
+                        // >&- closes the descriptor and >&2
+                        // duplicates it; neither truncates a file.
                         let fd_target = target == "-"
-                        if target.len() > 0 {
+                        if fd_target == false && target.len() > 0 {
                             fd_target = true
                             let ti: u64 = 0
                             while (ti < target.len()) {
