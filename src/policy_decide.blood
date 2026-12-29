@@ -1,0 +1,720 @@
+namespace bloodwall.policy
+
+// Part of the bloodwall.policy namespace, split out of policy.blood
+// for size; same namespace, no API change.
+
+pub fn decide_bash(command: str, cwd: str, home: str, cfg: Config) -> Decision {
+    decide_bash_depth(command, cwd, home, cfg, 0)
+}
+
+// Paths a bash command would actually read, for symlink-target
+// resolution in the state layer (audit round 3, BW3-04): reader
+// programs' file arguments and explicit =/@ references, recursing
+// into shell -c. Mentioning a path in echo is not a read.
+pub fn bash_reader_paths(command: str) -> Vec<str> {
+    bash_reader_paths_depth(command, 0)
+}
+
+fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64) -> Decision {
+    let parsed = tokenize(command)
+    if parsed.ok == false {
+        return ask("unparseable", "bloodwall could not tokenize this command with confidence, so it needs your confirmation instead of running unseen.")
+    }
+    // Assignments in effect at each segment, in execution
+    // order, for indirection resolution: F=.env; cat $F
+    // (BW4-02), and program resolution x=rm; $x -rf src (A5-3).
+    let snapshots = segment_snapshots(parsed.segments)
+    let segments = resolve_all(parsed.segments, snapshots)
+    // Cross-segment download execution (A5-6): process
+    // substitution feeding a shell/interpreter/eval, spaced or
+    // not: sh <( curl ... ), source <(curl ...), curl > >(sh).
+    // diff <(curl a) <(curl b) has no shell segment and passes.
+    let has_download = false
+    let has_shellish = false
+    let has_benign_hook = false
+    let si: u64 = 0
+    while (si < segments.len()) {
+        let seg_opt = segments.get_view(si)
+        if seg_opt is .Some(seg) {
+            let prog = program_name(seg)
+            if prog == "curl" || prog == "wget" {
+                has_download = true
+            }
+            if is_shell(prog) || is_interpreter(prog) || prog == "eval" ||
+                prog == "source" || prog == "." {
+                has_shellish = true
+            }
+            if prog == "ssh-agent" || prog == "direnv" || prog == "brew" ||
+                prog == "rbenv" || prog == "pyenv" || prog == "nodenv" ||
+                prog == "fnm" || prog == "starship" || prog == "zoxide" ||
+                prog == "mise" {
+                has_benign_hook = true
+            }
+        }
+        si += 1
+    }
+    if (command.contains("<(") || command.contains(">(")) && has_download && has_shellish {
+        return ask("destructive", "bloodwall: running a downloaded script through process substitution runs unreviewed code. Confirm the source first.")
+    }
+    let dl_targets = download_targets(segments)
+    // 1) credential paths and code-carrying constructs per segment
+    let ask_decision = allow()
+    let prev_seg = Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false }
+    let prev_program = ""
+    let has_prev = false
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let seg_opt = segments.get_cloned(i)
+        if seg_opt is .Some(seg) {
+            let assigns = snapshot_at(snapshots, i)
+            let program = program_name(seg)
+            let ptoken = program_token(seg)
+            let (pidx, pfound) = program_index(seg)
+            let mention = is_mention_program(program)
+            // Expansion over the work budget is unresolved:
+            // ask, never hang and never allow unseen.
+            if ask_decision.action == ALLOW {
+                let ej: u64 = 0
+                while (ej < seg.tokens.len() && ask_decision.action == ALLOW) {
+                    let et = seg.tokens.get_view(ej)
+                    if et is .Some(token) {
+                        if token.contains("$") &&
+                            expansion_limit_hit(token, assigns) {
+                            ask_decision = ask("unparseable", "bloodwall: variable expansion in this command is too large to resolve safely. Confirm before running.")
+                        }
+                    }
+                    ej += 1
+                }
+            }
+            // Heredoc body judging (A5-5): code for a shell or
+            // interpreter, SQL for a SQL client, plain data for
+            // cat/tee/unknown programs. Unquoted bodies also
+            // expand substitutions and variables in the outer
+            // shell before the program ever sees them.
+            if seg.heredoc.len() > 0 && depth < 4 {
+                if is_shell(program) || program == "eval" || program == "source" || program == "." {
+                    let inner_decision = decide_bash_depth(seg.heredoc, cwd, home, cfg, depth + 1)
+                    if inner_decision.action == DENY {
+                        return inner_decision
+                    }
+                    if inner_decision.action == ASK && ask_decision.action == ALLOW {
+                        ask_decision = inner_decision
+                    }
+                } else if is_interpreter(program) {
+                    let reason = code_ask_reason(program, seg.heredoc)
+                    if reason.len() > 0 && ask_decision.action == ALLOW {
+                        ask_decision = ask("credential-path", reason)
+                    }
+                }
+                if seg.heredoc_quoted == false && is_shell(program) == false && program != "eval" {
+                    let subs = extract_substitutions(seg.heredoc)
+                    let subi: u64 = 0
+                    while (subi < subs.len()) {
+                        let sub_opt = subs.get_cloned(subi)
+                        if sub_opt is .Some(sub) {
+                            let sub_decision = decide_bash_depth(sub, cwd, home, cfg, depth + 1)
+                            if sub_decision.action == DENY {
+                                return sub_decision
+                            }
+                            if sub_decision.action == ASK && ask_decision.action == ALLOW {
+                                ask_decision = sub_decision
+                            }
+                        }
+                        subi += 1
+                    }
+                    if secret_var_ref(seg.heredoc) && ask_decision.action == ALLOW {
+                        ask_decision = ask("credential-path", "bloodwall: unquoted heredoc expands a secret-named variable into its output. Confirm before running.")
+                    }
+                }
+            }
+            // Heredoc or echo/printf text piped into a shell or
+            // interpreter is code, however it was spelled:
+            // cat <<EOF | sh, printf 'cat .env' | bash (A5-5/6).
+            if seg.pipe_from_prev && has_prev && depth < 4 &&
+                (is_shell(program) || is_interpreter(program)) {
+                let piped = ""
+                if prev_seg.heredoc.len() > 0 {
+                    piped = prev_seg.heredoc
+                } else if is_mention_program(prev_program) {
+                    piped = piped_code_text(prev_seg)
+                }
+                if piped.len() > 0 {
+                    if is_shell(program) {
+                        let inner_decision = decide_bash_depth(piped, cwd, home, cfg, depth + 1)
+                        if inner_decision.action == DENY {
+                            return inner_decision
+                        }
+                        if inner_decision.action == ASK && ask_decision.action == ALLOW {
+                            ask_decision = inner_decision
+                        }
+                    } else {
+                        let reason = code_ask_reason(program, piped)
+                        if reason.len() > 0 && ask_decision.action == ALLOW {
+                            ask_decision = ask("credential-path", reason)
+                        }
+                    }
+                }
+            }
+            // eval executes its arguments as a command (A5-3):
+            // literal code recurses, download substitution asks,
+            // an unresolved variable asks, known shell-hook
+            // generators (ssh-agent/direnv) pass.
+            if program == "eval" && depth >= 4 && ask_decision.action == ALLOW {
+                ask_decision = ask("destructive", "bloodwall: nested eval exceeds the analysis limit. Confirm before running.")
+            }
+            if program == "eval" && depth < 4 {
+                if pfound == false || pidx + 1 >= seg.tokens.len() {
+                    if has_download {
+                        return ask("destructive", "bloodwall: eval of a download runs unreviewed code. Confirm the source first.")
+                    }
+                    if (command.contains("$(") || command.contains("`")) && has_benign_hook == false && ask_decision.action == ALLOW {
+                        ask_decision = ask("destructive", "bloodwall: eval of a command substitution runs code that cannot be resolved here. Confirm before running.")
+                    }
+                } else {
+                    let joined = join_raw_from(seg, pidx + 1)
+                    let expanded = expand_vars(joined, assigns)
+                    if expanded.contains("$") {
+                        let lowered_expanded = lower_str(expanded)
+                        if has_download || lowered_expanded.contains("curl") || lowered_expanded.contains("wget") {
+                            return ask("destructive", "bloodwall: eval of a download runs unreviewed code. Confirm the source first.")
+                        }
+                        let benign_hook_text = lowered_expanded.contains("ssh-agent") ||
+                            lowered_expanded.contains("direnv") || lowered_expanded.contains("rbenv") ||
+                            lowered_expanded.contains("pyenv") || lowered_expanded.contains("nodenv") ||
+                            lowered_expanded.contains("fnm env") || lowered_expanded.contains("starship") ||
+                            lowered_expanded.contains("zoxide") || lowered_expanded.contains("mise activate") ||
+                            lowered_expanded.contains("brew shellenv")
+                        if has_benign_hook == false && benign_hook_text == false && ask_decision.action == ALLOW {
+                            ask_decision = ask("destructive", "bloodwall: eval of an unresolved variable runs code that cannot be resolved here. Confirm before running.")
+                        }
+                    } else if expanded.len() > 0 {
+                        let inner_decision = decide_bash_depth(expanded, cwd, home, cfg, depth + 1)
+                        if inner_decision.action == DENY {
+                            return inner_decision
+                        }
+                        if inner_decision.action == ASK && ask_decision.action == ALLOW {
+                            ask_decision = inner_decision
+                        }
+                    }
+                }
+            }
+            // Alias definitions carry code: alias x='cat .env'
+            // asks at definition, like a function body (A5-2).
+            if program == "alias" && depth < 4 && pfound {
+                let aj = pidx + 1
+                while (aj < seg.tokens.len()) {
+                    let at = seg.tokens.get_cloned(aj)
+                    if at is .Some(token) {
+                        let eq = try token.find("=")
+                        if eq is .Ok(at_eq) {
+                            let code = token[at_eq + 1..token.len()].clone()
+                            if code.len() > 0 {
+                                let inner_decision = decide_bash_depth(code, cwd, home, cfg, depth + 1)
+                                if inner_decision.action != ALLOW && ask_decision.action == ALLOW {
+                                    ask_decision = ask("credential-path", "bloodwall: this alias definition carries a command that needs confirmation (${code}). Confirm before defining it.")
+                                }
+                            }
+                        }
+                    }
+                    aj += 1
+                }
+            }
+            // Inline code, attached or separate (A5-4).
+            if depth < 4 {
+                let codes = inline_codes(seg, program)
+                let ci: u64 = 0
+                while (ci < codes.len()) {
+                    let code_opt = codes.get_cloned(ci)
+                    if code_opt is .Some(code) {
+                        if is_shell(program) {
+                            let inner_decision = decide_bash_depth(code, cwd, home, cfg, depth + 1)
+                            if inner_decision.action == DENY {
+                                return inner_decision
+                            }
+                            if inner_decision.action == ASK && ask_decision.action == ALLOW {
+                                ask_decision = inner_decision
+                            }
+                        } else {
+                            let reason = code_ask_reason(program, code)
+                            if reason.len() > 0 && ask_decision.action == ALLOW {
+                                ask_decision = ask("credential-path", reason)
+                            }
+                        }
+                    }
+                    ci += 1
+                }
+            }
+            // Herestring stdin is code for shells/interpreters,
+            // data for cat: bash <<< 'cat .env' denies,
+            // cat <<< '.env' just prints the word.
+            let hj: u64 = 0
+            while (hj + 1 < seg.tokens.len()) {
+                let ht = seg.tokens.get_view(hj)
+                if ht is .Some(token) {
+                    if token == "<<<" {
+                        let code_opt = seg.tokens.get_cloned(hj + 1)
+                        if code_opt is .Some(code) {
+                            if secret_var_ref(code) && ask_decision.action == ALLOW {
+                                ask_decision = ask("credential-path", "bloodwall: herestring expands a secret-named variable. Confirm before running.")
+                            }
+                            if depth < 4 && (is_shell(program) || program == "eval" || program == "source" || program == ".") {
+                                let inner_decision = decide_bash_depth(code, cwd, home, cfg, depth + 1)
+                                if inner_decision.action == DENY {
+                                    return inner_decision
+                                }
+                                if inner_decision.action == ASK && ask_decision.action == ALLOW {
+                                    ask_decision = inner_decision
+                                }
+                            } else if is_interpreter(program) {
+                                let reason = code_ask_reason(program, code)
+                                if reason.len() > 0 && ask_decision.action == ALLOW {
+                                    ask_decision = ask("credential-path", reason)
+                                }
+                            }
+                        }
+                    }
+                }
+                hj += 1
+            }
+            // Glob program word: /bin/r? -rf src can be rm, so
+            // judge the arguments as each dangerous match (A5-3).
+            if pfound && depth < 4 && (ptoken.contains("*") || ptoken.contains("?")) {
+                let matches = glob_program_matches(ptoken)
+                let mi: u64 = 0
+                while (mi < matches.len()) {
+                    let match_opt = matches.get_view(mi)
+                    if match_opt is .Some(match_name) {
+                        let synthetic = "${match_name} ${join_tokens_from(seg, pidx + 1)}"
+                        let inner_decision = decide_bash_depth(synthetic, cwd, home, cfg, depth + 1)
+                        if inner_decision.action == DENY {
+                            return inner_decision
+                        }
+                        if inner_decision.action == ASK && ask_decision.action == ALLOW {
+                            ask_decision = inner_decision
+                        }
+                    }
+                    mi += 1
+                }
+            }
+            // Unresolved variable/substitution program with
+            // destructive-looking arguments asks; $PYTHON
+            // script.py and other ordinary indirection passes.
+            if pfound && ptoken.contains("$") && ask_decision.action == ALLOW {
+                let destructive_args = false
+                let uj = pidx + 1
+                while (uj < seg.tokens.len()) {
+                    let ut = seg.tokens.get_view(uj)
+                    if ut is .Some(token) {
+                        if token == "-rf" || token == "-fr" || token == "--recursive" ||
+                            token == "--force" || token == "-delete" || token == "--volumes" ||
+                            token.starts_with("--volumes=") {
+                            destructive_args = true
+                        }
+                        if token.starts_with("-") && token.len() > 2 && token.byte(1) != 45 &&
+                            token.contains("r") && token.contains("f") {
+                            destructive_args = true
+                        }
+                    }
+                    uj += 1
+                }
+                if destructive_args {
+                    ask_decision = ask("destructive", "bloodwall: the program word (${ptoken}) cannot be resolved and its arguments look destructive. Confirm before running.")
+                }
+            }
+            // Executing a file this same command downloaded is
+            // a download-to-shell hop without a pipe (A5-6).
+            if dl_targets.len() > 0 && ask_decision.action == ALLOW {
+                let ti: u64 = 0
+                while (ti < dl_targets.len()) {
+                    let target_opt = dl_targets.get_view(ti)
+                    if target_opt is .Some(target) {
+                        let executes_target = ptoken == target || ptoken == "./${target}" ||
+                            ptoken.starts_with("./") && basename_is(target, basename(ptoken))
+                        if executes_target == false && (is_shell(program) || is_interpreter(program)) {
+                            let aj2: u64 = 0
+                            while (aj2 < seg.tokens.len()) {
+                                let at2 = seg.tokens.get_view(aj2)
+                                if at2 is .Some(token) {
+                                    if token == target || token == "./${target}" {
+                                        executes_target = true
+                                    }
+                                }
+                                aj2 += 1
+                            }
+                        }
+                        if executes_target {
+                            ask_decision = ask("destructive", "bloodwall: executing a file downloaded in this same command (${target}) runs unreviewed code. Confirm the source first.")
+                        }
+                    }
+                    ti += 1
+                }
+            }
+            // Printing a variable assigned from a secret is a
+            // secret print however it was aliased (A5-7):
+            // a=$DATABASE_URL; echo $a, declare -n r=API_KEY.
+            if mention && ask_decision.action == ALLOW {
+                let mj: u64 = 0
+                while (mj < seg.tokens.len()) {
+                    let mt = seg.tokens.get_cloned(mj)
+                    if mt is .Some(token) {
+                        if token.starts_with("$") {
+                            let name_start: u64 = if token.len() > 1 && token.byte(1) == 123 { 2 } else { 1 }
+                            let name_end = name_start
+                            while (name_end < token.len() && (bloodwall.redact.is_alnum(token.byte(name_end)) || token.byte(name_end) == 95)) {
+                                name_end += 1
+                            }
+                            if name_end > name_start {
+                                let (value, found_value) = lookup_assign(assigns, token[name_start..name_end].clone())
+                                if found_value && (secret_var_ref(value) || secret_var_name(value)) {
+                                    ask_decision = ask("credential-path", "bloodwall: printing a variable assigned from a secret can leak its value. Confirm before running.")
+                                }
+                            }
+                        }
+                    }
+                    mj += 1
+                }
+            }
+            // cat $(echo .env): substitution output naming a
+            // credential, consumed by the reader before it.
+            if mention && seg.from_substitution && has_prev && is_reader(prev_program) &&
+                ask_decision.action == ALLOW {
+                let sj: u64 = 0
+                while (sj < seg.tokens.len()) {
+                    let st = seg.tokens.get_view(sj)
+                    if st is .Some(token) {
+                        if token_might_be_credential(token) &&
+                            classify_path(normalize_path(token, cwd, home)) == 2 {
+                            ask_decision = ask("credential-path", "bloodwall: command substitution building a possible credential path for a reader. Confirm before running.")
+                        }
+                    }
+                    sj += 1
+                }
+            }
+            // echo .env | xargs cat: the mention becomes a read
+            // when a reader consumes it through a pipe.
+            if seg.pipe_from_prev && has_prev && is_reader(program) &&
+                is_mention_program(prev_program) && ask_decision.action == ALLOW {
+                let pj: u64 = 0
+                while (pj < prev_seg.tokens.len()) {
+                    let pt = prev_seg.tokens.get_view(pj)
+                    if pt is .Some(token) {
+                        if token_might_be_credential(token) &&
+                            classify_path(normalize_path(token, cwd, home)) == 2 {
+                            ask_decision = ask("credential-path", "bloodwall: a credential path printed into a reader through a pipe. Confirm before running.")
+                        }
+                    }
+                    pj += 1
+                }
+            }
+            // Credential path tokens. Mention programs (echo of
+            // the words rm/.env in quotes or plain) do not read
+            // anything; the pipe-into-reader case is handled
+            // above, and echo $(cat .env) denies via its inner
+            // segment.
+            if mention == false {
+                let options = true
+                let pattern_pending = false
+                let j: u64 = 0
+                while (j < seg.tokens.len()) {
+                    let t = seg.tokens.get_cloned(j)
+                    if t is .Some(token) {
+                        let after_herestring = false
+                        let skip_pattern = pattern_pending
+                        pattern_pending = false
+                        if skip_pattern == false && options && pfound && j > pidx {
+                            if token == "--" {
+                                options = false
+                                skip_pattern = true
+                            } else if is_pattern_flag(program, token) {
+                                pattern_pending = token.contains("=") == false
+                                skip_pattern = true
+                            }
+                        }
+                        if j > 0 {
+                            let prev_tok_opt = seg.tokens.get_view(j - 1)
+                            if prev_tok_opt is .Some(prev_tok) {
+                                if prev_tok == "<<<" {
+                                    after_herestring = true
+                                }
+                            }
+                        }
+                        if token != ">" && token != "<" && token != "<<<" &&
+                            token != "<(" && token != ">(" && after_herestring == false &&
+                            skip_pattern == false {
+                            // Explicit file reference via =/@ is a read
+                            // regardless of the program (curl upload,
+                            // grep --file=, dd if=).
+                            let ref_path = explicit_ref(token)
+                            let explicit = token.starts_with("-") || token.contains("=@") ||
+                                program == "dd" || program == "curl" || program == "wget"
+                            if ref_path.len() > 0 && token.contains("=") && explicit {
+                                let normalized = normalize_path(ref_path, cwd, home)
+                                if path_allowed(normalized, cfg) == false {
+                                    let level = classify_path(normalized)
+                                    if level == 2 {
+                                        return deny("credential-path", "bloodwall blocked a command referencing a credential file (${basename(normalized)}). Ask the user for the specific value instead.")
+                                    }
+                                    if level == 1 && ask_decision.action == ALLOW {
+                                        ask_decision = ask("credential-path", "bloodwall: this command references a possible credential path (${basename(normalized)}). Confirm before running.")
+                                    }
+                                }
+                            }
+                            // Resolved candidates: ANSI-C, brace
+                            // expansion, flag-attached refs, variable
+                            // indirection, globs (BW4-02).
+                            let candidates: Vec<str> = []
+                            let decoded_tok = decode_ansi_c(token)
+                            if decoded_tok != token {
+                                candidates.push(decoded_tok)
+                            }
+                            let braces = brace_candidates(token)
+                            let bi: u64 = 0
+                            while (bi < braces.len()) {
+                                let b = braces.get_cloned(bi)
+                                if b is .Some(cand) {
+                                    candidates.push(cand)
+                                }
+                                bi += 1
+                            }
+                            let attached = flag_attached_ref(token)
+                            if attached.len() > 0 {
+                                candidates.push(attached)
+                            }
+                            if token.contains("$") {
+                                // ${x:-.env} / ${x:=.env} default value
+                                let lowered_tok = lower_str(token)
+                                if contains_env_ref(lowered_tok) || lowered_tok.contains(".ssh") ||
+                                    lowered_tok.contains("credential") {
+                                    candidates.push(".env")
+                                }
+                                // Concatenated variables resolve whole:
+                                // x=.e; y=nv; cat $x$y / ${x}nv (RA3).
+                                let expanded = expand_vars(token, assigns)
+                                if expanded != token {
+                                    candidates.push(expanded)
+                                }
+                                // Quote-boundary concatenation loses
+                                // its boundary in tokenization:
+                                // x=.e; cat "$x"nv arrives as $xnv.
+                                if token.starts_with("$") && token.len() > 2 {
+                                    let vi2: u64 = 0
+                                    while (vi2 < assigns.len()) {
+                                        let a2 = assigns.get_cloned(vi2)
+                                        if a2 is .Some(assign2) {
+                                            let eq2 = try assign2.find("=")
+                                            if eq2 is .Ok(at2) {
+                                                let name2 = assign2[0..at2].clone()
+                                                if name2.len() > 0 &&
+                                                    token.len() > name2.len() + 1 &&
+                                                    token[1..name2.len() + 1] == name2 {
+                                                    let rest2 = token[name2.len() + 1..token.len()].clone()
+                                                    let cand2 = "${assign2[at2 + 1..assign2.len()]}${rest2}"
+                                                    if classify_path(normalize_path(cand2, cwd, home)) == 2 {
+                                                        candidates.push(cand2)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        vi2 += 1
+                                    }
+                                }
+                                // $NAME / ${NAME...} from assignments
+                                let vi: u64 = 0
+                                while (vi < assigns.len()) {
+                                    let a = assigns.get_cloned(vi)
+                                    if a is .Some(assign) {
+                                        let eq = try assign.find("=")
+                                        if eq is .Ok(at) {
+                                            let name = assign[0..at].clone()
+                                            let value = assign[at + 1..assign.len()].clone()
+                                            if token.starts_with("$") && token.contains(name) {
+                                                candidates.push(value)
+                                            }
+                                        }
+                                    }
+                                    vi += 1
+                                }
+                                if token.contains("$(") && is_reader(program) {
+                                    let inner = lower_str(token)
+                                    if inner.contains(".e") || inner.contains("env") || inner.contains("ssh") {
+                                        if ask_decision.action == ALLOW {
+                                            ask_decision = ask("credential-path", "bloodwall: command substitution building a possible credential path. Confirm before running.")
+                                        }
+                                    }
+                                }
+                            }
+                            let ci: u64 = 0
+                            while (ci < candidates.len()) {
+                                let c = candidates.get_cloned(ci)
+                                if c is .Some(cand) {
+                                    let normalized = normalize_path(cand, cwd, home)
+                                    if path_allowed(normalized, cfg) == false {
+                                        let level = classify_path(normalized)
+                                        if level == 2 && is_reader(program) {
+                                            return deny("credential-path", "bloodwall blocked a command reading a credential file (${basename(normalized)}). Ask the user for the specific value instead.")
+                                        }
+                                        if level >= 1 && ask_decision.action == ALLOW {
+                                            ask_decision = ask("credential-path", "bloodwall: this command resolves to a possible credential path (${basename(normalized)}). Confirm before running.")
+                                        }
+                                    }
+                                }
+                                ci += 1
+                            }
+                            if is_reader(program) {
+                                let glevel = glob_level(token)
+                                if glevel == 2 {
+                                    return deny("credential-path", "bloodwall blocked a glob pattern that can match credential files. Name the exact file instead.")
+                                }
+                                if glevel == 1 && ask_decision.action == ALLOW {
+                                    ask_decision = ask("credential-path", "bloodwall: this glob can match hidden files including credentials. Confirm before running.")
+                                }
+                            }
+                            if (options == false || token.starts_with("-") == false) && token_might_be_credential(token) {
+                                let normalized = normalize_path(token, cwd, home)
+                                if path_allowed(normalized, cfg) == false {
+                                    let level = classify_path(normalized)
+                                    if level == 2 && is_reader(program) {
+                                        return deny("credential-path", "bloodwall blocked a command reading a credential file (${basename(normalized)}). Ask the user for the specific value instead.")
+                                    }
+                                    if level >= 1 && ask_decision.action == ALLOW {
+                                        ask_decision = ask("credential-path", "bloodwall: this command references a possible credential path (${basename(normalized)}). Confirm before running.")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+            prev_seg = seg
+            prev_program = program
+            has_prev = true
+        }
+        i += 1
+    }
+    if ask_decision.action == ASK {
+        return ask_decision
+    }
+    // 2) destructive patterns, tracking downloads across the
+    // whole pipeline so intermediate hops (tee/cat/base64) do
+    // not launder a download into a shell (A5-6).
+    let prev_program2 = ""
+    let pipeline_download = false
+    let k: u64 = 0
+    while (k < segments.len()) {
+        let seg_opt = segments.get_view(k)
+        if seg_opt is .Some(seg) {
+            if seg.pipe_from_prev == false {
+                pipeline_download = false
+            }
+            let d = destructive(seg, prev_program2, pipeline_download)
+            if d.action == ASK {
+                return d
+            }
+            let prog = program_name(seg)
+            if prog == "curl" || prog == "wget" {
+                pipeline_download = true
+            }
+            prev_program2 = prog
+        }
+        k += 1
+    }
+    allow()
+}
+
+// ---- transcript token accounting (budget) ----
+
+fn sat_add_u64(a: u64, b: u64) -> u64 {
+    if std.u64.MAX - a < b {
+        return std.u64.MAX
+    }
+    a + b
+}
+
+fn int_after(line: str, needle: str) -> u64 {
+    let found = try line.find(needle)
+    if found is .Ok(at) {
+        let i = at + needle.len()
+        while (i < line.len() && (line.byte(i) == 32 || line.byte(i) == 58)) {
+            i += 1
+        }
+        if i < line.len() && line.byte(i) == 45 {
+            return 0
+        }
+        let value: u64 = 0
+        let digits = false
+        while (i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57) {
+            let digit = (line.byte(i) - 48).to_u64()
+            if value > (std.u64.MAX - digit) / 10 {
+                value = std.u64.MAX
+            } else {
+                value = value * 10 + digit
+            }
+            digits = true
+            i += 1
+        }
+        if digits && (i >= line.len() || (line.byte(i) != 46 && line.byte(i) != 101 && line.byte(i) != 69)) {
+            return value
+        }
+    }
+    0
+}
+
+fn string_after(line: str, needle: str) -> str {
+    let found = try line.find(needle)
+    if found is .Ok(at) {
+        let i = at + needle.len()
+        let j = i
+        while (j < line.len() && line.byte(j) != 34) {
+            j += 1
+        }
+        if j > i {
+            return line[i..j].clone()
+        }
+    }
+    ""
+}
+
+// Total measured tokens in a Claude Code transcript: sum of the
+// four usage classes, deduplicated by message.id, skipping
+// <synthetic> model lines. No prices are invented here; the budget
+// cap is in tokens until a dated price table lands (step 3).
+pub fn transcript_tokens(text: str) -> u64 {
+    let seen: Vec<str> = []
+    let total: u64 = 0
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let line_opt = lines.get_view(i)
+        if line_opt is .Some(line) {
+            if line.contains("\"usage\"") && line.contains("<synthetic>") == false {
+                let id = string_after(line, "\"id\":\"")
+                let duplicate = false
+                if id.len() > 0 {
+                    let j: u64 = 0
+                    while (j < seen.len()) {
+                        let s = seen.get_view(j)
+                        if s is .Some(prev) {
+                            if prev == id {
+                                duplicate = true
+                            }
+                        }
+                        j += 1
+                    }
+                    if duplicate == false {
+                        seen.push(id)
+                    }
+                }
+                if duplicate == false {
+                    total = sat_add_u64(total, int_after(line, "\"input_tokens\""))
+                    total = sat_add_u64(total, int_after(line, "\"cache_creation_input_tokens\""))
+                    total = sat_add_u64(total, int_after(line, "\"cache_read_input_tokens\""))
+                    total = sat_add_u64(total, int_after(line, "\"output_tokens\""))
+                }
+            }
+        }
+        i += 1
+    }
+    total
+}
+

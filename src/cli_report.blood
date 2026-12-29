@@ -1,0 +1,422 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+fn collect_transcripts(dir: str, depth: u64, move out: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    if depth > 4 {
+        return out
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .Some(entries) {
+        let i: u64 = 0
+        while (i < entries.len()) {
+            let entry = entries.get_view(i)
+            if entry is .Some(e) {
+                let child = "${dir}/${e.name}"
+                let sub: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
+                if sub is .Some(_) {
+                    out = collect_transcripts(child, depth + 1, move out)
+                } else if ends_with_ci(child, ".jsonl") {
+                    out.push(child)
+                }
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+// --days 0 is the documented "all recorded time" window
+// (re-audit 5), not an empty window.
+priv fn report_window_label(days: u64, cutoff: str) -> str {
+    report_window_label_tz(days, cutoff, 0)
+}
+
+pub fn report_window_label_tz(days: u64, cutoff: str, tz_offset_hours: i64) -> str {
+    if days == 0 {
+        return "all recorded time (${report.tz_label(tz_offset_hours)} day boundary)"
+    }
+    "last ${days} day(s), from ${cutoff} (${report.tz_label(tz_offset_hours)} date boundary)"
+}
+
+pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let prep = prepare_args(args, ["--json", "--compare"], ["--days", "--tz"])
+    if prep.problem.len() > 0 {
+        return usage_error_json("report", prep.problem, wants_json(args))
+    }
+    let report_args = prep.args
+    let json_out = has_flag(report_args, "--json")
+    let compare = has_flag(report_args, "--compare")
+    let days: u64 = 0
+    let days_flag = flag_value(report_args, "--days")
+    if days_flag is .Some(value) {
+        let parsed: Option<u64> = try std.num.parse_u64(value)
+        if parsed is .Some(n) {
+            if n > report.MAX_REPORT_DAYS {
+                return error_exit("report", "report: --days must be at most ${report.MAX_REPORT_DAYS} (100 years), got ${n}", json_out)
+            }
+            days = n
+        } else {
+            return error_exit("report", "report: --days needs a number 0..${report.MAX_REPORT_DAYS} (0 = all recorded time), got '${value}'", json_out)
+        }
+    }
+    let broken = state_problem()
+    if broken.len() > 0 {
+        return error_exit("report", "report: ${broken}", json_out)
+    }
+    let home = state.home_dir()
+    // Day boundary: --tz flag beats config report.tz_offset_hours,
+    // which beats the UTC default. Labeled in every output.
+    let cfg = policy.default_config()
+    let cfg_text = state.read_opt("${home}/config.toml")
+    if cfg_text is .Some(text) {
+        cfg = policy.parse_config(text, move cfg)
+    }
+    let tz_offset: i64 = if cfg.tz_offset_set { cfg.tz_offset_hours } else { 0 }
+    let tz_flag = flag_value(report_args, "--tz")
+    if tz_flag is .Some(value) {
+        let parsed_tz = policy.parse_tz_offset(value)
+        if parsed_tz == 99 {
+            return error_exit("report", "report: --tz needs a whole-hour UTC offset -12..+14 (e.g. --tz +7), got '${value}'", json_out)
+        }
+        tz_offset = parsed_tz
+    }
+    let today = report.stamp_local_date(state.now_iso(), tz_offset)
+    let cutoff = report.cutoff_date(today, days)
+    // Unreadable/non-UTF8 inputs are warnings, never silent
+    // drops (re-audit 4): lossy reads keep valid lines counted.
+    let file_warnings: Vec<str> = []
+    // events, including the rotated generation
+    let events_text = ""
+    let rotated_opt = state.read_lossy("${home}/events.jsonl.1")
+    if rotated_opt is .Some(rotated) {
+        events_text = rotated.text
+        if rotated.binary {
+            file_warnings.push("events.jsonl.1 contains non-UTF8 bytes; read lossily, some events may be missed")
+        }
+    }
+    let events_lossy = state.read_lossy("${home}/events.jsonl")
+    if events_lossy is .Some(lossy) {
+        if events_text.len() > 0 {
+            events_text = "${events_text}\n${lossy.text}"
+        } else {
+            events_text = lossy.text
+        }
+        if lossy.binary {
+            file_warnings.push("events.jsonl contains non-UTF8 bytes; read lossily, some events may be missed")
+        }
+    } else if state.path_info("${home}/events.jsonl").kind != "missing" {
+        file_warnings.push("events.jsonl exists but could not be read; guard events are incomplete")
+    }
+    let summary = report.summarize_events_until_tz(events_text, cutoff, today, tz_offset)
+    // transcripts
+    let transcript_root = ""
+    let override = std.sys.Env.var("BLOODWALL_TRANSCRIPTS")
+    if override is .Some(dir) {
+        transcript_root = dir
+    } else {
+        let config_dir = std.sys.Env.var("CLAUDE_CONFIG_DIR")
+        if config_dir is .Some(dir) {
+            if dir.len() > 0 {
+                transcript_root = "${dir}/projects"
+            }
+        }
+        if transcript_root.len() == 0 && state.user_home().len() > 0 {
+            transcript_root = "${state.user_home()}/.claude/projects"
+        }
+    }
+    let transcript_files: Vec<str> = []
+    if transcript_root.len() == 0 {
+        file_warnings.push("no home directory or CLAUDE_CONFIG_DIR found; Claude Code transcripts were not searched")
+    } else {
+        transcript_files = collect_transcripts(transcript_root, 0, move transcript_files)
+    }
+    // Same inode via symlink/hardlink alias counted once
+    // (re-audit 4); id-less usage otherwise doubles.
+    let deduped_files: Vec<str> = []
+    let seen_identities: Vec<str> = []
+    let df: u64 = 0
+    while (df < transcript_files.len()) {
+        let file_opt = transcript_files.get_view(df)
+        if file_opt is .Some(path) {
+            let identity = state.file_identity(path.to_owned())
+            let duplicate = false
+            if identity.len() > 0 {
+                let si: u64 = 0
+                while (si < seen_identities.len()) {
+                    let seen_opt = seen_identities.get_view(si)
+                    if seen_opt is .Some(seen) {
+                        if seen == identity {
+                            duplicate = true
+                        }
+                    }
+                    si += 1
+                }
+            }
+            if duplicate == false {
+                if identity.len() > 0 {
+                    seen_identities.push(identity)
+                }
+                deduped_files.push(path.to_owned())
+            }
+        }
+        df += 1
+    }
+    transcript_files = deduped_files
+    let totals = report.empty_totals()
+    let sessions_with_usage: u64 = 0
+    let t: u64 = 0
+    while (t < transcript_files.len()) {
+        let file_opt = transcript_files.get_view(t)
+        if file_opt is .Some(path) {
+            let lossy_opt = state.read_lossy(path.to_owned())
+            if lossy_opt is .Some(lossy) {
+                if lossy.binary {
+                    file_warnings.push("transcript ${path} contains non-UTF8 bytes; read lossily, some usage may be missed")
+                }
+                let before_responses = report.total_responses(totals)
+                totals = report.add_transcript_until_tz(totals, lossy.text, cutoff, today, tz_offset)
+                if report.total_responses(totals) > before_responses {
+                    sessions_with_usage += 1
+                }
+            } else {
+                file_warnings.push("transcript ${path} could not be read; its usage is missing from this report")
+            }
+        }
+        t += 1
+    }
+    // prices (user table only)
+    let prices: Vec<report.Price> = []
+    let price_warnings: Vec<str> = []
+    let prices_lossy = state.read_lossy("${home}/prices.toml")
+    if prices_lossy is .Some(lossy) {
+        if lossy.binary {
+            price_warnings.push("prices.toml contains non-UTF8 bytes; read lossily, some rows may be missed")
+        }
+        let checked = report.parse_prices_checked(lossy.text)
+        prices = checked.prices
+        let cw: u64 = 0
+        while (cw < checked.warnings.len()) {
+            let w = checked.warnings.get_view(cw)
+            if w is .Some(text) {
+                price_warnings.push(text.to_owned())
+            }
+            cw += 1
+        }
+    } else if state.path_info("${home}/prices.toml").kind != "missing" {
+        price_warnings.push("prices.toml exists but could not be read; cost is unknown, not zero")
+    }
+    let window_label = report_window_label_tz(days, cutoff, tz_offset)
+    let session_cost = report.session_cost(totals, prices, today)
+    if json_out {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"window\":\"${window_label}\",\"timezone\":\"${report.tz_label(tz_offset)}\",\"tz_offset_hours\":${tz_offset},\"label\":\"measured\",\"transcript_files\":${transcript_files.len()},\"sessions_with_usage\":${sessions_with_usage},\"models\":[")
+        let m: u64 = 0
+        while (m < totals.models.len()) {
+            let entry = totals.models.get_view(m)
+            if entry is .Some(u) {
+                if m > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("{\"model\":\"${hook.json_escape(u.model.clone())}\",\"responses\":${u.responses},\"input\":${u.input},\"cache_write_5m\":${u.cache_write_5m},\"cache_write_1h\":${u.cache_write_1h},\"cache_write_unsplit\":${u.cache_write_unsplit},\"cache_read\":${u.cache_read},\"output\":${u.output}")
+                // Priced per usage date: each dated bucket takes
+                // the latest row effective on or before its own
+                // date, never today's newest row for all history.
+                let cost = report.model_cost(totals, prices, u.model.clone(), today)
+                if cost.priced {
+                    out.push_str(",\"cost_micro_usd\":${cost.micro_usd},\"cost_label\":\"measured\"")
+                } else {
+                    out.push_str(",\"cost_micro_usd\":null,\"cost_label\":\"unknown (${hook.json_escape(cost.reason)})\"")
+                }
+                out.push_str(",\"price_rows\":[")
+                let effective_list = ""
+                let source_list = ""
+                let r: u64 = 0
+                while (r < cost.rows.len()) {
+                    let row_opt = cost.rows.get_view(r)
+                    if row_opt is .Some(row) {
+                        if r > 0 {
+                            out.push_str(",")
+                            effective_list = "${effective_list},"
+                            source_list = "${source_list} | "
+                        }
+                        out.push_str("{\"effective_from\":\"${row.effective_from}\",\"source\":\"${hook.json_escape(row.source.clone())}\"}")
+                        effective_list = "${effective_list}${row.effective_from}"
+                        source_list = "${source_list}${row.source}"
+                    }
+                    r += 1
+                }
+                out.push_str("]")
+                if cost.rows.len() > 0 {
+                    out.push_str(",\"price_effective_from\":\"${effective_list}\",\"price_source\":\"${hook.json_escape(source_list)}\"")
+                }
+                out.push_str("}")
+            }
+            m += 1
+        }
+        out.push_str("],\"price_warnings\":[")
+        let pw: u64 = 0
+        while (pw < price_warnings.len()) {
+            let warn = price_warnings.get_view(pw)
+            if warn is .Some(text) {
+                if pw > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(text)}\"")
+            }
+            pw += 1
+        }
+        out.push_str("],\"file_warnings\":[")
+        let fw: u64 = 0
+        while (fw < file_warnings.len()) {
+            let warn = file_warnings.get_view(fw)
+            if warn is .Some(text) {
+                if fw > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(text)}\"")
+            }
+            fw += 1
+        }
+        out.push_str("],\"events\":{\"total\":${summary.total_events},\"redact_total\":${summary.redact_total},\"redact_kinds\":{")
+        let k: u64 = 0
+        while (k < summary.redact_kinds.len()) {
+            let kind_opt = summary.redact_kinds.get_view(k)
+            let count_opt = summary.redact_kind_counts.get_view(k)
+            if kind_opt is .Some(kind) {
+                if count_opt is .Some(count) {
+                    if k > 0 {
+                        out.push_str(",")
+                    }
+                    out.push_str("\"${hook.json_escape(kind.to_owned())}\":${count}")
+                }
+            }
+            k += 1
+        }
+        out.push_str("},\"deny\":${summary.deny},\"ask\":${summary.ask},\"loop_stop\":${summary.loop_stop},\"budget_warn\":${summary.budget_warn},\"budget_stop\":${summary.budget_stop},\"shape_unknown\":${summary.shape_unknown}},\"warnings\":{\"broken_transcript_lines\":${totals.broken_lines},\"broken_event_lines\":${summary.broken_lines},\"cache_split_warnings\":${totals.cache_split_warnings},\"synthetic_skipped\":${totals.synthetic_skipped}}")
+        if cfg.session_cap_usd_micro > 0 {
+            let enforced = session_cost.unpriced_models.len() == 0 && totals.models.len() > 0
+            out.push_str(",\"budget_usd\":{\"cap_micro_usd\":${cfg.session_cap_usd_micro},\"spent_micro_usd\":${session_cost.micro_usd},\"enforced\":${enforced},\"unpriced_models\":\"${hook.json_escape(session_cost.unpriced_models)}\"}")
+        }
+        if compare {
+            out.push_str(",\"compare\":{\"computed\":false,\"reason\":\"SUPERTOKEN sells time-quota packages/token packs, not a per-token price; without dated package terms mapped to this usage, no honest comparison number exists yet\"}")
+        }
+        out.push_str("}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                return 0
+            }
+        }
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodwall report (${window_label})\n")
+    out.push_str("tokens: measured from Claude Code transcripts (${transcript_files.len()} file(s), ${sessions_with_usage} with usage in window)\n")
+    let fw2: u64 = 0
+    while (fw2 < file_warnings.len()) {
+        let warn = file_warnings.get_view(fw2)
+        if warn is .Some(text) {
+            out.push_str("  warning: ${text}\n")
+        }
+        fw2 += 1
+    }
+    if totals.models.len() == 0 {
+        out.push_str("  no transcript usage found; token figures are unavailable, not estimated\n")
+    }
+    let grand_total: u64 = 0
+    let grand_cost: u64 = 0
+    let any_cost = false
+    let m: u64 = 0
+    while (m < totals.models.len()) {
+        let entry = totals.models.get_view(m)
+        if entry is .Some(u) {
+            let usage = report.Usage { model: u.model.clone(), input: u.input, cache_write_5m: u.cache_write_5m, cache_write_1h: u.cache_write_1h, cache_write_unsplit: u.cache_write_unsplit, cache_read: u.cache_read, output: u.output, responses: u.responses }
+            grand_total = report.sat_add(grand_total, report.usage_total(usage))
+            out.push_str("  ${u.model}: ${u.responses} response(s)\n")
+            out.push_str("    input ${u.input} | cache write 5m ${u.cache_write_5m} | cache write 1h ${u.cache_write_1h} | cache write unsplit ${u.cache_write_unsplit} | cache read ${u.cache_read} | output ${u.output}\n")
+            let cost = report.model_cost(totals, prices, u.model.clone(), today)
+            if cost.priced {
+                grand_cost = report.sat_add(grand_cost, cost.micro_usd)
+                any_cost = true
+                let rows_text = ""
+                let r: u64 = 0
+                while (r < cost.rows.len()) {
+                    let row_opt = cost.rows.get_view(r)
+                    if row_opt is .Some(row) {
+                        if rows_text.len() > 0 {
+                            rows_text = "${rows_text}, "
+                        }
+                        rows_text = "${rows_text}row effective ${row.effective_from} (source ${row.source})"
+                    }
+                    r += 1
+                }
+                out.push_str("    cost ${report.format_usd(cost.micro_usd)} (measured; priced per usage date: ${rows_text}; unsplit cache write priced at 5m rate)\n")
+            } else {
+                out.push_str("    cost unknown: ${cost.reason} in ${home}/prices.toml (tokens only, no price invented)\n")
+            }
+        }
+        m += 1
+    }
+    if totals.models.len() > 0 {
+        out.push_str("  total measured tokens: ${grand_total}\n")
+        if any_cost {
+            out.push_str("  total measured cost (priced models only): ${report.format_usd(grand_cost)}\n")
+        }
+    }
+    out.push_str("guard events (measured): ${summary.total_events} total\n")
+    out.push_str("  secrets redacted: ${summary.redact_total}")
+    if summary.redact_kinds.len() > 0 {
+        out.push_str(" (")
+        let k: u64 = 0
+        while (k < summary.redact_kinds.len()) {
+            let kind_opt = summary.redact_kinds.get_view(k)
+            let count_opt = summary.redact_kind_counts.get_view(k)
+            if kind_opt is .Some(kind) {
+                if count_opt is .Some(count) {
+                    if k > 0 {
+                        out.push_str(", ")
+                    }
+                    out.push_str("${kind} ${count}")
+                }
+            }
+            k += 1
+        }
+        out.push_str(")")
+    }
+    out.push_str("\n  deny ${summary.deny} | ask ${summary.ask} | loop stopped ${summary.loop_stop} | budget warn ${summary.budget_warn} | budget stop ${summary.budget_stop} | unknown shape ${summary.shape_unknown}\n")
+    let pw2: u64 = 0
+    while (pw2 < price_warnings.len()) {
+        let warn = price_warnings.get_view(pw2)
+        if warn is .Some(text) {
+            out.push_str("price warning: ${text}\n")
+        }
+        pw2 += 1
+    }
+    if totals.broken_lines + summary.broken_lines + totals.cache_split_warnings > 0 {
+        out.push_str("warnings: ${totals.broken_lines} broken transcript line(s), ${summary.broken_lines} broken event line(s), ${totals.cache_split_warnings} cache-split inconsistency(ies) skipped or reconciled\n")
+    }
+    if cfg.session_cap_usd_micro > 0 {
+        if session_cost.unpriced_models.len() > 0 {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: NOT enforced, usage cannot be priced by date for ${session_cost.unpriced_models} in ${home}/prices.toml (spend unknown, not zero; priced models so far ${report.format_usd(session_cost.micro_usd)})\n")
+        } else if totals.models.len() == 0 {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: no usage in window to price\n")
+        } else {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: spent ${report.format_usd(session_cost.micro_usd)} at your prices.toml rates in this window\n")
+        }
+    }
+    if compare {
+        out.push_str("compare: not computed. SUPERTOKEN sells time-quota packages/token packs, not a per-token price; without dated package terms mapped to this measured usage, an honest comparison number does not exist yet. 9RouterX is a local gateway with no token price of its own.\n")
+    }
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            return 0
+        }
+    }
+    2
+}
+

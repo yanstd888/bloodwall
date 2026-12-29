@@ -1,0 +1,548 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+// ---- init / setup / doctor (step 4) ----
+
+fn cwd_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    // PWD is only trusted when it names the same directory as
+    // "." (re-audit 1, H7): a spoofed PWD redirected project
+    // init into a victim directory.
+    let pwd = std.sys.Env.var("PWD")
+    if pwd is .Some(dir) {
+        if dir.len() > 0 {
+            let here = state.file_identity(".")
+            let claimed = state.file_identity(dir)
+            if here.len() > 0 && here == claimed {
+                return dir
+            }
+            if here.len() == 0 {
+                return dir
+            }
+        }
+    }
+    "."
+}
+
+fn settings_path(project: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    if project {
+        return "${cwd_path()}/.claude/settings.json"
+    }
+    let cfg_dir = std.sys.Env.var("CLAUDE_CONFIG_DIR")
+    if cfg_dir is .Some(dir) {
+        if dir.len() > 0 {
+            return "${dir}/settings.json"
+        }
+    }
+    let home = state.user_home()
+    if home.len() == 0 {
+        return ""
+    }
+    "${home}/.claude/settings.json"
+}
+
+// "" when the global settings path is knowable, else why not
+// (re-audit 5: HOME unset used to mean /.claude/settings.json).
+fn global_settings_problem() -> str needs { std.sys.Env } {
+    let cfg_dir = std.sys.Env.var("CLAUDE_CONFIG_DIR")
+    if cfg_dir is .Some(dir) {
+        if dir.len() > 0 {
+            return ""
+        }
+    }
+    if state.user_home().len() > 0 {
+        return ""
+    }
+    "no home directory found: set HOME (or USERPROFILE on Windows) or CLAUDE_CONFIG_DIR; refusing to use /.claude/settings.json"
+}
+
+// Ancestor directories of a path, spelled the way the path
+// spells them (finding 6): relative paths keep relative
+// ancestors ("./.claude", ".claude", "a/b") instead of being
+// rebuilt as "/.claude" at the filesystem root, which let a
+// symlinked ./.claude through when PWD was unset. Absolute and
+// drive-letter paths keep their prefix; only Windows normalizes
+// backslashes to slashes.
+pub fn ancestor_paths(path: str) -> Vec<str> {
+    let parent = parent_dir(path)
+    let normalized = std.bytes.Bytes.new()
+    let n: u64 = 0
+    while (n < parent.len()) {
+        let b = parent.byte(n)
+        if std.os.windows() && b == 92 {
+            normalized.push_byte(47)
+        } else {
+            normalized.push_byte(b)
+        }
+        n += 1
+    }
+    let rendered = try normalized.to_str()
+    let clean = parent.clone()
+    if rendered is .Ok(text) {
+        clean = text
+    }
+    let out: Vec<str> = []
+    if clean.len() == 0 || clean == "/" {
+        return out
+    }
+    let absolute = clean.starts_with("/")
+    let parts = clean.split("/")
+    let current = ""
+    let i: u64 = 0
+    while (i < parts.len()) {
+        let part_opt = parts.get_view(i)
+        if part_opt is .Some(part) {
+            if part.len() > 0 {
+                if current.len() == 0 {
+                    if absolute {
+                        current = "/${part}"
+                    } else {
+                        current = part.to_owned()
+                    }
+                } else {
+                    current = "${current}/${part}"
+                }
+                // A bare drive root ("C:") is not an ancestor
+                // worth a symlink check.
+                if (std.os.windows() && i == 0 && part.len() == 2 &&
+                    bloodwall.redact.is_alpha(part.byte(0)) && part.byte(1) == 58) == false {
+                    out.push(current.clone())
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Any symlinked ancestor directory (not just the immediate
+// parent) redirects writes (re-audit 4). OS aliases /tmp, /var
+// are exempt so macOS temp/home layouts keep working.
+fn ancestor_symlink(path: str) -> str needs { std.sys.Fs } {
+    let ancestors = ancestor_paths(path)
+    let i: u64 = 0
+    while (i < ancestors.len()) {
+        let item = ancestors.get_view(i)
+        if item is .Some(current) {
+            if current != "/tmp" && current != "/var" && current != "/private" {
+                if state.is_symlink(current.to_owned()) {
+                    return current.to_owned()
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+fn parent_dir(path: str) -> str {
+    let idx = path.len()
+    let i = path.len()
+    while (i > 0) {
+        i -= 1
+        if path.byte(i) == 47 || (std.os.windows() && path.byte(i) == 92) {
+            idx = i
+            break
+        }
+    }
+    if idx == path.len() || idx == 0 {
+        return "."
+    }
+    path[0..idx].clone()
+}
+
+pub fn backup_name(path: str, stamp: str, uniquifier: str) -> str {
+    "${path}.bloodwall-backup-${stamp}-${uniquifier}"
+}
+
+fn backup_file(path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let stamp = state.now_iso()
+    let clean = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < stamp.len()) {
+        let b = stamp.byte(i)
+        if b == 58 {
+            clean.push_byte(45)
+        } else {
+            clean.push_byte(b)
+        }
+        i += 1
+    }
+    let rendered = try clean.to_str()
+    let suffix = "backup"
+    if rendered is .Ok(s) {
+        suffix = s
+    }
+    // Uniquifier (re-audit 3): per-second names overwrote the
+    // previous backup when two setups ran in the same second,
+    // losing the original config. Monotonic nanos plus an
+    // existence-checked counter make each backup distinct, and
+    // a pre-planted node at the candidate name is never renamed
+    // over.
+    let base_unique = "${std.sys.Clock.now()}"
+    let counter: u64 = 0
+    while (counter < 1000) {
+        let uniquifier = "${base_unique}-${counter}"
+        let backup = backup_name(path, suffix, uniquifier)
+        if state.path_info(backup).kind == "missing" {
+            if write_text_file(backup, text) {
+                return backup
+            }
+            return ""
+        }
+        counter += 1
+    }
+    ""
+}
+
+// Absolute cwd via the filesystem, never the PWD claim alone
+// and never "." (re-audit 3): a "./bloodwall hook" command is
+// resolved by Claude Code against each session's cwd, so a
+// hostile repo could plant its own bloodwall executable.
+fn absolute_cwd() -> str needs { std.sys.Env, std.sys.Fs } {
+    let resolved = try std.sys.Fs.resolve(".")
+    if resolved is .Ok(dir) {
+        if dir.len() > 0 {
+            return dir
+        }
+    }
+    let claimed = cwd_path()
+    if claimed.starts_with("/") || (claimed.len() > 2 && claimed.byte(1) == 58) {
+        return claimed
+    }
+    ""
+}
+
+pub fn command_is_relative(command: str) -> bool {
+    let bin = command.clone()
+    if bin.ends_with(" hook") {
+        bin = bin[0..bin.len() - 5].clone()
+    }
+    if bin.starts_with("\"") && bin.ends_with("\"") && bin.len() > 2 {
+        bin = bin[1..bin.len() - 1].clone()
+    }
+    if bin.starts_with("/") || bin.starts_with("\\\\") {
+        return false
+    }
+    if bin.len() > 2 && bin.byte(1) == 58 && (bin.byte(2) == 47 || bin.byte(2) == 92) {
+        return false
+    }
+    // A bare name is a PATH lookup (doctor warns); a path with a
+    // separator that is not absolute is cwd-relative.
+    bin.contains("/") || bin.contains("\\")
+}
+
+// Absolutize a hook command at init time (re-audit 3): relative
+// --command spellings (./bloodwall, sub/bloodwall, ../bloodwall,
+// ~/bloodwall) are pinned to the directory init ran in, so the
+// installed hook can never be redirected by a session cwd.
+// Bare "bloodwall hook" stays a PATH lookup.
+pub fn absolutize_hook_command(command: str, cwd_abs: str, home: str) -> str {
+    let bin = command.clone()
+    if bin.ends_with(" hook") {
+        bin = bin[0..bin.len() - 5].clone()
+    }
+    let quoted = bin.starts_with("\"") && bin.ends_with("\"") && bin.len() > 2
+    if quoted {
+        bin = bin[1..bin.len() - 1].clone()
+    }
+    if bin.starts_with("~/") || bin.starts_with("~\\\\") {
+        if home.len() > 0 {
+            bin = "${home}/${bin[2..bin.len()].clone()}"
+        }
+    } else if command_is_relative(bin) {
+        if cwd_abs.len() == 0 {
+            return ""
+        }
+        // Policy paths always start with /. Keep the drive outside
+        // that normalization so a pinned Windows path stays executable.
+        if cwd_abs.len() >= 3 && cwd_abs.byte(1) == 58 && bloodwall.redact.is_alpha(cwd_abs.byte(0)) {
+            let drive = cwd_abs[0..2].clone()
+            let rest = policy.normalize_path(bin, cwd_abs[2..cwd_abs.len()].clone(), home)
+            bin = "${drive}${rest}"
+        } else {
+            bin = policy.normalize_path(bin, cwd_abs, home)
+        }
+    }
+    if bin.contains(" ") {
+        return "\"${bin}\" hook"
+    }
+    "${bin} hook"
+}
+
+// Only pin an explicit invocation path; a bare argv0 needs PATH lookup.
+fn running_binary_path() -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .Linux {
+        let resolved = try std.sys.Fs.resolve("/proc/self/exe")
+        if resolved is .Ok(path) {
+            if state.path_info(path).kind == "file" {
+                return path
+            }
+        }
+    }
+    let invoked = std.os.argv0_bytes()
+    if invoked is .Some(bytes) {
+        let decoded = try bytes.to_str()
+        if decoded is .Ok(path) {
+            return path
+        }
+    }
+    ""
+}
+
+// Pure decision (finding 5): the hook command for an invoked
+// binary path, or "" for the PATH fallback. A path spelling
+// (./bloodwall, sub/bloodwall, /abs/bloodwall) pins that exact
+// binary; a bare name is a PATH lookup and never adopts a
+// foreign ./bloodwall sitting in the cwd.
+pub fn invoked_binary_command(invoked: str, cwd_abs: str) -> str {
+    if invoked.contains("/") == false && invoked.contains("\\") == false {
+        return ""
+    }
+    if invoked.starts_with("~/") || invoked.starts_with("~\\") {
+        return ""
+    }
+    let command = absolutize_hook_command("${invoked} hook", cwd_abs, "")
+    if command.len() == 0 || install.is_bloodwall_command(command) == false {
+        return ""
+    }
+    command
+}
+
+
+fn resolve_command(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    let cwd_abs = absolute_cwd()
+    let explicit = flag_value(args, "--command")
+    if explicit is .Some(cmd) {
+        let with_hook = if cmd.ends_with(" hook") { cmd.clone() } else { "${cmd} hook" }
+        return absolutize_hook_command(with_hook, cwd_abs, state.user_home())
+    }
+    // Only the running binary itself is adopted (finding 5):
+    // ./bloodwall init in the download directory pins that
+    // binary by absolute path, and a PATH-installed binary pins
+    // itself. A foreign ./bloodwall in the cwd of a repo the
+    // user merely cd'ed into is never adopted; without a known
+    // running path the bare PATH command is used and validated.
+    let invoked = running_binary_path()
+    if invoked.len() > 0 {
+        let command = invoked_binary_command(invoked, cwd_abs)
+        if command.len() > 0 {
+            return command
+        }
+    }
+    "bloodwall hook"
+}
+
+pub fn run_init(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Usage/home/state errors before the lock: they must not
+    // create ~/.bloodwall state (re-audit 5).
+    let prep = prepare_args(args, ["--project", "--remove", "--json"], ["--command"])
+    if prep.problem.len() > 0 {
+        return usage_error_json("init", prep.problem, wants_json(args))
+    }
+    let json_out = has_flag(prep.args, "--json")
+    if has_flag(prep.args, "--remove") && flag_value(prep.args, "--command") is .Some(_) {
+        return usage_error_json("init", "--command does not apply with --remove", json_out)
+    }
+    if has_flag(prep.args, "--project") == false {
+        let problem = global_settings_problem()
+        if problem.len() > 0 {
+            return error_exit("init", "init: ${problem}", json_out)
+        }
+    }
+    if has_flag(prep.args, "--remove") == false {
+        let broken = state_problem()
+        if broken.len() > 0 {
+            return error_exit("init", "init: ${broken}", json_out)
+        }
+    }
+    let lock_fd = acquire_state_lock()
+    let rc = run_init_inner(prep.args)
+    release_state_lock(lock_fd)
+    rc
+}
+
+fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let project = has_flag(args, "--project")
+    let remove = has_flag(args, "--remove")
+    let json_out = has_flag(args, "--json")
+    let path = settings_path(project)
+    if path.len() == 0 {
+        return error_exit("init", "init: ${global_settings_problem()}", json_out)
+    }
+    if ancestor_symlink(path).len() > 0 {
+        return error_exit("init", "init: ${parent_dir(path)} is a symlink; refusing to write through it into another directory", json_out)
+    }
+    if state.is_symlink(path) {
+        return error_exit("init", "init: ${path} is a symlink; refusing to replace it with a regular file. Point init at the real file or replace the link yourself", json_out)
+    }
+    let existing = state.read_state(path)
+    if existing.status == "other" {
+        return error_exit("init", "init: ${path} is not a regular file (device, FIFO, or directory); refusing to replace it. Point init at a regular settings file", json_out)
+    }
+    if existing.status == "unreadable" {
+        return error_exit("init", "init: ${path} exists but is not readable UTF-8 text; refusing to overwrite it. Fix or move it, then re-run init", json_out)
+    }
+    let old_text = existing.text.clone()
+    let had_file = existing.status == "ok"
+    let command = resolve_command(args)
+    if remove == false {
+        if command.len() == 0 {
+            return error_exit("init", "init: --command is a relative path and the current directory could not be resolved to an absolute path; pass an absolute --command path instead", json_out)
+        }
+        if install.is_bloodwall_command(command) == false {
+            return error_exit("init", "init: --command must name a bloodwall binary (e.g. /opt/tools/bloodwall, a release name like bloodwall-v0.3.2-linux-x86_64, or 'bloodwall hook'); got '${command}'", json_out)
+        }
+        // A hook that cannot run is not an install (re-audit 5):
+        // validate existence/executable/PATH before writing.
+        let binary_problem = command_binary_problem(command)
+        if binary_problem.len() > 0 {
+            if flag_value(args, "--command") is .Some(_) {
+                return error_exit("init", "init: --command is not usable: ${binary_problem}; nothing was written", json_out)
+            }
+            return error_exit("init", "init: ${binary_problem}; nothing was written", json_out)
+        }
+        let broken = state_problem()
+        if broken.len() > 0 {
+            return error_exit("init", "init: ${broken}; nothing was written", json_out)
+        }
+    }
+    let merged = install.merge_hooks(old_text, command)
+    if remove {
+        merged = install.remove_hooks(old_text)
+    }
+    if merged is .None {
+        return error_exit("init", "init: ${path} is not valid JSON settings (or has duplicate keys, which parsers read inconsistently); refusing to overwrite it. Fix or move it, then re-run init", json_out)
+    }
+    let new_text = ""
+    if merged is .Some(text) {
+        new_text = text
+    }
+    let existing_hooks = install.hook_status(old_text)
+    // --remove is idempotent (re-audit 5): absent hooks are the
+    // desired end state, exit 0, and no file is created or
+    // rewritten to say so.
+    if remove && (had_file == false || existing_hooks.pre + existing_hooks.post == 0) {
+        if json_out {
+            let out = "{\"ok\":true,\"action\":\"removed\",\"removed\":false,\"already_absent\":true,\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"\",\"command\":\"${hook.json_escape(command)}\",\"warnings\":[],\"warning_count\":0}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return error_exit_code("init", "init: could not write output", true, 1)
+        }
+        let written = try std.sys.Stdio.write_out("bloodwall hooks already absent from ${path}; nothing removed\n")
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    let backup = ""
+    if had_file && old_text != new_text {
+        backup = backup_file(path, old_text)
+        if backup.len() == 0 {
+            return error_exit("init", "init: backup of ${path} failed; refusing to overwrite without one", json_out)
+        }
+    }
+    let made = try std.sys.Fs.make_dir_all(parent_dir(path))
+    if made is .Err(_) {
+        return error_exit("init", "init: cannot create ${parent_dir(path)}", json_out)
+    }
+    if write_text_file_mode(path, new_text, existing_mode(path)) == false {
+        return error_exit("init", "init: cannot write ${path}", json_out)
+    }
+    // Default config on install only (remove has no side
+    // effects beyond the settings edit), never overwriting.
+    let home = state.home_dir()
+    let config_path = if home.len() > 0 { "${home}/config.toml" } else { "" }
+    let config_created = false
+    let retention = state.PruneResult { ran: false, reason: "", retention_days: 0, events_pruned: 0, session_logs_pruned: 0 }
+    if remove == false {
+        state.ensure_dirs(home)
+        if state_dir_usable(home) == false {
+            return error_exit("init", "init: hooks installed in ${path}, but state dir ${home} could not be created; fix the state path and re-run init", json_out)
+        }
+        if state.read_state(config_path).status == "missing" {
+            if write_text_file(config_path, install.default_config_toml()) {
+                config_created = true
+            } else {
+                return error_exit("init", "init: hooks installed in ${path}, but config ${config_path} could not be written; fix the state path and re-run init", json_out)
+            }
+        }
+        // Retention pruning on install (item 5), under the
+        // state lock this command already holds. --remove
+        // never prunes: uninstalling must not delete state.
+        retention = state.prune_retention_locked(home)
+    }
+    // Success with dead hooks is a false claim (re-audit 4):
+    // warn when settings disable hooks. A missing/non-executable
+    // binary is now an error above, not a warning (re-audit 5).
+    let init_warnings: Vec<str> = []
+    if remove == false {
+        let new_status = install.hook_status(new_text)
+        if new_status.disabled_all {
+            init_warnings.push("settings set disableAllHooks: true, so no hook will run until you remove that key")
+        }
+    }
+    let action = "installed"
+    if remove {
+        action = "removed"
+    }
+    if json_out {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"action\":\"${action}\",\"removed\":${remove},\"already_absent\":false,\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"command\":\"${hook.json_escape(command)}\",\"config\":\"${hook.json_escape(config_path)}\",\"config_created\":${config_created},\"retention_days\":${retention.retention_days},\"retention_pruned_events\":${retention.events_pruned},\"retention_pruned_session_logs\":${retention.session_logs_pruned},\"warnings\":[")
+        let wi: u64 = 0
+        while (wi < init_warnings.len()) {
+            let warn = init_warnings.get_view(wi)
+            if warn is .Some(text) {
+                if wi > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"${hook.json_escape(text)}\"")
+            }
+            wi += 1
+        }
+        out.push_str("],\"warning_count\":${init_warnings.len()}}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                return 0
+            }
+        }
+        return error_exit_code("init", "init: could not write output", true, 1)
+    }
+    let out = std.bytes.Bytes.new()
+    if remove {
+        out.push_str("bloodwall hooks removed from ${path}\n")
+    } else {
+        out.push_str("bloodwall hooks installed in ${path}\n  command: ${command}\n")
+    }
+    if backup.len() > 0 {
+        out.push_str("  backup: ${backup}\n")
+    }
+    if config_created {
+        out.push_str("  config created: ${config_path}\n")
+    }
+    if retention.events_pruned + retention.session_logs_pruned > 0 {
+        out.push_str("  retention: pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s) older than ${retention.retention_days} day(s)\n")
+    }
+    let iw: u64 = 0
+    while (iw < init_warnings.len()) {
+        let warn = init_warnings.get_view(iw)
+        if warn is .Some(text) {
+            out.push_str("  warning: ${text}\n")
+        }
+        iw += 1
+    }
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            return 0
+        }
+    }
+    1
+}
+

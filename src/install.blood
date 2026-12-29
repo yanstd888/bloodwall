@@ -2091,7 +2091,7 @@ pub fn opencode_merge(config_text: str, schema: str, p: Preset, base_url: str, m
 }
 
 pub fn default_config_toml() -> str {
-    "# bloodwall config. All keys optional; defaults are safe.\n# Docs: https://github.com/yanstd888/bloodwall\n\n[budget]\n# session_cap_tokens = 0   # 0 or absent = no hard cap; warn at 80%\n# session_cap_usd = 0      # USD cap via your prices.toml; unenforced without a price row\n\n[report]\n# tz_offset_hours = +7     # report day boundary; absent = UTC\n\n[loop]\nmax_identical_calls = 4\n\n[hook]\nfail_closed = false\n"
+    "# bloodwall config. All keys optional; defaults are safe.\n# Docs: https://github.com/yanstd888/bloodwall\n\n[budget]\n# session_cap_tokens = 0   # 0 or absent = no hard cap; warn at 80%\n# session_cap_usd = 0      # USD cap via your prices.toml; unenforced without a price row\n\n[report]\n# tz_offset_hours = +7     # report day boundary; absent = UTC\n\n[loop]\nmax_identical_calls = 4\n\n[hook]\nfail_closed = false\n# injection_mode = \"flag\"  # flag (default, warn only) | wrap (spotlight flagged output in untrusted markers) | off\n\n[state]\nretention_days = 30  # prune events/session logs older than this; 0 disables pruning\n"
 }
 
 test "json roundtrip keeps order and unknown keys" {
@@ -2146,7 +2146,7 @@ test "opencode presets v1 v2 env key only" {
     let p = preset("supertoken")
     assert p is .Some(_)
     if p is .Some(pr) {
-        let v1 = opencode_merge("{\"theme\":\"dark\"}", "v1", pr, pr.base_url.clone(), "some-model", pr.env_var.clone())
+        let v1 = opencode_merge("{\"theme\":\"dark\"}", "v1", pr, pr.base_url, "some-model", pr.env_var)
         assert v1 is .Some(_)
         if v1 is .Some(text) {
             assert text.contains("\"theme\": \"dark\"")
@@ -2154,7 +2154,7 @@ test "opencode presets v1 v2 env key only" {
             assert text.contains("\"npm\": \"@ai-sdk/openai-compatible\"")
             assert detect_opencode_schema(text) == "v1"
         }
-        let v2 = opencode_merge("", "v2", pr, pr.base_url.clone(), "", pr.env_var.clone())
+        let v2 = opencode_merge("", "v2", pr, pr.base_url, "", pr.env_var)
         assert v2 is .Some(_)
         if v2 is .Some(text) {
             assert text.contains("\"providers\"")

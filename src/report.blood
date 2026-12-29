@@ -8,7 +8,11 @@ namespace bloodwall.report
 // broken lines with a warning count. Money is integer micro-USD and
 // only computed from a dated price table the user supplies; no
 // price is invented and an unknown model reports tokens with cost
-// unknown (spec 12, 21.8, 25).
+// unknown (spec 12, 21.8, 25). Repricing is per usage date: each
+// dated usage bucket is priced by the latest row whose
+// effective_from is on or before that bucket's date, never by
+// today's newest row applied to all history. Usage without a
+// usable date is unpriced, not priced at the newest row.
 
 pub struct Usage {
     pub model: str
@@ -21,8 +25,22 @@ pub struct Usage {
     pub responses: u64
 }
 
+// One model's usage on one local calendar date ("" = the
+// transcript line carried no usable timestamp). Cost is computed
+// from these buckets so a price change reprices only usage on or
+// after its effective_from.
+pub struct DatedUsage {
+    pub date: str
+    pub usage: Usage
+}
+
 pub struct Totals {
     pub models: Vec<Usage>
+    pub dated: Vec<DatedUsage>
+    // Last dated bucket touched (-1 = none): consecutive lines
+    // usually share model+date, so this keeps aggregation from
+    // scanning every bucket per line on long histories.
+    pub dated_cache: i64
     // Dedupe set as an open-addressing hash table (re-audit 3):
     // a linear Vec scan made 100k transcript lines quadratic.
     // seen_table holds ids in power-of-two buckets ("" = empty);
@@ -41,7 +59,7 @@ pub fn empty_totals() -> Totals {
         table.push("")
         i += 1
     }
-    Totals { models: [], seen_table: table, seen_count: 0, broken_lines: 0, cache_split_warnings: 0, synthetic_skipped: 0 }
+    Totals { models: [], dated: [], dated_cache: -1, seen_table: table, seen_count: 0, broken_lines: 0, cache_split_warnings: 0, synthetic_skipped: 0 }
 }
 
 // Saturating arithmetic (audit round 2, BW2-05): a transcript or
@@ -61,6 +79,7 @@ pub fn sat_mul(a: u64, b: u64) -> u64 {
     a * b
 }
 
+@derive(Copy)
 pub struct IntField {
     pub value: u64
     pub ok: bool
@@ -335,6 +354,22 @@ fn model_index(totals: Totals, model: str) -> Option<u64> {
     .None
 }
 
+fn dated_index(totals: Totals, model: str, date: str) -> Option<u64> {
+    // Reverse scan: transcript lines are usually chronological,
+    // so the current bucket is at or near the end.
+    let i = totals.dated.len()
+    while (i > 0) {
+        i -= 1
+        let entry = totals.dated.get_view(i)
+        if entry is .Some(d) {
+            if d.date == date && d.usage.model == model {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
 // Add one transcript file's text. cutoff_date is "YYYY-MM-DD" or ""
 // for no filter; lines carry an ISO timestamp, compared lexically
 // by date prefix (day boundary label is the caller's to state).
@@ -437,6 +472,46 @@ pub fn add_transcript_until_tz(move totals: Totals, text: str, cutoff_date: str,
                                         totals.models[idx].cache_read = sat_add(totals.models[idx].cache_read, cache_read_f.value)
                                         totals.models[idx].output = sat_add(totals.models[idx].output, output_f.value)
                                         totals.models[idx].responses += 1
+                                        // Same usage in its dated
+                                        // bucket (local date in the
+                                        // report's tz frame; "" when
+                                        // the line has no usable
+                                        // stamp) for per-date pricing.
+                                        let usage_date = stamp_local_date(stamp, tz_offset_hours)
+                                        let didx_opt: Option<u64> = .None
+                                        if totals.dated_cache >= 0 && totals.dated_cache.to_u64() < totals.dated.len() {
+                                            let cached = totals.dated.get_view(totals.dated_cache.to_u64())
+                                            if cached is .Some(c) {
+                                                if c.date == usage_date && c.usage.model == name {
+                                                    didx_opt = .Some(totals.dated_cache.to_u64())
+                                                }
+                                            }
+                                        }
+                                        if didx_opt is .None {
+                                            didx_opt = dated_index(totals, name, usage_date)
+                                        }
+                                        let didx: u64 = 0
+                                        if didx_opt is .Some(found_d) {
+                                            didx = found_d
+                                        } else {
+                                            totals.dated.push(DatedUsage {
+                                                date: usage_date.clone(),
+                                                usage: Usage {
+                                                    model: name.clone(), input: 0, cache_write_5m: 0,
+                                                    cache_write_1h: 0, cache_write_unsplit: 0,
+                                                    cache_read: 0, output: 0, responses: 0,
+                                                },
+                                            })
+                                            didx = totals.dated.len() - 1
+                                        }
+                                        totals.dated[didx].usage.input = sat_add(totals.dated[didx].usage.input, input_f.value)
+                                        totals.dated[didx].usage.cache_write_5m = sat_add(totals.dated[didx].usage.cache_write_5m, write_5m)
+                                        totals.dated[didx].usage.cache_write_1h = sat_add(totals.dated[didx].usage.cache_write_1h, write_1h)
+                                        totals.dated[didx].usage.cache_write_unsplit = sat_add(totals.dated[didx].usage.cache_write_unsplit, unsplit)
+                                        totals.dated[didx].usage.cache_read = sat_add(totals.dated[didx].usage.cache_read, cache_read_f.value)
+                                        totals.dated[didx].usage.output = sat_add(totals.dated[didx].usage.output, output_f.value)
+                                        totals.dated[didx].usage.responses += 1
+                                        totals.dated_cache = didx.to_i64()
                                     }
                                 }
                             }
@@ -617,30 +692,6 @@ pub fn price_missing_classes(p: Price, u: Usage) -> str {
     missing
 }
 
-fn toml_string(line: str) -> str {
-    let first = try line.find("\"")
-    if first is .Ok(at) {
-        let rest = line[at + 1..line.len()]
-        let second = try rest.find("\"")
-        if second is .Ok(end) {
-            return rest[0..end].clone()
-        }
-    }
-    ""
-}
-
-fn toml_int(line: str) -> u64 {
-    let eq = try line.find("=")
-    if eq is .Ok(at) {
-        let value = line[at + 1..line.len()].trim()
-        let parsed: Option<u64> = try std.num.parse_u64(value)
-        if parsed is .Some(n) {
-            return n
-        }
-    }
-    0
-}
-
 pub struct PriceTable {
     pub prices: Vec<Price>
     pub warnings: Vec<str>
@@ -689,160 +740,1362 @@ fn price_missing_field_names(mask: u64) -> str {
     missing
 }
 
-// Parse prices.toml blocks ([[price]] ...). Schema: spec 25.4.
-// Validation (BW2-06, re-audit 3): rows need a model and a valid
-// effective_from; negative/float/non-numeric amounts, duplicate
-// model+date rows, unknown or prefix-matched keys (modelx,
-// input_..._extra), duplicate keys in a block, a malformed
-// [price] header, and rows missing amount fields all warn
-// instead of silently zeroing or overwriting. A missing amount
-// field is not a zero price: cost for that class is unknown.
-pub fn parse_prices_checked(text: str) -> PriceTable {
-    let prices: Vec<Price> = []
-    let warnings: Vec<str> = []
-    let current = empty_price()
-    let in_block = false
-    let row_bad = false
-    let seen_keys: Vec<str> = []
-    let lines = text.lines()
-    let i: u64 = 0
-    while (i < lines.len()) {
-        let line_opt = lines.get_view(i)
-        if line_opt is .Some(raw) {
-            let line = raw.to_owned().trim()
-            if line == "[[price]]" {
-                if in_block && row_bad == false {
-                    let warning = price_row_warning(current, prices)
-                    if warning.len() > 0 {
-                        warnings.push(warning)
-                    } else {
-                        if current.present_mask != 31 {
-                            warnings.push("price row for ${current.model} effective ${current.effective_from} is missing amount field(s): ${price_missing_field_names(current.present_mask)}; cost for token classes without a price is reported unknown, not zero")
+// ---- prices.toml parser: common TOML, honest errors ----
+//
+// A small TOML document parser (tables, arrays of tables, dotted
+// and quoted keys, basic/literal and multiline strings with
+// escapes, decimal/hex/octal/binary integers with underscores,
+// floats, booleans, datetimes, arrays, inline tables, comments
+// anywhere TOML allows them, CRLF, a leading BOM). It builds a
+// tiny DOM, then the price schema is read out of it: rows come
+// from [[price]] blocks, a single [price] table, price = { ... },
+// price = [ { ... }, ... ], or dotted price.<field> keys. Other
+// top-level keys/tables are warned about and ignored, so a
+// [meta] table does not break the rows after it. Syntax errors,
+// duplicate keys/tables, type errors (a float or string amount,
+// a non-string model), and conflicts warn with a line number and
+// the offending row is ignored; parsing recovers at the next
+// line so later valid rows still load. Nothing is silently
+// zeroed, truncated, or guessed.
+
+struct TomlValue {
+    // string | int | float | bool | datetime | array | aot |
+    // table | inline | error. aot (array of tables) is distinct
+    // from a static array, and inline from a header table,
+    // because TOML forbids extending either of the latter pair.
+    pub kind: str
+    pub text: str
+    pub keys: Vec<str>
+    pub items: Vec<TomlValue>
+    pub line: u64
+    // Table explicitly defined (header, dotted key, inline);
+    // implicit intermediate tables may still be defined later.
+    pub defined: bool
+    // A syntax error inside this table: the row is dropped
+    // (already warned), never partially priced.
+    pub bad: bool
+}
+
+struct TomlParser {
+    pub text: str
+    pub pos: u64
+    pub line: u64
+    pub error: str
+    pub depth: u64
+}
+
+struct TomlDoc {
+    pub root: TomlValue
+    pub warnings: Vec<str>
+}
+
+fn toml_val(kind: str, text: str, line: u64) -> TomlValue {
+    TomlValue { kind: kind.clone(), text: text.clone(), keys: [], items: [], line: line, defined: false, bad: false }
+}
+
+fn toml_kind_name(kind: str) -> str {
+    if kind == "int" {
+        return "integer"
+    }
+    if kind == "bool" {
+        return "boolean"
+    }
+    if kind == "aot" {
+        return "array of tables"
+    }
+    if kind == "inline" {
+        return "inline table"
+    }
+    kind.clone()
+}
+
+fn toml_fail(mut p: TomlParser, message: str) -> bool {
+    if p.error.len() == 0 {
+        p.error = "prices.toml line ${p.line}: ${message}"
+    }
+    false
+}
+
+fn toml_peek(p: TomlParser) -> i64 {
+    if p.pos >= p.text.len() {
+        return -1
+    }
+    p.text.byte(p.pos).to_i64()
+}
+
+fn toml_peek_at(p: TomlParser, ahead: u64) -> i64 {
+    if p.pos + ahead >= p.text.len() {
+        return -1
+    }
+    p.text.byte(p.pos + ahead).to_i64()
+}
+
+fn toml_advance(mut p: TomlParser) {
+    if p.pos < p.text.len() {
+        if p.text.byte(p.pos) == 10 {
+            p.line += 1
+        }
+        p.pos += 1
+    }
+}
+
+fn toml_skip_ws(mut p: TomlParser) {
+    while (p.pos < p.text.len()) {
+        let b = p.text.byte(p.pos)
+        if b != 32 && b != 9 {
+            break
+        }
+        p.pos += 1
+    }
+}
+
+// Comment from '#' to end of line; control characters other than
+// tab are invalid TOML even inside a comment.
+fn toml_skip_comment(mut p: TomlParser) -> bool {
+    while (p.pos < p.text.len()) {
+        let b = p.text.byte(p.pos)
+        if b == 10 {
+            return true
+        }
+        if b == 13 && toml_peek_at(p, 1) == 10 {
+            return true
+        }
+        if (b < 32 && b != 9) || b == 127 {
+            return toml_fail(mut p, "control character in comment")
+        }
+        p.pos += 1
+    }
+    true
+}
+
+// Whitespace, newlines, and comments (inside arrays, inline
+// tables, and between document expressions).
+fn toml_skip_space(mut p: TomlParser) -> bool {
+    while (p.pos < p.text.len()) {
+        let b = p.text.byte(p.pos)
+        if b == 32 || b == 9 {
+            p.pos += 1
+        } else if b == 10 {
+            toml_advance(mut p)
+        } else if b == 13 && toml_peek_at(p, 1) == 10 {
+            p.pos += 1
+            toml_advance(mut p)
+        } else if b == 35 {
+            if toml_skip_comment(mut p) == false {
+                return false
+            }
+        } else {
+            break
+        }
+    }
+    true
+}
+
+// After a value or header: optional comment, then newline/EOF.
+fn toml_expect_line_end(mut p: TomlParser, what: str) -> bool {
+    toml_skip_ws(mut p)
+    if toml_peek(p) == 35 {
+        if toml_skip_comment(mut p) == false {
+            return false
+        }
+    }
+    let b = toml_peek(p)
+    if b == -1 || b == 10 {
+        return true
+    }
+    if b == 13 && toml_peek_at(p, 1) == 10 {
+        return true
+    }
+    toml_fail(mut p, "trailing characters after ${what}")
+}
+
+fn toml_recover_line(mut p: TomlParser) {
+    while (p.pos < p.text.len() && p.text.byte(p.pos) != 10) {
+        p.pos += 1
+    }
+    if p.pos < p.text.len() {
+        toml_advance(mut p)
+    }
+    p.error = ""
+    p.depth = 0
+}
+
+fn toml_push_utf8(mut out: std.bytes.Bytes, code: u64) {
+    if code < 128 {
+        out.push_byte(code.to_u8())
+    } else if code < 2048 {
+        out.push_byte((192 + code / 64).to_u8())
+        out.push_byte((128 + code % 64).to_u8())
+    } else if code < 65536 {
+        out.push_byte((224 + code / 4096).to_u8())
+        out.push_byte((128 + (code / 64) % 64).to_u8())
+        out.push_byte((128 + code % 64).to_u8())
+    } else {
+        out.push_byte((240 + code / 262144).to_u8())
+        out.push_byte((128 + (code / 4096) % 64).to_u8())
+        out.push_byte((128 + (code / 64) % 64).to_u8())
+        out.push_byte((128 + code % 64).to_u8())
+    }
+}
+
+fn toml_hex_digit(b: i64) -> i64 {
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    -1
+}
+
+// One escape sequence; the backslash is already consumed.
+fn toml_escape(mut p: TomlParser, mut out: std.bytes.Bytes) -> bool {
+    let b = toml_peek(p)
+    if b == -1 {
+        return toml_fail(mut p, "unterminated string escape")
+    }
+    toml_advance(mut p)
+    if b == 98 {
+        out.push_byte(8)
+    } else if b == 116 {
+        out.push_byte(9)
+    } else if b == 110 {
+        out.push_byte(10)
+    } else if b == 102 {
+        out.push_byte(12)
+    } else if b == 114 {
+        out.push_byte(13)
+    } else if b == 34 {
+        out.push_byte(34)
+    } else if b == 92 {
+        out.push_byte(92)
+    } else if b == 117 || b == 85 {
+        let digits: u64 = if b == 117 { 4 } else { 8 }
+        let code: u64 = 0
+        let i: u64 = 0
+        while (i < digits) {
+            let digit = toml_hex_digit(toml_peek(p))
+            if digit < 0 {
+                return toml_fail(mut p, "invalid unicode escape in string")
+            }
+            code = code * 16 + digit.to_u64()
+            toml_advance(mut p)
+            i += 1
+        }
+        if code > 1114111 || (code >= 55296 && code <= 57343) {
+            return toml_fail(mut p, "unicode escape is not a valid character")
+        }
+        toml_push_utf8(mut out, code)
+    } else {
+        return toml_fail(mut p, "invalid escape sequence in string")
+    }
+    true
+}
+
+// Basic/literal, single-line or multiline string. The opening
+// quote is at p.pos.
+fn toml_parse_string(mut p: TomlParser) -> TomlValue {
+    let start_line = p.line
+    let quote = toml_peek(p)
+    let basic = quote == 34
+    let triple = toml_peek_at(p, 1) == quote && toml_peek_at(p, 2) == quote
+    let out = std.bytes.Bytes.new()
+    if triple {
+        p.pos += 3
+        // A newline right after the opening delimiter is trimmed.
+        if toml_peek(p) == 10 {
+            toml_advance(mut p)
+        } else if toml_peek(p) == 13 && toml_peek_at(p, 1) == 10 {
+            p.pos += 1
+            toml_advance(mut p)
+        }
+        while (true) {
+            let b = toml_peek(p)
+            if b == -1 {
+                toml_fail(mut p, "unterminated multiline string")
+                return toml_val("error", "", start_line)
+            }
+            if b == quote && toml_peek_at(p, 1) == quote && toml_peek_at(p, 2) == quote {
+                // Up to two extra quotes belong to the content.
+                let run: u64 = 3
+                while (run < 6 && toml_peek_at(p, run) == quote) {
+                    run += 1
+                }
+                let extra = run - 3
+                let e: u64 = 0
+                while (e < extra) {
+                    out.push_byte(quote.to_u8())
+                    e += 1
+                }
+                p.pos += run
+                break
+            }
+            if basic && b == 92 {
+                // Line-ending backslash trims following whitespace.
+                let ahead: u64 = 1
+                while (toml_peek_at(p, ahead) == 32 || toml_peek_at(p, ahead) == 9) {
+                    ahead += 1
+                }
+                if toml_peek_at(p, ahead) == 10 || (toml_peek_at(p, ahead) == 13 && toml_peek_at(p, ahead + 1) == 10) {
+                    p.pos += ahead
+                    // Trim whitespace/newlines only (no comments:
+                    // a '#' here is string content).
+                    while (p.pos < p.text.len()) {
+                        let ws = p.text.byte(p.pos)
+                        if ws == 32 || ws == 9 {
+                            p.pos += 1
+                        } else if ws == 10 {
+                            toml_advance(mut p)
+                        } else if ws == 13 && toml_peek_at(p, 1) == 10 {
+                            p.pos += 1
+                            toml_advance(mut p)
+                        } else {
+                            break
                         }
-                        prices.push(current)
+                    }
+                    continue
+                }
+                toml_advance(mut p)
+                if toml_escape(mut p, mut out) == false {
+                    return toml_val("error", "", start_line)
+                }
+                continue
+            }
+            if b == 13 && toml_peek_at(p, 1) == 10 {
+                out.push_byte(10)
+                p.pos += 1
+                toml_advance(mut p)
+                continue
+            }
+            if (b < 32 && b != 9 && b != 10) || b == 127 {
+                toml_fail(mut p, "control character in string")
+                return toml_val("error", "", start_line)
+            }
+            out.push_byte(b.to_u8())
+            toml_advance(mut p)
+        }
+    } else {
+        toml_advance(mut p)
+        while (true) {
+            let b = toml_peek(p)
+            if b == -1 || b == 10 {
+                toml_fail(mut p, "unterminated string")
+                return toml_val("error", "", start_line)
+            }
+            if b == quote {
+                toml_advance(mut p)
+                break
+            }
+            if basic && b == 92 {
+                toml_advance(mut p)
+                if toml_escape(mut p, mut out) == false {
+                    return toml_val("error", "", start_line)
+                }
+                continue
+            }
+            if (b < 32 && b != 9) || b == 127 {
+                toml_fail(mut p, "control character in string")
+                return toml_val("error", "", start_line)
+            }
+            out.push_byte(b.to_u8())
+            toml_advance(mut p)
+        }
+    }
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        return toml_val("string", text, start_line)
+    }
+    toml_fail(mut p, "string is not valid UTF-8")
+    toml_val("error", "", start_line)
+}
+
+fn toml_is_bare_key_byte(b: i64) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+}
+
+// Dotted key: bare or quoted parts separated by '.'.
+fn toml_parse_keypath(mut p: TomlParser) -> Vec<str> {
+    let path: Vec<str> = []
+    while (true) {
+        toml_skip_ws(mut p)
+        let b = toml_peek(p)
+        if b == 34 || b == 39 {
+            if toml_peek_at(p, 1) == b && toml_peek_at(p, 2) == b {
+                toml_fail(mut p, "multiline string cannot be a key")
+                return []
+            }
+            let key = toml_parse_string(mut p)
+            if key.kind == "error" {
+                return []
+            }
+            path.push(key.text)
+        } else if toml_is_bare_key_byte(b) {
+            let start = p.pos
+            while (toml_is_bare_key_byte(toml_peek(p))) {
+                p.pos += 1
+            }
+            path.push(p.text[start..p.pos].clone())
+        } else {
+            toml_fail(mut p, "expected a key")
+            return []
+        }
+        toml_skip_ws(mut p)
+        if toml_peek(p) == 46 {
+            toml_advance(mut p)
+            continue
+        }
+        break
+    }
+    path
+}
+
+fn toml_path_text(path: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while (i < path.len()) {
+        let part = path.get_view(i)
+        if part is .Some(text) {
+            if out.len() > 0 {
+                out = "${out}."
+            }
+            out = "${out}${text}"
+        }
+        i += 1
+    }
+    out
+}
+
+// Digit run with TOML underscore rules (between digits only).
+// kind: 10 decimal, 16 hex, 8 octal, 2 binary.
+fn toml_digit_run_ok(run: str, kind: u64) -> bool {
+    if run.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < run.len()) {
+        let b = run.byte(i).to_i64()
+        if b == 95 {
+            if i == 0 || i + 1 >= run.len() || run.byte(i + 1) == 95 {
+                return false
+            }
+        } else {
+            let ok = false
+            if kind == 16 {
+                ok = toml_hex_digit(b) >= 0
+            } else if kind == 8 {
+                ok = b >= 48 && b <= 55
+            } else if kind == 2 {
+                ok = b == 48 || b == 49
+            } else {
+                ok = b >= 48 && b <= 57
+            }
+            if ok == false {
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+fn toml_strip_underscores(run: str) -> str {
+    run.replace("_", "")
+}
+
+// Magnitude of a validated integer token, capped above the i64
+// range so overflow is reported instead of wrapping.
+fn toml_int_magnitude(token: str) -> u64 {
+    let body = token.clone()
+    let base: u64 = 10
+    if body.starts_with("+") || body.starts_with("-") {
+        body = body[1..body.len()].clone()
+    }
+    if body.starts_with("0x") {
+        base = 16
+        body = body[2..body.len()].clone()
+    } else if body.starts_with("0o") {
+        base = 8
+        body = body[2..body.len()].clone()
+    } else if body.starts_with("0b") {
+        base = 2
+        body = body[2..body.len()].clone()
+    }
+    let digits = toml_strip_underscores(body)
+    let value: u64 = 0
+    let i: u64 = 0
+    while (i < digits.len()) {
+        let digit = toml_hex_digit(digits.byte(i).to_i64())
+        if digit < 0 {
+            return 9223372036854775809
+        }
+        if value > (9223372036854775808 - digit.to_u64()) / base {
+            return 9223372036854775809
+        }
+        value = value * base + digit.to_u64()
+        i += 1
+    }
+    value
+}
+
+fn toml_is_int_token(token: str) -> bool {
+    let body = token.clone()
+    let signed = false
+    if body.starts_with("+") || body.starts_with("-") {
+        signed = true
+        body = body[1..body.len()].clone()
+    }
+    if body.starts_with("0x") {
+        return signed == false && toml_digit_run_ok(body[2..body.len()].clone(), 16)
+    }
+    if body.starts_with("0o") {
+        return signed == false && toml_digit_run_ok(body[2..body.len()].clone(), 8)
+    }
+    if body.starts_with("0b") {
+        return signed == false && toml_digit_run_ok(body[2..body.len()].clone(), 2)
+    }
+    if toml_digit_run_ok(body, 10) == false {
+        return false
+    }
+    // No leading zeros in decimal integers.
+    let digits = toml_strip_underscores(body)
+    digits.len() == 1 || digits.starts_with("0") == false
+}
+
+fn toml_is_float_token(token: str) -> bool {
+    let body = token.clone()
+    if body.starts_with("+") || body.starts_with("-") {
+        body = body[1..body.len()].clone()
+    }
+    if body == "inf" || body == "nan" {
+        return true
+    }
+    // Split exponent.
+    let mantissa = body.clone()
+    let exponent = ""
+    let has_exponent = false
+    let i: u64 = 0
+    while (i < body.len()) {
+        let b = body.byte(i)
+        if b == 101 || b == 69 {
+            if has_exponent {
+                return false
+            }
+            has_exponent = true
+            mantissa = body[0..i].clone()
+            exponent = body[i + 1..body.len()].clone()
+        }
+        i += 1
+    }
+    if has_exponent {
+        let exp_digits = exponent.clone()
+        if exp_digits.starts_with("+") || exp_digits.starts_with("-") {
+            exp_digits = exp_digits[1..exp_digits.len()].clone()
+        }
+        if toml_digit_run_ok(exp_digits, 10) == false {
+            return false
+        }
+    }
+    let whole = mantissa.clone()
+    let frac = ""
+    let has_frac = false
+    let j: u64 = 0
+    while (j < mantissa.len()) {
+        if mantissa.byte(j) == 46 {
+            if has_frac {
+                return false
+            }
+            has_frac = true
+            whole = mantissa[0..j].clone()
+            frac = mantissa[j + 1..mantissa.len()].clone()
+        }
+        j += 1
+    }
+    if has_frac == false && has_exponent == false {
+        return false
+    }
+    if toml_digit_run_ok(whole, 10) == false {
+        return false
+    }
+    let whole_digits = toml_strip_underscores(whole)
+    if whole_digits.len() > 1 && whole_digits.starts_with("0") {
+        return false
+    }
+    if has_frac && toml_digit_run_ok(frac, 10) == false {
+        return false
+    }
+    true
+}
+
+fn toml_time_ok(text: str) -> bool {
+    // HH:MM:SS with optional fractional seconds.
+    if text.len() < 8 || text.byte(2) != 58 || text.byte(5) != 58 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < 8) {
+        if i != 2 && i != 5 {
+            let b = text.byte(i)
+            if b < 48 || b > 57 {
+                return false
+            }
+        }
+        i += 1
+    }
+    if parse_date_part(text, 0, 2) > 23 || parse_date_part(text, 3, 2) > 59 || parse_date_part(text, 6, 2) > 59 {
+        return false
+    }
+    if text.len() == 8 {
+        return true
+    }
+    if text.byte(8) != 46 || text.len() == 9 {
+        return false
+    }
+    let j: u64 = 9
+    while (j < text.len()) {
+        let b = text.byte(j)
+        if b < 48 || b > 57 {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+// Shape check only; calendar/clock validity is checked too.
+fn toml_is_datetime_token(token: str) -> bool {
+    if toml_time_ok(token) {
+        return true
+    }
+    if token.len() == 10 {
+        return valid_date(token)
+    }
+    if token.len() > 19 && valid_date(token[0..10].clone()) {
+        let sep = token.byte(10)
+        if sep != 84 && sep != 116 && sep != 32 {
+            return false
+        }
+        let rest = token[11..token.len()].clone()
+        if toml_time_ok(rest) {
+            return true
+        }
+        // Offset suffix: Z/z or +/-HH:MM after the time.
+        let last = rest.byte(rest.len() - 1)
+        if (last == 90 || last == 122) && toml_time_ok(rest[0..rest.len() - 1].clone()) {
+            return true
+        }
+        if rest.len() > 6 {
+            let sign_at = rest.len() - 6
+            let sign = rest.byte(sign_at)
+            if (sign == 43 || sign == 45) && rest.byte(sign_at + 3) == 58 &&
+                toml_time_ok(rest[0..sign_at].clone()) {
+                let oh = parse_date_part(rest, sign_at + 1, 2)
+                let om = parse_date_part(rest, sign_at + 4, 2)
+                let digits_ok = true
+                let i: u64 = 0
+                while (i < 6) {
+                    if i != 0 && i != 3 {
+                        let b = rest.byte(sign_at + i)
+                        if b < 48 || b > 57 {
+                            digits_ok = false
+                        }
+                    }
+                    i += 1
+                }
+                return digits_ok && oh <= 23 && om <= 59
+            }
+        }
+    }
+    false
+}
+
+fn toml_looks_like_datetime(token: str) -> bool {
+    // Date/time-shaped but invalid (2026-02-30, 25:00:00) gets a
+    // datetime error, not a generic invalid-value error.
+    if token.len() >= 8 && token.byte(2) == 58 && token.byte(5) == 58 {
+        return true
+    }
+    token.len() >= 10 && token.byte(4) == 45 && token.byte(7) == 45
+}
+
+// Bare (unquoted) value: boolean, number, or datetime.
+fn toml_parse_bare(mut p: TomlParser) -> TomlValue {
+    let start_line = p.line
+    let start = p.pos
+    while (p.pos < p.text.len()) {
+        let b = p.text.byte(p.pos).to_i64()
+        let token_byte = toml_is_bare_key_byte(b) || b == 43 || b == 46 || b == 58
+        if token_byte == false {
+            break
+        }
+        p.pos += 1
+    }
+    let token = p.text[start..p.pos].clone()
+    // Datetime with a space instead of 'T': 2026-01-01 00:00:00
+    if token.len() == 10 && valid_date(token) && toml_peek(p) == 32 &&
+        toml_peek_at(p, 3) == 58 {
+        let save = p.pos
+        p.pos += 1
+        let time_start = p.pos
+        while (p.pos < p.text.len()) {
+            let b = p.text.byte(p.pos).to_i64()
+            let token_byte = toml_is_bare_key_byte(b) || b == 43 || b == 46 || b == 58
+            if token_byte == false {
+                break
+            }
+            p.pos += 1
+        }
+        let joined = "${token} ${p.text[time_start..p.pos].clone()}"
+        if toml_is_datetime_token(joined) {
+            return toml_val("datetime", joined, start_line)
+        }
+        p.pos = save
+    }
+    if token.len() == 0 {
+        toml_fail(mut p, "expected a value")
+        return toml_val("error", "", start_line)
+    }
+    if token == "true" || token == "false" {
+        return toml_val("bool", token, start_line)
+    }
+    if toml_is_datetime_token(token) {
+        return toml_val("datetime", token, start_line)
+    }
+    if toml_looks_like_datetime(token) {
+        toml_fail(mut p, "invalid date/time value '${token}'")
+        return toml_val("error", "", start_line)
+    }
+    if toml_is_int_token(token) {
+        let magnitude = toml_int_magnitude(token)
+        let limit: u64 = if token.starts_with("-") { 9223372036854775808 } else { 9223372036854775807 }
+        if magnitude > limit {
+            toml_fail(mut p, "integer '${token}' is out of range")
+            return toml_val("error", "", start_line)
+        }
+        return toml_val("int", token, start_line)
+    }
+    if toml_is_float_token(token) {
+        return toml_val("float", token, start_line)
+    }
+    toml_fail(mut p, "invalid value '${token}'")
+    toml_val("error", "", start_line)
+}
+
+fn toml_find(table: TomlValue, key: str) -> Option<u64> {
+    let i: u64 = 0
+    while (i < table.keys.len()) {
+        let entry = table.keys.get_view(i)
+        if entry is .Some(k) {
+            if k == key {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+// Insert a dotted key into a table (document or inline).
+fn toml_insert(mut table: TomlValue, path: Vec<str>, at: u64, move value: TomlValue, mut p: TomlParser) -> bool {
+    let key_opt = path.get_view(at)
+    if key_opt is .None {
+        return toml_fail(mut p, "expected a key")
+    }
+    let key = ""
+    if key_opt is .Some(k) {
+        key = k.to_owned()
+    }
+    let existing = toml_find(table, key)
+    if at + 1 >= path.len() {
+        if existing is .Some(_) {
+            return toml_fail(mut p, "duplicate key '${key}'; first value kept")
+        }
+        table.keys.push(key)
+        table.items.push(value)
+        return true
+    }
+    if existing is .None {
+        let child = toml_val("table", "", value.line)
+        child.defined = true
+        table.keys.push(key.clone())
+        table.items.push(child)
+        existing = .Some(table.keys.len() - 1)
+    }
+    if existing is .Some(idx) {
+        let child_kind = ""
+        let child_opt = table.items.get_view(idx)
+        if child_opt is .Some(child) {
+            child_kind = child.kind.clone()
+        }
+        if child_kind != "table" {
+            return toml_fail(mut p, "key '${key}' conflicts with an earlier ${toml_kind_name(child_kind)} value")
+        }
+        return toml_insert(mut table.items[idx], path, at + 1, move value, mut p)
+    }
+    false
+}
+
+fn toml_parse_value(mut p: TomlParser) -> TomlValue {
+    let b = toml_peek(p)
+    if b == 34 || b == 39 {
+        return toml_parse_string(mut p)
+    }
+    if b == 91 || b == 123 {
+        if p.depth >= 100 {
+            toml_fail(mut p, "value nested too deeply")
+            return toml_val("error", "", p.line)
+        }
+        p.depth += 1
+        let value = if b == 91 { toml_parse_array(mut p) } else { toml_parse_inline(mut p) }
+        p.depth -= 1
+        return value
+    }
+    toml_parse_bare(mut p)
+}
+
+fn toml_parse_array(mut p: TomlParser) -> TomlValue {
+    let start_line = p.line
+    let array = toml_val("array", "", start_line)
+    toml_advance(mut p)
+    while (true) {
+        if toml_skip_space(mut p) == false {
+            return toml_val("error", "", start_line)
+        }
+        if toml_peek(p) == 93 {
+            toml_advance(mut p)
+            return array
+        }
+        if toml_peek(p) == -1 {
+            toml_fail(mut p, "unterminated array")
+            return toml_val("error", "", start_line)
+        }
+        let item = toml_parse_value(mut p)
+        if item.kind == "error" {
+            return item
+        }
+        array.items.push(item)
+        if toml_skip_space(mut p) == false {
+            return toml_val("error", "", start_line)
+        }
+        if toml_peek(p) == 44 {
+            toml_advance(mut p)
+            continue
+        }
+        if toml_peek(p) == 93 {
+            toml_advance(mut p)
+            return array
+        }
+        toml_fail(mut p, "expected ',' or ']' in array")
+        return toml_val("error", "", start_line)
+    }
+    array
+}
+
+fn toml_parse_inline(mut p: TomlParser) -> TomlValue {
+    let start_line = p.line
+    let table = toml_val("inline", "", start_line)
+    table.defined = true
+    toml_advance(mut p)
+    while (true) {
+        if toml_skip_space(mut p) == false {
+            return toml_val("error", "", start_line)
+        }
+        if toml_peek(p) == 125 {
+            toml_advance(mut p)
+            return table
+        }
+        if toml_peek(p) == -1 {
+            toml_fail(mut p, "unterminated inline table")
+            return toml_val("error", "", start_line)
+        }
+        let path = toml_parse_keypath(mut p)
+        if path.len() == 0 {
+            return toml_val("error", "", start_line)
+        }
+        toml_skip_ws(mut p)
+        if toml_peek(p) != 61 {
+            toml_fail(mut p, "expected '=' after key '${toml_path_text(path)}'")
+            return toml_val("error", "", start_line)
+        }
+        toml_advance(mut p)
+        toml_skip_ws(mut p)
+        let value = toml_parse_value(mut p)
+        if value.kind == "error" {
+            return value
+        }
+        if toml_insert(mut table, path, 0, move value, mut p) == false {
+            return toml_val("error", "", start_line)
+        }
+        if toml_skip_space(mut p) == false {
+            return toml_val("error", "", start_line)
+        }
+        if toml_peek(p) == 44 {
+            toml_advance(mut p)
+            continue
+        }
+        if toml_peek(p) == 125 {
+            toml_advance(mut p)
+            return table
+        }
+        toml_fail(mut p, "expected ',' or '}' in inline table")
+        return toml_val("error", "", start_line)
+    }
+    table
+}
+
+// Open a [table] or [[array-of-tables]] header at path.
+fn toml_open_header(mut table: TomlValue, path: Vec<str>, at: u64, is_aot: bool, mut p: TomlParser) -> bool {
+    let key_opt = path.get_view(at)
+    if key_opt is .None {
+        return toml_fail(mut p, "expected a table name")
+    }
+    let key = ""
+    if key_opt is .Some(k) {
+        key = k.to_owned()
+    }
+    let existing = toml_find(table, key)
+    if at + 1 < path.len() {
+        if existing is .None {
+            table.keys.push(key.clone())
+            table.items.push(toml_val("table", "", p.line))
+            existing = .Some(table.keys.len() - 1)
+        }
+        if existing is .Some(idx) {
+            let child_kind = ""
+            let child_opt = table.items.get_view(idx)
+            if child_opt is .Some(child) {
+                child_kind = child.kind.clone()
+            }
+            if child_kind == "table" {
+                return toml_open_header(mut table.items[idx], path, at + 1, is_aot, mut p)
+            }
+            if child_kind == "aot" {
+                let last: u64 = 0
+                let aot_opt = table.items.get_view(idx)
+                if aot_opt is .Some(aot) {
+                    last = aot.items.len() - 1
+                }
+                return toml_open_header(mut table.items[idx].items[last], path, at + 1, is_aot, mut p)
+            }
+            return toml_fail(mut p, "table '${toml_path_text(path)}' conflicts with an earlier ${toml_kind_name(child_kind)} value")
+        }
+        return false
+    }
+    if is_aot {
+        if existing is .None {
+            let aot = toml_val("aot", "", p.line)
+            aot.defined = true
+            let row = toml_val("table", "", p.line)
+            row.defined = true
+            aot.items.push(row)
+            table.keys.push(key)
+            table.items.push(aot)
+            return true
+        }
+        if existing is .Some(idx) {
+            let child_kind = ""
+            let child_opt = table.items.get_view(idx)
+            if child_opt is .Some(child) {
+                child_kind = child.kind.clone()
+            }
+            if child_kind != "aot" {
+                return toml_fail(mut p, "[[${toml_path_text(path)}]] conflicts with an earlier ${toml_kind_name(child_kind)} value")
+            }
+            let row = toml_val("table", "", p.line)
+            row.defined = true
+            table.items[idx].items.push(row)
+            return true
+        }
+        return false
+    }
+    if existing is .None {
+        let child = toml_val("table", "", p.line)
+        child.defined = true
+        table.keys.push(key)
+        table.items.push(child)
+        return true
+    }
+    if existing is .Some(idx) {
+        let child_kind = ""
+        let child_defined = false
+        let child_opt = table.items.get_view(idx)
+        if child_opt is .Some(child) {
+            child_kind = child.kind.clone()
+            child_defined = child.defined
+        }
+        if child_kind == "table" && child_defined == false {
+            table.items[idx].defined = true
+            return true
+        }
+        return toml_fail(mut p, "duplicate table [${toml_path_text(path)}]; first table kept")
+    }
+    false
+}
+
+// Insert a key/value under the current header context path.
+fn toml_insert_at(mut table: TomlValue, context: Vec<str>, at: u64, path: Vec<str>, move value: TomlValue, mut p: TomlParser) -> bool {
+    if at >= context.len() {
+        return toml_insert(mut table, path, 0, move value, mut p)
+    }
+    let key_opt = context.get_view(at)
+    if key_opt is .None {
+        return toml_fail(mut p, "internal table path error")
+    }
+    let key = ""
+    if key_opt is .Some(k) {
+        key = k.to_owned()
+    }
+    let existing = toml_find(table, key)
+    if existing is .Some(idx) {
+        let child_kind = ""
+        let child_opt = table.items.get_view(idx)
+        if child_opt is .Some(child) {
+            child_kind = child.kind.clone()
+        }
+        if child_kind == "aot" {
+            let last: u64 = 0
+            let aot_opt = table.items.get_view(idx)
+            if aot_opt is .Some(aot) {
+                last = aot.items.len() - 1
+            }
+            return toml_insert_at(mut table.items[idx].items[last], context, at + 1, path, move value, mut p)
+        }
+        return toml_insert_at(mut table.items[idx], context, at + 1, path, move value, mut p)
+    }
+    toml_fail(mut p, "internal table path error")
+}
+
+// Mark the table at context (or the last array-of-tables row)
+// bad after a syntax error inside it.
+fn toml_mark_bad(mut table: TomlValue, context: Vec<str>, at: u64) {
+    if at >= context.len() {
+        table.bad = true
+        return
+    }
+    let key_opt = context.get_view(at)
+    if key_opt is .Some(k) {
+        let existing = toml_find(table, k.to_owned())
+        if existing is .Some(idx) {
+            let child_kind = ""
+            let child_opt = table.items.get_view(idx)
+            if child_opt is .Some(child) {
+                child_kind = child.kind.clone()
+            }
+            if child_kind == "aot" && at + 1 >= context.len() {
+                let last: u64 = 0
+                let aot_opt = table.items.get_view(idx)
+                if aot_opt is .Some(aot) {
+                    last = aot.items.len() - 1
+                }
+                table.items[idx].items[last].bad = true
+                return
+            }
+            if child_kind == "aot" {
+                let last: u64 = 0
+                let aot_opt = table.items.get_view(idx)
+                if aot_opt is .Some(aot) {
+                    last = aot.items.len() - 1
+                }
+                toml_mark_bad(mut table.items[idx].items[last], context, at + 1)
+                return
+            }
+            toml_mark_bad(mut table.items[idx], context, at + 1)
+        }
+    }
+}
+
+fn toml_parse_document(text: str) -> TomlDoc {
+    let root = toml_val("table", "", 1)
+    root.defined = true
+    let warnings: Vec<str> = []
+    let p = TomlParser { text: text.clone(), pos: 0, line: 1, error: "", depth: 0 }
+    // Optional UTF-8 BOM.
+    if p.text.len() >= 3 && p.text.byte(0) == 239 && p.text.byte(1) == 187 && p.text.byte(2) == 191 {
+        p.pos = 3
+    }
+    let context: Vec<str> = []
+    let context_bad = false
+    while (true) {
+        if toml_skip_space(mut p) == false {
+            warnings.push(p.error.clone())
+            toml_recover_line(mut p)
+            continue
+        }
+        if p.pos >= p.text.len() {
+            break
+        }
+        if toml_peek(p) == 91 {
+            let is_aot = toml_peek_at(p, 1) == 91
+            p.pos += if is_aot { 2 } else { 1 }
+            let path = toml_parse_keypath(mut p)
+            let ok = path.len() > 0
+            if ok {
+                toml_skip_ws(mut p)
+                if is_aot {
+                    if toml_peek(p) == 93 && toml_peek_at(p, 1) == 93 {
+                        p.pos += 2
+                    } else {
+                        ok = toml_fail(mut p, "expected ']]' to close array-of-tables header")
+                    }
+                } else if toml_peek(p) == 93 {
+                    toml_advance(mut p)
+                } else {
+                    ok = toml_fail(mut p, "expected ']' to close table header")
+                }
+            }
+            if ok && toml_expect_line_end(mut p, "table header") == false {
+                ok = false
+            }
+            if ok && toml_open_header(mut root, path, 0, is_aot, mut p) == false {
+                ok = false
+            }
+            if ok {
+                context = path
+                context_bad = false
+            } else {
+                warnings.push(p.error.clone())
+                context_bad = true
+                toml_recover_line(mut p)
+            }
+        } else {
+            let path = toml_parse_keypath(mut p)
+            let ok = path.len() > 0
+            let value = toml_val("error", "", p.line)
+            if ok {
+                toml_skip_ws(mut p)
+                if toml_peek(p) != 61 {
+                    ok = toml_fail(mut p, "expected '=' after key '${toml_path_text(path)}'")
+                } else {
+                    toml_advance(mut p)
+                    toml_skip_ws(mut p)
+                    value = toml_parse_value(mut p)
+                    if value.kind == "error" {
+                        ok = false
                     }
                 }
-                current = empty_price()
-                seen_keys = []
-                in_block = true
-                row_bad = false
-            } else if line.starts_with("[") {
-                warnings.push("prices.toml line ${i + 1}: expected [[price]] block header, got '${line}'; block ignored")
-                in_block = false
-                row_bad = true
-            } else if line.len() > 0 && line.byte(0) != 35 {
-                if in_block == false {
-                    warnings.push("prices.toml line ${i + 1}: key outside a [[price]] block ignored: ${line}")
-                } else {
-                    let eq = try line.find("=")
-                    if eq is .Err(_) {
-                        warnings.push("prices.toml line ${i + 1}: not a key = value line ignored: ${line}")
-                    } else if eq is .Ok(at) {
-                        let key = line[0..at].trim()
-                        let duplicate = false
-                        let k: u64 = 0
-                        while (k < seen_keys.len()) {
-                            let prev = seen_keys.get_view(k)
-                            if prev is .Some(p) {
-                                if p == key {
-                                    duplicate = true
-                                }
-                            }
-                            k += 1
-                        }
-                        if duplicate {
-                            warnings.push("prices.toml line ${i + 1}: duplicate key '${key}' in one [[price]] block; first value kept")
+            }
+            if ok && toml_expect_line_end(mut p, "value") == false {
+                ok = false
+            }
+            if ok == false {
+                warnings.push(p.error.clone())
+                if context_bad == false && context.len() > 0 {
+                    toml_mark_bad(mut root, context, 0)
+                }
+                toml_recover_line(mut p)
+            } else if context_bad == false {
+                if toml_insert_at(mut root, context, 0, path, move value, mut p) == false {
+                    warnings.push(p.error.clone())
+                    p.error = ""
+                }
+            }
+        }
+    }
+    TomlDoc { root: root, warnings: warnings }
+}
+
+fn toml_amount_value(token: str) -> IntField {
+    let magnitude = toml_int_magnitude(token)
+    if token.starts_with("-") && magnitude > 0 {
+        return IntField { value: 0, ok: false, present: true }
+    }
+    IntField { value: magnitude, ok: true, present: true }
+}
+
+// effective_from as a TOML date/datetime: the calendar date it
+// names (offset datetimes converted to UTC first).
+fn toml_date_value(token: str) -> str {
+    if token.len() == 10 {
+        return token.clone()
+    }
+    if token.len() > 19 {
+        let normalized = "${token[0..10].clone()}T${token[11..token.len()].clone()}"
+        if normalized.ends_with("z") {
+            normalized = "${normalized[0..normalized.len() - 1].clone()}Z"
+        }
+        return stamp_local_date(normalized, 0)
+    }
+    ""
+}
+
+fn toml_clone(value: TomlValue) -> TomlValue {
+    let out = toml_val(value.kind, value.text, value.line)
+    out.defined = value.defined
+    out.bad = value.bad
+    let i: u64 = 0
+    while (i < value.keys.len()) {
+        let key = value.keys.get_view(i)
+        if key is .Some(k) {
+            out.keys.push(k.to_owned())
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while (j < value.items.len()) {
+        let item = value.items.get_view(j)
+        if item is .Some(child) {
+            out.items.push(toml_clone(child))
+        }
+        j += 1
+    }
+    out
+}
+
+fn price_row_from_table(table: TomlValue, mut prices: Vec<Price>, mut warnings: Vec<str>) {
+    if table.bad {
+        return
+    }
+    let current = empty_price()
+    let row_bad = false
+    let i: u64 = 0
+    while (i < table.keys.len()) {
+        let key_opt = table.keys.get_view(i)
+        let item_opt = table.items.get_view(i)
+        if key_opt is .Some(key_view) {
+            if item_opt is .Some(item) {
+                let key = key_view.to_owned()
+                if key == "model" || key == "source" {
+                    if item.kind == "string" {
+                        if key == "model" {
+                            current.model = item.text.clone()
                         } else {
-                            seen_keys.push(key.clone())
-                            if key == "model" {
-                                current.model = toml_string(line)
-                            } else if key == "effective_from" {
-                                current.effective_from = toml_string(line)
-                            } else if key == "source" {
-                                current.source = toml_string(line)
-                            } else if key == "input_micro_usd_per_1m" || key == "cache_write_5m_micro_usd_per_1m" || key == "cache_write_1h_micro_usd_per_1m" || key == "cache_read_micro_usd_per_1m" || key == "output_micro_usd_per_1m" {
-                                let field = toml_amount(line)
-                                if field.ok == false {
-                                    warnings.push("price amount is not a non-negative integer: ${line}; row ignored")
-                                    row_bad = true
-                                } else if key == "input_micro_usd_per_1m" {
-                                    current.input = field.value
-                                    current.present_mask = current.present_mask | 1
-                                } else if key == "cache_write_5m_micro_usd_per_1m" {
-                                    current.cache_write_5m = field.value
-                                    current.present_mask = current.present_mask | 2
-                                } else if key == "cache_write_1h_micro_usd_per_1m" {
-                                    current.cache_write_1h = field.value
-                                    current.present_mask = current.present_mask | 4
-                                } else if key == "cache_read_micro_usd_per_1m" {
-                                    current.cache_read = field.value
-                                    current.present_mask = current.present_mask | 8
-                                } else {
-                                    current.output = field.value
-                                    current.present_mask = current.present_mask | 16
-                                }
-                            } else {
-                                warnings.push("prices.toml line ${i + 1}: unknown price key '${key}' ignored (keys must match exactly)")
-                            }
+                            current.source = item.text.clone()
+                        }
+                    } else {
+                        warnings.push("prices.toml line ${item.line}: price field '${key}' must be a string, got ${toml_kind_name(item.kind)}; row ignored")
+                        row_bad = true
+                    }
+                } else if key == "effective_from" {
+                    if item.kind == "string" {
+                        current.effective_from = item.text.clone()
+                    } else if item.kind == "datetime" {
+                        current.effective_from = toml_date_value(item.text.clone())
+                        if current.effective_from.len() == 0 {
+                            warnings.push("prices.toml line ${item.line}: effective_from '${item.text}' is not a usable date; row ignored")
+                            row_bad = true
+                        }
+                    } else {
+                        warnings.push("prices.toml line ${item.line}: price field 'effective_from' must be a date string or TOML date, got ${toml_kind_name(item.kind)}; row ignored")
+                        row_bad = true
+                    }
+                } else if key == "input_micro_usd_per_1m" || key == "cache_write_5m_micro_usd_per_1m" || key == "cache_write_1h_micro_usd_per_1m" || key == "cache_read_micro_usd_per_1m" || key == "output_micro_usd_per_1m" {
+                    if item.kind != "int" {
+                        warnings.push("prices.toml line ${item.line}: price amount '${key}' must be an integer (micro-USD per 1M tokens), got ${toml_kind_name(item.kind)}; row ignored")
+                        row_bad = true
+                    } else {
+                        let field = toml_amount_value(item.text.clone())
+                        if field.ok == false {
+                            warnings.push("prices.toml line ${item.line}: price amount '${key}' must not be negative, got ${item.text}; row ignored")
+                            row_bad = true
+                        } else if key == "input_micro_usd_per_1m" {
+                            current.input = field.value
+                            current.present_mask = current.present_mask | 1
+                        } else if key == "cache_write_5m_micro_usd_per_1m" {
+                            current.cache_write_5m = field.value
+                            current.present_mask = current.present_mask | 2
+                        } else if key == "cache_write_1h_micro_usd_per_1m" {
+                            current.cache_write_1h = field.value
+                            current.present_mask = current.present_mask | 4
+                        } else if key == "cache_read_micro_usd_per_1m" {
+                            current.cache_read = field.value
+                            current.present_mask = current.present_mask | 8
+                        } else {
+                            current.output = field.value
+                            current.present_mask = current.present_mask | 16
                         }
                     }
+                } else {
+                    warnings.push("prices.toml line ${item.line}: unknown price key '${key}' ignored (keys must match exactly)")
                 }
             }
         }
         i += 1
     }
-    if in_block && row_bad == false {
-        let warning = price_row_warning(current, prices)
-        if warning.len() > 0 {
-            warnings.push(warning)
-        } else {
-            if current.present_mask != 31 {
-                warnings.push("price row for ${current.model} effective ${current.effective_from} is missing amount field(s): ${price_missing_field_names(current.present_mask)}; cost for token classes without a price is reported unknown, not zero")
-            }
-            prices.push(current)
-        }
+    if row_bad {
+        return
     }
-    PriceTable { prices: prices, warnings: warnings }
+    let warning = price_row_warning(current, prices)
+    if warning.len() > 0 {
+        warnings.push(warning)
+        return
+    }
+    if current.present_mask != 31 {
+        warnings.push("price row for ${current.model} effective ${current.effective_from} is missing amount field(s): ${price_missing_field_names(current.present_mask)}; cost for token classes without a price is reported unknown, not zero")
+    }
+    prices.push(current)
 }
 
-fn toml_amount(line: str) -> IntField {
-    let eq = try line.find("=")
-    if eq is .Ok(at) {
-        let value = line[at + 1..line.len()].trim()
-        if value.len() == 0 {
-            return IntField { value: 0, ok: false, present: true }
-        }
-        let parsed: Option<u64> = try std.num.parse_u64(value)
-        if parsed is .Some(n) {
-            // parse_u64 must have consumed digits only; reject
-            // floats/exponents/signs it might tolerate.
-            let i: u64 = 0
-            while (i < value.len()) {
-                let b = value.byte(i)
-                if b < 48 || b > 57 {
-                    return IntField { value: 0, ok: false, present: true }
+// Parse prices.toml. Schema: spec 25.4, in any common TOML
+// shape (see the parser note above). Validation (BW2-06,
+// re-audit 3, item 4): rows need a model and a valid
+// effective_from; negative/float/string amounts, duplicate
+// model+date rows, unknown or prefix-matched keys, duplicate
+// keys/tables, and rows missing amount fields all warn instead
+// of silently zeroing or overwriting. A missing amount field is
+// not a zero price: cost for that class is unknown.
+pub fn parse_prices_checked(text: str) -> PriceTable {
+    let doc = toml_parse_document(text)
+    let prices: Vec<Price> = []
+    let warnings = doc.warnings
+    let i: u64 = 0
+    while (i < doc.root.keys.len()) {
+        let key_opt = doc.root.keys.get_view(i)
+        let item_opt = doc.root.items.get_view(i)
+        if key_opt is .Some(key_view) {
+            if item_opt is .Some(item) {
+                let key = key_view.to_owned()
+                if key != "price" {
+                    warnings.push("prices.toml line ${item.line}: unknown top-level key '${key}' ignored (only price rows are read)")
+                } else if item.kind == "aot" || item.kind == "array" {
+                    if item.items.len() == 0 {
+                        warnings.push("prices.toml line ${item.line}: price array is empty; no price rows read")
+                    }
+                    let j: u64 = 0
+                    while (j < item.items.len()) {
+                        let row_opt = item.items.get_view(j)
+                        if row_opt is .Some(row) {
+                            if row.kind == "table" || row.kind == "inline" {
+                                let row_table = toml_clone(row)
+                                price_row_from_table(row_table, mut prices, mut warnings)
+                            } else {
+                                warnings.push("prices.toml line ${row.line}: price entry ${j + 1} must be a table, got ${toml_kind_name(row.kind)}; entry ignored")
+                            }
+                        }
+                        j += 1
+                    }
+                } else if item.kind == "table" || item.kind == "inline" {
+                    let row_table = toml_clone(item)
+                    price_row_from_table(row_table, mut prices, mut warnings)
+                } else {
+                    warnings.push("prices.toml line ${item.line}: 'price' must be a table or an array of tables, got ${toml_kind_name(item.kind)}; ignored")
                 }
-                i += 1
             }
-            return IntField { value: n, ok: true, present: true }
         }
+        i += 1
     }
-    IntField { value: 0, ok: false, present: true }
+    PriceTable { prices: prices, warnings: warnings }
 }
 
 priv fn parse_prices(text: str) -> Vec<Price> {
     parse_prices_checked(text).prices
 }
 
-// Latest price row effective on or before today ("YYYY-MM-DD").
-pub fn price_for(prices: Vec<Price>, model: str, today: str) -> Option<Price> {
+// Latest price row effective on or before the given date
+// ("YYYY-MM-DD") — for repricing, that date is the usage date,
+// not today. An empty/invalid date matches nothing.
+pub fn price_for(prices: Vec<Price>, model: str, date: str) -> Option<Price> {
+    if valid_date(date) == false {
+        return .None
+    }
     let best = empty_price()
     let found = false
     let i: u64 = 0
     while (i < prices.len()) {
         let entry = prices.get_view(i)
         if entry is .Some(p) {
-            if p.model == model && p.effective_from <= today {
+            if p.model == model && p.effective_from <= date {
                 if found == false || p.effective_from >= best.effective_from {
                     best = Price {
                         model: p.model.clone(), effective_from: p.effective_from.clone(),
@@ -863,13 +2116,160 @@ pub fn price_for(prices: Vec<Price>, model: str, today: str) -> Option<Price> {
     .None
 }
 
-// Integer micro-USD, half-up once at the total. Unsplit cache write
-// is priced at the 5m rate; the caller labels that assumption.
-pub fn cost_micro_usd(u: Usage, p: Price) -> u64 {
-    let numerator = sat_add(
+// Exact cost numerator: sum of tokens * micro-USD-per-1M over
+// classes, saturating. Divide by 1M (half-up) once at the total
+// so per-date buckets do not accumulate rounding. Unsplit cache
+// write is priced at the 5m rate; the caller labels that.
+pub fn cost_numerator(u: Usage, p: Price) -> u64 {
+    sat_add(
         sat_add(sat_mul(u.input, p.input), sat_mul(sat_add(u.cache_write_5m, u.cache_write_unsplit), p.cache_write_5m)),
         sat_add(sat_mul(u.cache_write_1h, p.cache_write_1h), sat_add(sat_mul(u.cache_read, p.cache_read), sat_mul(u.output, p.output))))
-    sat_add(numerator, 500000) / 1000000
+}
+
+// Integer micro-USD, half-up once at the total.
+priv fn cost_micro_usd(u: Usage, p: Price) -> u64 {
+    sat_add(cost_numerator(u, p), 500000) / 1000000
+}
+
+pub struct ModelCost {
+    // Cost of the priced buckets only. When priced is false this
+    // is a partial sum, never a total to present as the model's
+    // cost; reason says which usage could not be priced and why.
+    pub micro_usd: u64
+    pub priced: bool
+    pub reason: str
+    // Distinct price rows actually applied, oldest first.
+    pub rows: Vec<Price>
+}
+
+fn clone_usage(u: Usage) -> Usage {
+    Usage { model: u.model.clone(), input: u.input, cache_write_5m: u.cache_write_5m, cache_write_1h: u.cache_write_1h, cache_write_unsplit: u.cache_write_unsplit, cache_read: u.cache_read, output: u.output, responses: u.responses }
+}
+
+fn clone_price(p: Price) -> Price {
+    Price { model: p.model.clone(), effective_from: p.effective_from.clone(), source: p.source.clone(), input: p.input, cache_write_5m: p.cache_write_5m, cache_write_1h: p.cache_write_1h, cache_read: p.cache_read, output: p.output, present_mask: p.present_mask }
+}
+
+// Price one model bucket by bucket: each dated bucket uses the
+// latest row effective on or before its own usage date. today
+// ("" if unknown) only guards against future-dated usage being
+// priced by a future row; it never selects the row. Undated
+// usage, usage before the first row, a row missing an amount for
+// a used class, and future usage are unpriced with a reason.
+pub fn model_cost(totals: Totals, prices: Vec<Price>, model: str, today: str) -> ModelCost {
+    let numerator: u64 = 0
+    let reasons: Vec<str> = []
+    let rows: Vec<Price> = []
+    // Distinct usage dates for this model, oldest first ("" first).
+    let dates: Vec<str> = []
+    let i: u64 = 0
+    while (i < totals.dated.len()) {
+        let entry = totals.dated.get_view(i)
+        if entry is .Some(d) {
+            if d.usage.model == model {
+                let seen_date = false
+                let j: u64 = 0
+                while (j < dates.len()) {
+                    let prev = dates.get_view(j)
+                    if prev is .Some(p) {
+                        if p == d.date {
+                            seen_date = true
+                        }
+                    }
+                    j += 1
+                }
+                if seen_date == false {
+                    dates.push(d.date.clone())
+                }
+            }
+        }
+        i += 1
+    }
+    dates.sort()
+    if dates.len() == 0 {
+        reasons.push("no dated usage recorded for this model")
+    }
+    let di: u64 = 0
+    while (di < dates.len()) {
+        let date_opt = dates.get_view(di)
+        if date_opt is .Some(date_view) {
+            let date = date_view.to_owned()
+            let k: u64 = 0
+            while (k < totals.dated.len()) {
+                let entry = totals.dated.get_view(k)
+                if entry is .Some(d) {
+                    if d.usage.model == model && d.date == date {
+                        let usage = clone_usage(d.usage)
+                        if date.len() == 0 {
+                            push_reason(mut reasons, "usage without a timestamp cannot be priced by date")
+                        } else if valid_date(today) && date > today {
+                            push_reason(mut reasons, "usage dated ${date} is in the future")
+                        } else {
+                            let price_opt = price_for(prices, model, date)
+                            if price_opt is .None {
+                                push_reason(mut reasons, "no price row effective on or before usage date ${date}")
+                            } else if price_opt is .Some(price) {
+                                let missing = price_missing_classes(price, usage)
+                                if missing.len() > 0 {
+                                    push_reason(mut reasons, "price row effective ${price.effective_from} for usage date ${date} has no amount for ${missing}")
+                                } else {
+                                    numerator = sat_add(numerator, cost_numerator(usage, price))
+                                    let row_seen = false
+                                    let r: u64 = 0
+                                    while (r < rows.len()) {
+                                        let prev = rows.get_view(r)
+                                        if prev is .Some(p) {
+                                            if p.effective_from == price.effective_from {
+                                                row_seen = true
+                                            }
+                                        }
+                                        r += 1
+                                    }
+                                    if row_seen == false {
+                                        rows.push(clone_price(price))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                k += 1
+            }
+        }
+        di += 1
+    }
+    let reason = ""
+    let ri: u64 = 0
+    while (ri < reasons.len()) {
+        let entry = reasons.get_view(ri)
+        if entry is .Some(text) {
+            if reason.len() > 0 {
+                reason = "${reason}; "
+            }
+            reason = "${reason}${text}"
+        }
+        ri += 1
+    }
+    ModelCost {
+        micro_usd: sat_add(numerator, 500000) / 1000000,
+        priced: reasons.len() == 0,
+        reason: reason,
+        rows: rows,
+    }
+}
+
+fn push_reason(mut reasons: Vec<str>, reason: str) {
+    let i: u64 = 0
+    while (i < reasons.len()) {
+        let prev = reasons.get_view(i)
+        if prev is .Some(p) {
+            if p == reason {
+                return
+            }
+        }
+        i += 1
+    }
+    reasons.push(reason.clone())
 }
 
 pub fn format_usd(micro: u64) -> str {
@@ -1106,11 +2506,12 @@ test "reaudit3 report days prices dedupe" {
     if row3 is .Some(p) {
         assert p.model == "a"
     }
-    // [price] wrong shape warns and its keys are not a row
-    let wrong = "[price]\nmodel = \"a\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 100\n"
-    let checked4 = parse_prices_checked(wrong)
-    assert checked4.prices.len() == 0
-    assert checked4.warnings.len() >= 1
+    // [price] single table is one row (item 4: common TOML
+    // shapes); incomplete amounts still warn, not zero.
+    let single = "[price]\nmodel = \"a\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 100\n"
+    let checked4 = parse_prices_checked(single)
+    assert checked4.prices.len() == 1
+    assert checked4.warnings.len() == 1
     // hash dedupe across many ids, duplicates still dropped
     let text = ""
     let i: u64 = 0
@@ -1163,12 +2564,14 @@ test "report tz day boundary" {
 
 pub struct SessionCost {
     pub micro_usd: u64
-    // Models with usage but no usable price row (comma list).
-    // Non-empty means a USD cap cannot be honestly enforced:
-    // part of the spend is unknown, not zero.
+    // Models with usage that could not be priced by usage date
+    // (comma list). Non-empty means a USD cap cannot be honestly
+    // enforced: part of the spend is unknown, not zero.
     pub unpriced_models: str
 }
 
+// Sum of per-model per-usage-date costs. today only guards
+// future-dated usage; rows are selected by usage date.
 pub fn session_cost(totals: Totals, prices: Vec<Price>, today: str) -> SessionCost {
     let micro: u64 = 0
     let unpriced = ""
@@ -1176,16 +2579,9 @@ pub fn session_cost(totals: Totals, prices: Vec<Price>, today: str) -> SessionCo
     while (i < totals.models.len()) {
         let entry = totals.models.get_view(i)
         if entry is .Some(u) {
-            let usage = Usage { model: u.model.clone(), input: u.input, cache_write_5m: u.cache_write_5m, cache_write_1h: u.cache_write_1h, cache_write_unsplit: u.cache_write_unsplit, cache_read: u.cache_read, output: u.output, responses: u.responses }
-            let price_opt = price_for(prices, u.model.clone(), today)
-            let priced = false
-            if price_opt is .Some(price) {
-                if price_missing_classes(price, usage).len() == 0 {
-                    micro = sat_add(micro, cost_micro_usd(usage, price))
-                    priced = true
-                }
-            }
-            if priced == false {
+            let cost = model_cost(totals, prices, u.model.clone(), today)
+            micro = sat_add(micro, cost.micro_usd)
+            if cost.priced == false {
                 if unpriced.len() > 0 {
                     unpriced = "${unpriced},"
                 }
@@ -1198,7 +2594,7 @@ pub fn session_cost(totals: Totals, prices: Vec<Price>, today: str) -> SessionCo
 }
 
 test "session cost unpriced model blocks usd cap" {
-    let text = "{\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}\n{\"message\":{\"id\":\"m2\",\"model\":\"model-b\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}"
+    let text = "{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}\n{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"m2\",\"model\":\"model-b\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}"
     let totals = add_transcript(empty_totals(), text, "")
     let table = "[[price]]\nmodel = \"model-a\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 3000000\ncache_write_5m_micro_usd_per_1m = 0\ncache_write_1h_micro_usd_per_1m = 0\ncache_read_micro_usd_per_1m = 0\noutput_micro_usd_per_1m = 0\n"
     let cost = session_cost(totals, parse_prices(table), "2026-12-28")
@@ -1207,4 +2603,173 @@ test "session cost unpriced model blocks usd cap" {
     let none = session_cost(totals, [], "2026-12-28")
     assert none.micro_usd == 0
     assert none.unpriced_models.len() > 0
+}
+
+test "item4 repricing per usage date not newest row" {
+    // Price drops 2026-02-01. January usage keeps the January
+    // row even when the report runs in March; February usage
+    // takes the new row. The old code priced everything at the
+    // newest row on or before today (2 * $1 = $2 here).
+    let table = "[[price]]\nmodel = \"model-a\"\neffective_from = \"2026-01-01\"\nsource = \"jan\"\ninput_micro_usd_per_1m = 3000000\ncache_write_5m_micro_usd_per_1m = 0\ncache_write_1h_micro_usd_per_1m = 0\ncache_read_micro_usd_per_1m = 0\noutput_micro_usd_per_1m = 0\n[[price]]\nmodel = \"model-a\"\neffective_from = \"2026-02-01\"\nsource = \"feb\"\ninput_micro_usd_per_1m = 1000000\ncache_write_5m_micro_usd_per_1m = 0\ncache_write_1h_micro_usd_per_1m = 0\ncache_read_micro_usd_per_1m = 0\noutput_micro_usd_per_1m = 0\n"
+    let prices = parse_prices(table)
+    let text = "{\"timestamp\":\"2026-01-15T00:00:00Z\",\"message\":{\"id\":\"j1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}\n{\"timestamp\":\"2026-02-15T00:00:00Z\",\"message\":{\"id\":\"f1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}"
+    let totals = add_transcript_until(empty_totals(), text, "", "2026-03-01")
+    let cost = model_cost(totals, prices, "model-a", "2026-03-01")
+    assert cost.priced
+    assert cost.micro_usd == 4000000
+    assert cost.rows.len() == 2
+    let first_row = cost.rows.get_view(0)
+    if first_row is .Some(r) {
+        assert r.effective_from == "2026-01-01"
+        assert r.source == "jan"
+    }
+    // Boundary: usage exactly on effective_from takes the new row.
+    let boundary = add_transcript_until(empty_totals(), "{\"timestamp\":\"2026-02-01T00:00:00Z\",\"message\":{\"id\":\"b1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}", "", "2026-03-01")
+    assert model_cost(boundary, prices, "model-a", "2026-03-01").micro_usd == 1000000
+    // Usage before the first row is unpriced, not backfilled with
+    // the first (or newest) row.
+    let early = add_transcript_until(empty_totals(), "{\"timestamp\":\"2025-12-31T00:00:00Z\",\"message\":{\"id\":\"e1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}", "", "2026-03-01")
+    let early_cost = model_cost(early, prices, "model-a", "2026-03-01")
+    assert early_cost.priced == false
+    assert early_cost.micro_usd == 0
+    assert early_cost.reason.contains("2025-12-31")
+    // Undated usage is unpriced, not priced at today's row.
+    let undated = add_transcript(empty_totals(), "{\"message\":{\"id\":\"u1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}", "")
+    let undated_cost = model_cost(undated, prices, "model-a", "2026-03-01")
+    assert undated_cost.priced == false
+    assert undated_cost.reason.contains("without a timestamp")
+    // A row missing an amount for a class used on that date
+    // leaves that date unpriced even if a later complete row
+    // exists.
+    let partial_table = "[[price]]\nmodel = \"model-a\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 3000000\n[[price]]\nmodel = \"model-a\"\neffective_from = \"2026-02-01\"\ninput_micro_usd_per_1m = 1000000\ncache_write_5m_micro_usd_per_1m = 0\ncache_write_1h_micro_usd_per_1m = 0\ncache_read_micro_usd_per_1m = 0\noutput_micro_usd_per_1m = 5000000\n"
+    let jan_output = add_transcript_until(empty_totals(), "{\"timestamp\":\"2026-01-15T00:00:00Z\",\"message\":{\"id\":\"p1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":0,\"output_tokens\":1000000}}}", "", "2026-03-01")
+    let partial_cost = model_cost(jan_output, parse_prices(partial_table), "model-a", "2026-03-01")
+    assert partial_cost.priced == false
+    assert partial_cost.reason.contains("output")
+    // tz frame decides the usage date at the boundary: 17:30 UTC
+    // on Jan 31 is Feb 1 at UTC+7, so the February row applies.
+    let tz_text = "{\"timestamp\":\"2026-01-31T17:30:00Z\",\"message\":{\"id\":\"t1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}"
+    let tz_totals = add_transcript_until_tz(empty_totals(), tz_text, "", "2026-03-01", 7)
+    assert model_cost(tz_totals, prices, "model-a", "2026-03-01").micro_usd == 1000000
+    let utc_totals = add_transcript_until_tz(empty_totals(), tz_text, "", "2026-03-01", 0)
+    assert model_cost(utc_totals, prices, "model-a", "2026-03-01").micro_usd == 3000000
+}
+
+test "item4 prices toml common syntax" {
+    // Comments (full-line and trailing), '#' inside a string,
+    // literal string, underscored/+signed/hex integers, unquoted
+    // TOML date, spaced header, CRLF.
+    let doc1 = "# prices # not a row\r\n[[ price ]] # january\r\nmodel = 'model-a' # literal\r\neffective_from = 2026-01-01\r\nsource = \"https://example.com/pricing#jan\" # trailing\r\ninput_micro_usd_per_1m = 3_000_000\r\ncache_write_5m_micro_usd_per_1m = +3750000\r\ncache_write_1h_micro_usd_per_1m = 0x5B8D80\r\ncache_read_micro_usd_per_1m = 300_000\r\noutput_micro_usd_per_1m = 15_000_000\r\n"
+    let checked1 = parse_prices_checked(doc1)
+    assert checked1.warnings.len() == 0
+    assert checked1.prices.len() == 1
+    let row1 = checked1.prices.get_view(0)
+    if row1 is .Some(p) {
+        assert p.model == "model-a"
+        assert p.effective_from == "2026-01-01"
+        assert p.source == "https://example.com/pricing#jan"
+        assert p.input == 3000000
+        assert p.cache_write_1h == 6000000
+        assert p.present_mask == 31
+    }
+    // Array of inline tables, multiline with comments and a
+    // trailing comma; quoted keys; escapes in a basic string.
+    let doc2 = "price = [\n  { model = \"model-a\", effective_from = \"2026-01-01\", source = \"jan\\nline\", input_micro_usd_per_1m = 3000000, cache_write_5m_micro_usd_per_1m = 0, cache_write_1h_micro_usd_per_1m = 0, cache_read_micro_usd_per_1m = 0, output_micro_usd_per_1m = 0 }, # first\n  { \"model\" = 'model-a', 'effective_from' = 2026-02-01, input_micro_usd_per_1m = 1000000, cache_write_5m_micro_usd_per_1m = 0, cache_write_1h_micro_usd_per_1m = 0, cache_read_micro_usd_per_1m = 0, output_micro_usd_per_1m = 0 },\n]\n"
+    let checked2 = parse_prices_checked(doc2)
+    assert checked2.warnings.len() == 0
+    assert checked2.prices.len() == 2
+    let row2 = checked2.prices.get_view(0)
+    if row2 is .Some(p) {
+        assert p.source == "jan\nline"
+    }
+    // Single inline table and dotted keys each make one row.
+    let doc3 = "price = { model = \"m\", effective_from = \"2026-01-01\", input_micro_usd_per_1m = 5, cache_write_5m_micro_usd_per_1m = 5, cache_write_1h_micro_usd_per_1m = 5, cache_read_micro_usd_per_1m = 5, output_micro_usd_per_1m = 5 }\n"
+    assert parse_prices_checked(doc3).prices.len() == 1
+    let doc4 = "price.model = \"m\"\nprice.effective_from = 2026-01-01\nprice.input_micro_usd_per_1m = 5\nprice.cache_write_5m_micro_usd_per_1m = 5\nprice.cache_write_1h_micro_usd_per_1m = 5\nprice.cache_read_micro_usd_per_1m = 5\nprice.output_micro_usd_per_1m = 5\n"
+    let checked4 = parse_prices_checked(doc4)
+    assert checked4.warnings.len() == 0
+    assert checked4.prices.len() == 1
+    // Multiline strings: first newline trimmed, line-ending
+    // backslash, literal multiline keeps backslashes.
+    let doc5 = "[[price]]\nmodel = \"\"\"model-a\"\"\"\neffective_from = \"2026-01-01\"\nsource = \"\"\"\n  vendor \\\n  page\"\"\"\ninput_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n"
+    let checked5 = parse_prices_checked(doc5)
+    assert checked5.warnings.len() == 0
+    let row5 = checked5.prices.get_view(0)
+    if row5 is .Some(p) {
+        assert p.model == "model-a"
+        assert p.source == "  vendor page"
+    }
+    // Unknown top-level table/key warn once and do not break
+    // the rows around them; nested values parse fine.
+    let doc6 = "version = 1\n[meta]\nnote = \"hi\"\ntags = [\"a\", \"b\"]\n[[price]]\nmodel = \"m\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n"
+    let checked6 = parse_prices_checked(doc6)
+    assert checked6.prices.len() == 1
+    assert checked6.warnings.len() == 2
+    // Offset datetime effective_from converts to its UTC date.
+    let doc7 = "[[price]]\nmodel = \"m\"\neffective_from = 2026-01-01T01:00:00+07:00\ninput_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n"
+    let checked7 = parse_prices_checked(doc7)
+    assert checked7.prices.len() == 1
+    let row7 = checked7.prices.get_view(0)
+    if row7 is .Some(p) {
+        assert p.effective_from == "2025-12-31"
+    }
+}
+
+test "item4 prices toml errors are honest" {
+    // Type errors name the field and drop the row, never zero it.
+    let float_amount = "[[price]]\nmodel = \"m\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 3.0\n"
+    let checked = parse_prices_checked(float_amount)
+    assert checked.prices.len() == 0
+    assert checked.warnings.len() == 1
+    let first_warn = checked.warnings.get_view(0)
+    if first_warn is .Some(w) {
+        assert w.contains("must be an integer")
+        assert w.contains("float")
+        assert w.contains("line 4")
+    }
+    let string_amount = "[[price]]\nmodel = \"m\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = \"3000000\"\n"
+    assert parse_prices_checked(string_amount).prices.len() == 0
+    let bool_model = "[[price]]\nmodel = true\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 1\n"
+    assert parse_prices_checked(bool_model).prices.len() == 0
+    // Invalid TOML numbers/dates/escapes warn; the next valid
+    // row still loads after a broken line.
+    let broken_then_good = "[[price]]\nmodel = \"bad\\q\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 01\n[[price]]\nmodel = \"good\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 7\ncache_write_5m_micro_usd_per_1m = 7\ncache_write_1h_micro_usd_per_1m = 7\ncache_read_micro_usd_per_1m = 7\noutput_micro_usd_per_1m = 7\n"
+    let recovered = parse_prices_checked(broken_then_good)
+    assert recovered.prices.len() == 1
+    let good_row = recovered.prices.get_view(0)
+    if good_row is .Some(p) {
+        assert p.model == "good"
+    }
+    assert recovered.warnings.len() >= 2
+    let bad_date = "[[price]]\nmodel = \"m\"\neffective_from = 2026-02-30\ninput_micro_usd_per_1m = 1\n"
+    let bad_date_checked = parse_prices_checked(bad_date)
+    assert bad_date_checked.prices.len() == 0
+    assert bad_date_checked.warnings.len() >= 1
+    // Trailing garbage, missing '=', unterminated string.
+    let garbage = "[[price]] junk\nmodel = \"m\"\n"
+    assert parse_prices_checked(garbage).prices.len() == 0
+    let no_eq = "[[price]]\nmodel \"m\"\n"
+    assert parse_prices_checked(no_eq).prices.len() == 0
+    let unterminated = "[[price]]\nmodel = \"m\neffective_from = \"2026-01-01\"\n"
+    assert parse_prices_checked(unterminated).prices.len() == 0
+    // Duplicate [price] table and [[price]] after a static
+    // array are conflicts; the first definition is kept.
+    let dup_table = "[price]\nmodel = \"a\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n[price]\nmodel = \"b\"\n"
+    let dup_checked = parse_prices_checked(dup_table)
+    assert dup_checked.prices.len() == 1
+    assert dup_checked.warnings.len() == 1
+    let conflict = "price = []\n[[price]]\nmodel = \"m\"\n"
+    let conflict_checked = parse_prices_checked(conflict)
+    assert conflict_checked.prices.len() == 0
+    assert conflict_checked.warnings.len() >= 2
+    // Non-table array entry and scalar price warn honestly.
+    let entry = "price = [\"m\"]\n"
+    let entry_checked = parse_prices_checked(entry)
+    assert entry_checked.prices.len() == 0
+    assert entry_checked.warnings.len() == 1
+    let scalar = "price = 5\n"
+    assert parse_prices_checked(scalar).warnings.len() == 1
+    // Overflow integer is an error, not a wrap or clamp.
+    let overflow = "[[price]]\nmodel = \"m\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 99999999999999999999\n"
+    assert parse_prices_checked(overflow).prices.len() == 0
 }

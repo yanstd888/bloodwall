@@ -1,0 +1,199 @@
+namespace bloodwall
+
+// Part of the bloodwall namespace, split out of main.blood
+// for size; same namespace, no API change.
+
+// ---- scan / report commands (step 3) ----
+
+fn ends_with_ci(path: str, suffix: str) -> bool {
+    if path.len() < suffix.len() {
+        return false
+    }
+    let tail = path[path.len() - suffix.len()..path.len()]
+    let i: u64 = 0
+    while (i < suffix.len()) {
+        let a = tail.byte(i)
+        let b = suffix.byte(i)
+        let la = if a >= 65 && a <= 90 { a + 32 } else { a }
+        let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if la != lb {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn relevant_file(path: str) -> bool {
+    let base = policy.basename(path)
+    if base == "SKILL.md" || base == "AGENTS.md" || base == ".mcp.json" || base == "settings.json" {
+        return true
+    }
+    ends_with_ci(path, ".json") || ends_with_ci(path, ".md") || ends_with_ci(path, ".toml") || ends_with_ci(path, ".txt")
+}
+
+fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> (Vec<str>, u64) needs { std.sys.Fs } {
+    // Skipped count keeps coverage honest (re-audit 2, RA2-09):
+    // deep directories and symlink-to-directory entries used to
+    // vanish or masquerade as scanned files.
+    let skipped: u64 = 0
+    if depth > 3 {
+        return (out, 1)
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .Some(entries) {
+        let i: u64 = 0
+        while (i < entries.len()) {
+            let entry = entries.get_view(i)
+            if entry is .Some(e) {
+                let child = "${dir}/${e.name}"
+                if e.kind == .Symlink {
+                    // Never descend a symlinked directory (loop
+                    // guard, BW2-11); a symlinked file is scanned
+                    // once via inode dedupe in run_scan. A symlink
+                    // to a directory is not a scanned file.
+                    let target_listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
+                    if target_listing is .Some(_) {
+                        skipped += 1
+                    } else if relevant_file(child) {
+                        out.push(child)
+                    }
+                } else {
+                    let sub: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
+                    if sub is .Some(_) {
+                        if e.name != ".git" && e.name != "node_modules" {
+                            let (grown, sub_skipped) = collect_files(child, depth + 1, move out)
+                            out = grown
+                            skipped += sub_skipped
+                        }
+                    } else if relevant_file(child) {
+                        out.push(child)
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    (out, skipped)
+}
+
+fn canonical_pin_path(path: str) -> str needs { std.sys.Fs } {
+    // Pin identity is the canonical absolute path (re-audit 2,
+    // RA2-10): pinning via one spelling and rescanning via
+    // another used to mint a fresh pin and skip rug-pull checks.
+    let resolved_opt = try std.sys.Fs.resolve(path)
+    if resolved_opt is .Ok(resolved) {
+        return resolved
+    }
+    path.clone()
+}
+
+// Absolute as-scanned path without resolving the final
+// component: a symlink retargeted to different content keeps
+// the same as-scanned identity, so its pin catches the change
+// even though the canonical target path is new (re-audit 4).
+fn scanned_abs_path(path: str) -> str needs { std.sys.Fs } {
+    let slash = path.len()
+    let i: u64 = 0
+    while (i < path.len()) {
+        if path.byte(i) == 47 {
+            slash = i
+        }
+        i += 1
+    }
+    if slash == path.len() {
+        let cwd = try std.sys.Fs.resolve(".")
+        if cwd is .Ok(dir) {
+            return "${dir}/${path}"
+        }
+        return path.clone()
+    }
+    let parent = if slash == 0 { "/" } else { path[0..slash].clone() }
+    let base = path[slash + 1..path.len()].clone()
+    let resolved = try std.sys.Fs.resolve(parent)
+    if resolved is .Ok(dir) {
+        if dir == "/" {
+            return "/${base}"
+        }
+        return "${dir}/${base}"
+    }
+    path.clone()
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
+    listing is .Some(_)
+}
+
+fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    write_text_file_mode(path, text, 384)
+}
+
+// Settings/config/backup writes are owner-only (0600) unless the
+// existing file is stricter (re-audit 1, H6): write_atomic's
+// default mode widened a 0600 settings file to umask default.
+fn write_text_file_mode(path: str, text: str, mode: u64) -> bool needs { std.sys.Fs } {
+    let created = try std.sys.AtomicFile.create(path, mode.to_u32())
+    let .Ok(file) = created else {
+        return false
+    }
+    let written = try std.sys.AtomicFile.write_all(file, std.bytes.of_str(text))
+    if written is .Ok(_) {
+        let committed = try std.sys.AtomicFile.commit(move file)
+        return committed is .Ok(_)
+    }
+    std.sys.AtomicFile.abort(move file)
+    false
+}
+
+fn existing_mode(path: str) -> u64 needs { std.sys.Fs } {
+    let info = state.path_info(path)
+    if info.kind == "file" && info.mode % 512 > 0 {
+        let m = info.mode % 512
+        if m < 384 {
+            return m
+        }
+    }
+    384
+}
+
+// Advisory lock serializing mutating commands (init/setup/scan):
+// parallel init used to duplicate hook entries when two processes
+// read the same settings and both merged (audit round 3,
+// BW3-06). Best-effort: if the lock file cannot be opened or
+// locked, the command still runs unlocked rather than failing.
+fn acquire_state_lock() -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Env } {
+    let home = state.home_dir()
+    if home.len() == 0 {
+        return .None
+    }
+    state.ensure_dirs(home)
+    // A planted symlink at .lock must not redirect the lock
+    // (or its chmod) to another file.
+    let lock_info = state.path_info("${home}/.lock")
+    if lock_info.kind != "missing" && lock_info.kind != "file" {
+        return .None
+    }
+    let opened = try std.sys.Fs.open("${home}/.lock", .ReadWriteCreateNoFollow)
+    let .Ok(fd) = opened else {
+        return .None
+    }
+    let mode_set = try std.sys.set_file_mode(fd, 384)
+    if mode_set is .Ok(_) {
+        // owner-only lock file (re-audit 3)
+    }
+    let locked = try std.sys.Fs.lock(fd, .Exclusive)
+    if locked is .Ok(_) {
+        return .Some(fd)
+    }
+    std.sys.Fs.close_quiet(move fd)
+    .None
+}
+
+fn release_state_lock(move fd_opt: Option<std.os.Fd>) needs { std.sys.Fs } {
+    let .Some(fd) = fd_opt else {
+        return
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+

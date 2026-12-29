@@ -1,0 +1,846 @@
+namespace bloodwall.policy
+
+// Part of the bloodwall.policy namespace, split out of policy.blood
+// for size; same namespace, no API change.
+
+fn is_wrapper(token: str) -> bool {
+    let base = basename(token)
+    base == "sudo" || base == "env" || base == "command" ||
+        base == "xargs" || base == "nice" || base == "nohup" ||
+        base == "time" || base == "stdbuf" || base == "exec" ||
+        base == "timeout" || base == "watch" || base == "flock" ||
+        base == "setsid" || base == "ionice" || base == "busybox" ||
+        base == "doas" || base == "pkexec" || base == "builtin" ||
+        base == "chrt" || base == "taskset"
+}
+
+// Flags of wrappers that consume the following token as their
+// argument (sudo -u root, env -u NAME, xargs -I {}, ...).
+fn wrapper_flag_takes_arg(token: str) -> bool {
+    token == "-u" || token == "-g" || token == "-I" || token == "-n" ||
+        token == "-P" || token == "-L" || token == "-d" || token == "-E" ||
+        token == "-s" || token == "-a" || token == "--user" ||
+        token == "--group" || token == "--replace" || token == "--max-args" ||
+        token == "-k" || token == "--kill-after" || token == "--signal" ||
+        token == "--max-procs" || token == "--delimiter" || token == "--arg-file"
+}
+
+// The effective program of a segment, seeing through VAR=value
+// prefixes and wrappers with their flags: `env FOO=1 cat .env`,
+// `sudo -u root cat .env` and `echo .env | xargs cat` all run cat
+// (audit round 1, BW1-04; previously only the first token was
+// skipped, downgrading deny to ask or allow).
+// Shell keywords that precede the real command in a segment:
+// then/else/do/! and friends (re-audit 5, A5-2). A segment that
+// is only keywords (fi, done) has no program.
+fn is_keyword(token: str) -> bool {
+    token == "if" || token == "then" || token == "else" ||
+        token == "elif" || token == "while" || token == "until" ||
+        token == "do" || token == "done" || token == "fi" ||
+        token == "for" || token == "select" || token == "case" ||
+        token == "esac" || token == "function" || token == "coproc" ||
+        token == "!" || token == "{" || token == "}"
+}
+
+fn is_assignment(token: str) -> bool {
+    if token.starts_with("-") {
+        return false
+    }
+    let eq = try token.find("=")
+    if eq is .Ok(at) {
+        // NAME=value and NAME+=value (append). The value may
+        // contain slashes (f=/app/.env); only the name is checked.
+        let name_end = at
+        if at > 0 && token.byte(at - 1) == 43 {
+            name_end = at - 1
+        }
+        if name_end == 0 || name_end > 64 {
+            return false
+        }
+        let first = token.byte(0)
+        if bloodwall.redact.is_alpha(first) == false && first != 95 {
+            return false
+        }
+        let k: u64 = 1
+        while (k < name_end) {
+            let c = token.byte(k)
+            if bloodwall.redact.is_alnum(c) == false && c != 95 {
+                return false
+            }
+            k += 1
+        }
+        return true
+    }
+    false
+}
+
+// Index of the effective program token, seeing through keywords,
+// VAR=value prefixes and wrappers with their flags: `then rm`,
+// `env FOO=1 cat .env`, `sudo -u root cat .env` and
+// `echo .env | xargs cat` all run the last program named
+// (audit round 1, BW1-04; keywords re-audit 5, A5-2).
+fn program_index(seg: Segment) -> (u64, bool) {
+    let i: u64 = 0
+    let saw_wrapper = false
+    let last_wrapper = ""
+    let flock_positional = false
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if is_keyword(token) && saw_wrapper == false {
+                i += 1
+            } else if is_assignment(token) {
+                i += 1
+            } else if is_wrapper(token) {
+                saw_wrapper = true
+                last_wrapper = basename(token)
+                i += 1
+            } else if saw_wrapper && token.len() > 0 && bloodwall.redact.is_digit(token.byte(0)) {
+                // timeout 5 / chrt 10 duration/priority argument
+                i += 1
+            } else if saw_wrapper && token.starts_with("-") && token.len() > 1 {
+                if wrapper_flag_takes_arg(token) {
+                    i += 2
+                } else {
+                    i += 1
+                }
+            } else if last_wrapper == "flock" && flock_positional == false {
+                // flock LOCKFILE command...: first positional is
+                // the lock file, the command follows it
+                flock_positional = true
+                i += 1
+            } else {
+                return (i, true)
+            }
+        } else {
+            i += 1
+        }
+    }
+    (seg.tokens.len(), false)
+}
+
+fn program_name(seg: Segment) -> str {
+    let (idx, found) = program_index(seg)
+    if found {
+        let t = seg.tokens.get_cloned(idx)
+        if t is .Some(token) {
+            return basename(token)
+        }
+    }
+    // No command follows: a bare wrapper is the program itself
+    // (bare env dumps the environment); bare keywords run nothing.
+    let last_wrapper = ""
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if is_wrapper(token) {
+                last_wrapper = basename(token)
+            }
+        }
+        i += 1
+    }
+    last_wrapper
+}
+
+fn program_token(seg: Segment) -> str {
+    let (idx, found) = program_index(seg)
+    if found {
+        let t = seg.tokens.get_cloned(idx)
+        if t is .Some(token) {
+            return token
+        }
+    }
+    ""
+}
+
+fn is_reader(program: str) -> bool {
+    program == "cat" || program == "less" || program == "more" ||
+        program == "head" || program == "tail" || program == "grep" ||
+        program == "egrep" || program == "fgrep" || program == "rg" ||
+        program == "sed" || program == "awk" || program == "strings" ||
+        program == "xxd" || program == "od" || program == "base64" ||
+        program == "base32" || program == "hexdump" || program == "tac" ||
+        program == "nl" || program == "cut" || program == "tr" ||
+        program == "rev" || program == "fold" || program == "cp" ||
+        program == "dd" || program == "source" || program == "." ||
+        program == "openssl" || program == "tar" || program == "zip" ||
+        program == "install" || program == "ln" || program == "bat" ||
+        program == "batcat" || program == "vi" || program == "vim" ||
+        program == "nvim" || program == "nano" || program == "emacs" ||
+        program == "jq" || program == "yq" || program == "gzip" ||
+        program == "gunzip" || program == "7z" || program == "mv" ||
+        program == "rsync" || program == "scp" || program == "perl"
+}
+
+fn is_build_dir(path: str) -> bool {
+    let trimmed: str = path.clone()
+    while (trimmed.len() > 1 && trimmed.ends_with("/")) {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    let base = basename(trimmed)
+    base == "node_modules" || base == "target" || base == "dist" ||
+        base == "build" || base == ".next" || base == "__pycache__" ||
+        base == ".cache" || base == "coverage" || base == "tmp" ||
+        base == ".turbo" || base == "out"
+}
+
+fn seg_has(seg: Segment, needle: str) -> bool {
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if token == needle {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Redirects and their targets are not arguments: `env > /tmp/e`
+// still dumps the environment, and `rm -rf src > log` does not
+// gain a second target (re-audit 3).
+fn strip_redirects(seg: Segment) -> Segment {
+    let tokens: Vec<str> = []
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if token == ">" || token == "<" || token == "<<<" {
+                i += 2
+                continue
+            }
+            if token == "<(" || token == ">(" {
+                i += 1
+                continue
+            }
+            // fd number before a redirect: rm -rf x 2>/dev/null
+            let next_opt = seg.tokens.get_view(i + 1)
+            if next_opt is .Some(next_token) {
+                if (next_token == ">" || next_token == "<") && token.len() > 0 && token.len() <= 2 && bloodwall.redact.is_digit(token.byte(0)) {
+                    i += 1
+                    continue
+                }
+            }
+            tokens.push(token)
+        }
+        i += 1
+    }
+    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution }
+}
+
+// Any token equal to needle or needle=value with a truthy value:
+// --volumes=true deletes volumes, --volumes=false does not
+// (re-audit 5, A5-8).
+fn seg_has_flag_value(seg: Segment, needle: str) -> bool {
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if token == needle {
+                return true
+            }
+            if token.starts_with("${needle}=") {
+                let value = lower_str(token[needle.len() + 1..token.len()].clone())
+                if value != "false" && value != "0" && value != "no" && value != "off" {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn seg_has_prefix(seg: Segment, needle: str) -> bool {
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if token.starts_with(needle) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// A short-flag cluster containing letter: -ln, -px, -e.
+fn seg_flag_has(seg: Segment, letter: u8) -> bool {
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 {
+                let j: u64 = 1
+                while (j < token.len()) {
+                    if token.byte(j) == letter {
+                        return true
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Non-flag arguments after the program token (assignments count:
+// `export FOO=1` sets, bare `export` prints).
+fn seg_plain_args(seg: Segment, program: str) -> u64 {
+    let count: u64 = 0
+    let seen_program = false
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if seen_program == false && basename_is(token, program) {
+                seen_program = true
+            } else if seen_program && token.starts_with("-") == false {
+                count += 1
+            }
+        }
+        i += 1
+    }
+    count
+}
+
+// $NAME / ${NAME...} where NAME looks like a secret variable.
+// Component-wise so $MONKEY and $HOME stay clean (re-audit 3).
+// Name alone (no $) looks like a secret variable. Component-wise
+// so $MONKEY and $HOME stay clean; bare aliases that carry no
+// keyword (DATABASE_URL, GITHUB_PAT, JWT, DSN, BEARER) count too
+// (re-audit 3; aliases re-audit 5, A5-7).
+fn secret_var_name(raw_name: str) -> bool {
+    let name = lower_str(raw_name)
+    name.contains("api_key") || name.contains("apikey") ||
+        name.contains("secret") || name.contains("token") ||
+        name.contains("password") || name.contains("passwd") ||
+        name.contains("passphrase") || name.contains("pass_phrase") ||
+        name.contains("credential") || name.contains("private") ||
+        name.contains("access_key") || name == "auth" ||
+        name.ends_with("_key") || name.starts_with("key_") || name == "key" ||
+        name.contains("database_url") || name.contains("connection_string") ||
+        name.contains("conn_str") || name == "dsn" ||
+        name.ends_with("_dsn") || name.starts_with("dsn_") ||
+        name == "pat" || name.ends_with("_pat") || name.starts_with("pat_") ||
+        name == "jwt" || name.ends_with("_jwt") || name.starts_with("jwt_") ||
+        name.contains("bearer") || name.contains("session") ||
+        name.contains("cookie") || name.contains("webhook") ||
+        name == "otp" || name.ends_with("_otp") || name.contains("totp") ||
+        name.contains("service_role") || name.contains("signing") ||
+        name.contains("encryption") || name.ends_with("_salt") ||
+        name == "salt" || name.contains("refresh_token")
+}
+
+fn secret_var_ref(token: str) -> bool {
+    // Indirect expansion ${!x} / ${!PREFIX*} prints a variable
+    // whose name is itself data: it can name any secret (A5-7).
+    let dollar = "$"
+    if token.contains("${dollar}{!") {
+        return true
+    }
+    let i: u64 = 0
+    while (i < token.len()) {
+        if token.byte(i) == 36 {
+            let j = i + 1
+            if j < token.len() && token.byte(j) == 123 {
+                j += 1
+            }
+            let name_start = j
+            while (j < token.len() && (bloodwall.redact.is_alnum(token.byte(j)) || token.byte(j) == 95)) {
+                j += 1
+            }
+            if j > name_start {
+                if secret_var_name(token[name_start..j].clone()) {
+                    return true
+                }
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    false
+}
+
+// SQL text normalized for destructive-verb matching: comments
+// and whitespace runs (including newlines) collapse to one
+// space, so DROP/*x*/TABLE and DROP\nTABLE both read as
+// "drop table" (re-audit 5, A5-8).
+fn sql_normalized(text: str) -> str {
+    let lowered = lower_str(text)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let pending_space = false
+    let wrote = false
+    while (i < lowered.len()) {
+        let b = lowered.byte(i)
+        if b == 47 && i + 1 < lowered.len() && lowered.byte(i + 1) == 42 {
+            // /* ... */ comment acts as whitespace
+            i += 2
+            while (i + 1 < lowered.len() && (lowered.byte(i) != 42 || lowered.byte(i + 1) != 47)) {
+                i += 1
+            }
+            if i + 1 < lowered.len() {
+                i += 2
+            } else {
+                i = lowered.len()
+            }
+            pending_space = true
+        } else if b == 45 && i + 1 < lowered.len() && lowered.byte(i + 1) == 45 && (i + 2 >= lowered.len() || lowered.byte(i + 2) == 32 || lowered.byte(i + 2) == 9 || lowered.byte(i + 2) == 10) {
+            // -- line comment
+            while (i < lowered.len() && lowered.byte(i) != 10) {
+                i += 1
+            }
+            pending_space = true
+        } else if b == 32 || b == 9 || b == 10 || b == 13 {
+            pending_space = true
+            i += 1
+        } else {
+            if pending_space && wrote {
+                out.push_byte(32)
+            }
+            pending_space = false
+            out.push_byte(b)
+            wrote = true
+            i += 1
+        }
+    }
+    let result = try out.to_str()
+    if result is .Ok(t) {
+        return t
+    }
+    lowered
+}
+
+fn sql_destructive_text(text: str) -> bool {
+    let sql = sql_normalized(text)
+    sql == "drop" || sql == "truncate" ||
+        sql.starts_with("drop ") || sql.starts_with("truncate ") ||
+        sql.contains(" drop table") || sql.contains(" drop database") ||
+        sql.contains(" drop schema") || sql.contains(" drop column") ||
+        sql.contains(" truncate table") || sql.contains(" delete from") ||
+        sql.starts_with("delete from")
+}
+
+fn is_sql_client(program: str) -> bool {
+    program == "psql" || program == "mysql" || program == "mariadb" ||
+        program == "sqlite3" || program == "sqlcmd" ||
+        program == "clickhouse-client" || program == "duckdb" ||
+        program == "pgcli" || program == "mycli"
+}
+
+fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
+    let seg = strip_redirects(raw_seg)
+    let program = program_name(seg)
+    // Environment and secret-store dumps (re-audit 1, BW4-03):
+    // PostToolUse redaction cannot catch values whose names carry
+    // no keyword, so the dump itself asks first.
+    if program == "printenv" || program == "history" ||
+        program == "pbpaste" || program == "secret-tool" ||
+        program == "pass" || program == "op" {
+        return ask("credential-path", "bloodwall: ${program} can print stored secrets. Confirm before running.")
+    }
+    // program_name only returns env when no command follows it,
+    // so env with assignments/flags/redirects but no command is
+    // a dump however it is spelled (re-audit 3).
+    if program == "env" && seg_has(seg, "--help") == false &&
+        seg_has(seg, "--version") == false {
+        return ask("credential-path", "bloodwall: printing the whole environment can leak keys. Confirm, or name the one variable needed.")
+    }
+    if program == "export" || program == "declare" || program == "typeset" ||
+        program == "readonly" {
+        if seg_flag_has(seg, 112) || seg_flag_has(seg, 120) ||
+            (program == "declare" || program == "typeset") && seg_flag_has(seg, 102) ||
+            seg_plain_args(seg, program) == 0 {
+            return ask("credential-path", "bloodwall: listing shell variables can leak keys. Confirm before running.")
+        }
+    }
+    if program == "compgen" && (seg_flag_has(seg, 101) || seg_flag_has(seg, 118) ||
+        seg_has(seg, "variable") || seg_has(seg, "export") ||
+        seg_has(seg, "environment")) {
+        return ask("credential-path", "bloodwall: listing variable names can leak which keys are set. Confirm before running.")
+    }
+    if program == "fc" && seg_flag_has(seg, 108) {
+        return ask("credential-path", "bloodwall: listing shell history can leak pasted secrets. Confirm before running.")
+    }
+    if program == "set" && seg.tokens.len() == 1 {
+        return ask("credential-path", "bloodwall: bare set prints shell variables including secrets. Confirm before running.")
+    }
+    // Printing one secret-named variable is a dump of one:
+    // echo $API_KEY, printf %s "$OPENAI_API_KEY" (re-audit 3).
+    if program == "echo" || program == "printf" || program == "print" {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(token) {
+                if secret_var_ref(token) {
+                    return ask("credential-path", "bloodwall: printing a secret-named variable can leak its value. Confirm before running.")
+                }
+            }
+            i += 1
+        }
+    }
+    // Interpreter/awk environment dumps: awk ENVIRON, ruby ENV,
+    // perl %ENV, python os.environ, node process.env.
+    if program == "awk" || program == "gawk" || program == "mawk" ||
+        program == "nawk" || is_interpreter(program) {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_cloned(i)
+            if t is .Some(token) {
+                let lowered = lower_str(token)
+                if token.contains("ENVIRON") || token.contains("%ENV") ||
+                    token.contains("$$ENV") || token.contains("ENV.") ||
+                    token.contains("ENV[") || token.contains("ENV{") ||
+                    token.contains(" ENV") || token == "ENV" ||
+                    lowered.contains("os.environ") ||
+                    lowered.contains("process.env") ||
+                    lowered.contains("getenv(") && lowered.contains("secret") {
+                    return ask("credential-path", "bloodwall: this code reads the process environment and can print keys. Confirm before running.")
+                }
+            }
+            i += 1
+        }
+    }
+    if program == "xclip" && (seg_has(seg, "-o") || seg_has(seg, "-out")) {
+        return ask("credential-path", "bloodwall: reading the clipboard can leak a copied secret. Confirm before running.")
+    }
+    if program == "vault" && seg_has(seg, "kv") {
+        return ask("credential-path", "bloodwall: reading from Vault prints secret values. Confirm before running.")
+    }
+    if program == "aws" && seg_has(seg, "secretsmanager") {
+        return ask("credential-path", "bloodwall: AWS Secrets Manager reads print secret values. Confirm before running.")
+    }
+    if program == "gcloud" && seg_has(seg, "secrets") {
+        return ask("credential-path", "bloodwall: gcloud secrets reads print secret values. Confirm before running.")
+    }
+    if program == "kubectl" && (seg_has(seg, "secret") || seg_has(seg, "secrets")) {
+        return ask("credential-path", "bloodwall: kubectl secret reads print secret values. Confirm before running.")
+    }
+    if program == "security" && seg_has(seg, "find-generic-password") {
+        return ask("credential-path", "bloodwall: reading the macOS keychain prints the stored password. Confirm before running.")
+    }
+    // Destructive programs beyond the original list (BW4-07).
+    if program == "shred" || program == "mkfs" || program.starts_with("mkfs.") ||
+        program == "blkdiscard" || program == "wipefs" || program == "unlink" ||
+        program == "dropdb" || program == "shutdown" || program == "reboot" {
+        return ask("destructive", "bloodwall: ${program} destroys data irreversibly. Confirm before running.")
+    }
+    if program == "dd" {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(token) {
+                if token.starts_with("of=") && token != "of=/dev/null" {
+                    return ask("destructive", "bloodwall: dd writing to a file or device overwrites it. Confirm the target first.")
+                }
+            }
+            i += 1
+        }
+    }
+    if (program == "docker" || program == "docker-compose") && ((seg_has(seg, "volume") && (seg_has(seg, "rm") || seg_has(seg, "prune"))) ||
+        (seg_has(seg, "system") && seg_has(seg, "prune")) ||
+        (seg_has(seg, "down") && (seg_has(seg, "-v") || seg_has_flag_value(seg, "--volumes") || seg_has_flag_value(seg, "--rmi")))) {
+        return ask("destructive", "bloodwall: this docker command deletes volumes/data. Confirm before running.")
+    }
+    if program == "kubectl" && seg_has(seg, "delete") {
+        return ask("destructive", "bloodwall: kubectl delete removes cluster resources. Confirm before running.")
+    }
+    if program == "helm" && seg_has(seg, "uninstall") {
+        return ask("destructive", "bloodwall: helm uninstall removes a release. Confirm before running.")
+    }
+    if (program == "terraform" || program == "tofu" || program == "pulumi") && (seg_has(seg, "destroy") || seg_has(seg, "-destroy") || seg_has_flag_value(seg, "--destroy")) {
+        return ask("destructive", "bloodwall: ${program} destroy tears down infrastructure. Confirm before running.")
+    }
+    if program == "aws" && seg_has(seg, "terminate-instances") {
+        return ask("destructive", "bloodwall: terminating EC2 instances is irreversible. Confirm before running.")
+    }
+    if program == "gcloud" && seg_has(seg, "delete") {
+        return ask("destructive", "bloodwall: gcloud delete removes cloud resources. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "stash") && (seg_has(seg, "clear") || seg_has(seg, "drop")) {
+        return ask("destructive", "bloodwall: dropping git stash entries loses that work. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "branch") && seg_has(seg, "-D") {
+        return ask("destructive", "bloodwall: git branch -D force-deletes a branch. Confirm before running.")
+    }
+    if program == "git" && (seg_has(seg, "checkout") || seg_has(seg, "restore")) && seg_has(seg, ".") {
+        return ask("destructive", "bloodwall: restoring the whole tree discards local changes. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "push") && (seg_has(seg, "--delete") || seg_has(seg, "-d") || seg_has(seg, "--mirror")) {
+        return ask("destructive", "bloodwall: deleting a remote branch. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "push") {
+        // empty-source refspec deletes the remote ref: :main
+        let pi: u64 = 0
+        while (pi < seg.tokens.len()) {
+            let pt = seg.tokens.get_view(pi)
+            if pt is .Some(token) {
+                if token.len() > 1 && token.byte(0) == 58 {
+                    return ask("destructive", "bloodwall: git push with an empty-source refspec (${token}) deletes a remote branch. Confirm before running.")
+                }
+            }
+            pi += 1
+        }
+    }
+    if program == "chmod" && (seg_has(seg, "777") || seg_has(seg, "0777") || seg_has(seg, "a+rwx")) {
+        return ask("destructive", "bloodwall: chmod 777/a+rwx makes files world-writable. Confirm before running.")
+    }
+    if program == "kill" && seg_has(seg, "-1") && seg_has(seg, "-l") == false {
+        return ask("destructive", "bloodwall: kill with target -1 signals every process you own. Confirm before running.")
+    }
+    if program == "systemctl" && (seg_has(seg, "stop") || seg_has(seg, "disable") || seg_has(seg, "mask")) {
+        return ask("destructive", "bloodwall: stopping/disabling a system service. Confirm before running.")
+    }
+    if (program == "curl" || program == "wget") && (seg_has(seg, "DELETE") || seg_has(seg, "-XDELETE")) {
+        return ask("destructive", "bloodwall: HTTP DELETE request. Confirm the target first.")
+    }
+    if program == "rm" {
+        let recursive = false
+        let targets: Vec<str> = []
+        let (rm_idx, rm_found) = program_index(seg)
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(token) {
+                if rm_found && i <= rm_idx {
+                    // keywords/assignments/wrappers/program itself
+                } else if token == "--recursive" {
+                    recursive = true
+                } else if token.starts_with("-") && token.len() > 1 && token.byte(1) != 45 {
+                    // short cluster: -rf, -fr, -R; --force alone
+                    // is not recursive and must not read as -r
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        if token.byte(j) == 114 || token.byte(j) == 82 {
+                            recursive = true
+                        }
+                        j += 1
+                    }
+                } else if token.starts_with("-") && token.len() > 1 {
+                    // other long flags carry no target
+                } else {
+                    targets.push(token.to_owned())
+                }
+            }
+            i += 1
+        }
+        if recursive {
+            let j: u64 = 0
+            while (j < targets.len()) {
+                let t = targets.get_view(j)
+                if t is .Some(target) {
+                    if is_build_dir(target) == false {
+                        return ask("destructive", "bloodwall: recursive delete outside a build directory (${target}). Confirm before running.")
+                    }
+                }
+                j += 1
+            }
+            if targets.len() == 0 {
+                return ask("destructive", "bloodwall: recursive delete with no clear target. Confirm before running.")
+            }
+        }
+    }
+    if program == "git" {
+        if seg_has(seg, "reset") && seg_has(seg, "--hard") {
+            return ask("destructive", "bloodwall: git reset --hard discards local changes. Confirm before running.")
+        }
+        if seg_has(seg, "push") {
+            let i: u64 = 0
+            while (i < seg.tokens.len()) {
+                let t = seg.tokens.get_view(i)
+                if t is .Some(token) {
+                    if token == "--force" || token == "-f" || token.starts_with("+") {
+                        return ask("destructive", "bloodwall: git push --force rewrites remote history. Confirm, or use --force-with-lease.")
+                    }
+                }
+                i += 1
+            }
+        }
+        if seg_has(seg, "clean") {
+            let i: u64 = 0
+            while (i < seg.tokens.len()) {
+                let t = seg.tokens.get_view(i)
+                if t is .Some(token) {
+                    if token.starts_with("-") && token.contains("f") {
+                        return ask("destructive", "bloodwall: git clean -f deletes untracked files. Confirm before running.")
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    if program == "chmod" && (seg_has(seg, "777") || seg_has(seg, "0777")) {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(token) {
+                if token.starts_with("-") && (token.contains("R") || token.contains("r")) {
+                    return ask("destructive", "bloodwall: chmod -R 777 makes files world-writable. Confirm before running.")
+                }
+            }
+            i += 1
+        }
+    }
+    // SQL destructive verbs in the segment (psql -c "DROP ..",
+    // comment/newline-split spellings included, A5-8). Pure
+    // mention programs (echo/grep of the words) are exempt.
+    if program != "echo" && program != "printf" && program != "print" &&
+        program != "grep" && program != "egrep" && program != "fgrep" &&
+        program != "rg" {
+        // The program word itself is not SQL: `truncate -s 0 f`
+        // runs the truncate program, not TRUNCATE TABLE.
+        let (sql_pidx, sql_pfound) = program_index(seg)
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(token) {
+                if (sql_pfound == false || i != sql_pidx) && sql_destructive_text(token) {
+                    return ask("destructive", "bloodwall: destructive SQL detected. Confirm before running.")
+                }
+            }
+            i += 1
+        }
+        // heredoc/herestring body fed to a SQL client is SQL
+        if is_sql_client(program) && seg.heredoc.len() > 0 && sql_destructive_text(seg.heredoc) {
+            return ask("destructive", "bloodwall: destructive SQL in heredoc. Confirm before running.")
+        }
+    }
+    if program == "find" && (seg_has(seg, "-delete") || seg_has(seg, "-exec") || seg_has(seg, "-execdir")) {
+        return ask("destructive", "bloodwall: find with -delete/-exec can remove or run commands on many files. Confirm before running.")
+    }
+    if seg.pipe_from_prev && pipeline_download {
+        // curl | tee file | sh hops through intermediates (A5-6)
+        if is_shell(program) || is_interpreter(program) {
+            return ask("destructive", "bloodwall: piping a download into ${program} runs unreviewed code. Confirm the source first.")
+        }
+    }
+    allow()
+}
+
+// The path a token explicitly references through = or @ syntax:
+// --file=.env, dd if=.env, curl -F file=@.env, --env-file=.env.
+// Returns "" when the token carries no such reference.
+// A grep pattern flag carries a regex, not a file:
+// grep --regexp=.env searches for the literal text .env.
+fn is_pattern_flag(program: str, token: str) -> bool {
+    if program != "grep" && program != "egrep" && program != "fgrep" && program != "rg" {
+        return false
+    }
+    token.starts_with("--regexp=") || token.starts_with("--regex=") ||
+        token.starts_with("--pattern=") || token == "--regexp" ||
+        token == "--regex" || token == "--pattern" || token == "-e"
+}
+
+fn explicit_ref(token: str) -> str {
+    let eq = try token.find("=")
+    if eq is .Ok(at) {
+        let rest = token[at + 1..token.len()].clone()
+        if rest.starts_with("@") {
+            return rest[1..rest.len()].clone()
+        }
+        return rest
+    }
+    if token.starts_with("@") && token.len() > 1 {
+        return token[1..token.len()].clone()
+    }
+    ""
+}
+
+fn is_shell(program: str) -> bool {
+    program == "sh" || program == "bash" || program == "zsh" ||
+        program == "dash" || program == "ksh" || program == "fish" ||
+        program == "su"
+}
+
+fn is_interpreter(program: str) -> bool {
+    program == "python3" || program == "python" || program == "perl" ||
+        program == "node" || program == "ruby" || program == "php" ||
+        program == "lua" || program == "deno" || program == "bun"
+}
+
+// A .env reference with a boundary after it (end, dot-suffix,
+// quote, separator): .environment/.envoy do not count, .envrc
+// does. Template spellings (.env.example) do not count either.
+fn contains_env_ref(lowered: str) -> bool {
+    if lowered.contains(".envrc") {
+        return true
+    }
+    let i: u64 = 0
+    while (i + 4 <= lowered.len()) {
+        // Byte compare, not a slice: i can sit inside a
+        // multibyte character, where slicing would trap.
+        if lowered.byte(i) == 46 && lowered.byte(i + 1) == 101 &&
+            lowered.byte(i + 2) == 110 && lowered.byte(i + 3) == 118 {
+            let after = i + 4
+            if after >= lowered.len() {
+                return true
+            }
+            let b = lowered.byte(after)
+            if b == 46 {
+                // .env.<suffix>, but not the template spellings
+                let end = after + 1
+                while (end < lowered.len() && lowered.byte(end) != 34 &&
+                    lowered.byte(end) != 39 && lowered.byte(end) != 96) {
+                    end += 1
+                }
+                // Template spellings, compared byte-wise for
+                // the same multibyte-boundary reason.
+                let suffix_len = end - (after + 1)
+                let is_template = (suffix_len == 7 &&
+                    lowered.byte(after + 1) == 101 && lowered.byte(after + 2) == 120 &&
+                    lowered.byte(after + 3) == 97 && lowered.byte(after + 4) == 109 &&
+                    lowered.byte(after + 5) == 112 && lowered.byte(after + 6) == 108 &&
+                    lowered.byte(after + 7) == 101) ||
+                    (suffix_len == 6 &&
+                    lowered.byte(after + 1) == 115 && lowered.byte(after + 2) == 97 &&
+                    lowered.byte(after + 3) == 109 && lowered.byte(after + 4) == 112 &&
+                    lowered.byte(after + 5) == 108 && lowered.byte(after + 6) == 101) ||
+                    (suffix_len == 8 &&
+                    lowered.byte(after + 1) == 116 && lowered.byte(after + 2) == 101 &&
+                    lowered.byte(after + 3) == 109 && lowered.byte(after + 4) == 112 &&
+                    lowered.byte(after + 5) == 108 && lowered.byte(after + 6) == 97 &&
+                    lowered.byte(after + 7) == 116 && lowered.byte(after + 8) == 101)
+                if is_template == false {
+                    return true
+                }
+            } else if bloodwall.redact.is_alnum(b) == false && b != 95 && b != 45 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Inline interpreter code that names a credential path. Ask, not
+// deny: the code may only mention the path, but it must not run
+// unseen either (audit round 1, BW1-04).
+fn code_references_credential(code: str) -> bool {
+    let lowered = lower_str(code)
+    lowered.contains("/.ssh/") || lowered.contains("id_rsa") ||
+        lowered.contains("id_ed25519") || lowered.contains(".aws/credentials") ||
+        lowered.contains(".git-credentials") || contains_env_ref(lowered)
+}
+
+// Cheap pre-filter: a token with no dot, slash or underscore
+// cannot classify as a credential path, so skip the allocating
+// normalize/classify path for it (BW1-07, PreToolUse latency).
+fn token_might_be_credential(token: str) -> bool {
+    let i: u64 = 0
+    while (i < token.len()) {
+        let b = token.byte(i)
+        if b == 46 || b == 47 || b == 95 || b == 91 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
