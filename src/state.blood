@@ -177,6 +177,52 @@ pub fn read_opt(path: str) -> Option<str> needs { std.sys.Fs } {
 pub struct LossyRead {
     pub text: str
     pub binary: bool
+    // Hash of the exact file bytes. The lossy text maps every
+    // non-text byte to a space, so pinning or deduping on it
+    // alone cannot tell two binary files apart (item 10).
+    pub exact_hash: str
+}
+
+@overflow(wrap)
+fn fnv_bytes_seeded(bytes: Vec<u8>, seed: u64) -> u64 {
+    let hash = seed
+    let i: u64 = 0
+    while (i < bytes.len()) {
+        let b = bytes.get_view(i)
+        if b is .Some(byte) {
+            hash = hash ^ byte.to_u64()
+            hash = hash * 1099511628211
+        }
+        i += 1
+    }
+    hash
+}
+
+fn hex64_state(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    let shift: u64 = 60
+    while (true) {
+        let nibble = (value >> shift) & 15
+        out.push_byte(digits.byte(nibble))
+        if shift == 0 {
+            break
+        }
+        shift -= 4
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    ""
+}
+
+// Same two-seed FNV construction as the scan pin, over the
+// exact bytes instead of lossy text.
+pub fn exact_hash_bytes(bytes: Vec<u8>) -> str {
+    let first = fnv_bytes_seeded(bytes, 14695981039346656037)
+    let second = fnv_bytes_seeded(bytes, 1099511628211 ^ 14695981039346656037)
+    "${hex64_state(first)}${hex64_state(second)}"
 }
 
 // Width of the strictly valid UTF-8 sequence whose first bytes
@@ -315,7 +361,7 @@ pub fn read_lossy(path: str) -> Option<LossyRead> needs { std.sys.Fs } {
         }
         let text = try out.to_str()
         if text is .Ok(t) {
-            return .Some(LossyRead { text: t, binary: binary })
+            return .Some(LossyRead { text: t, binary: binary, exact_hash: exact_hash_bytes(bytes) })
         }
     }
     .None
@@ -1452,6 +1498,41 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
                 }
             }
         }
+    } else if tool == "apply_patch" {
+        let command = bloodwall.hook.extract_input_string(payload, "command")
+        if command is .Some(patch) {
+            let paths_found = false
+            let lines = patch.lines()
+            let i: u64 = 0
+            while (i < lines.len()) {
+                let line_opt = lines.get_view(i)
+                if line_opt is .Some(line) {
+                    let prefix = ""
+                    if line.starts_with("*** Add File: ") { prefix = "*** Add File: " }
+                    if line.starts_with("*** Update File: ") { prefix = "*** Update File: " }
+                    if line.starts_with("*** Delete File: ") { prefix = "*** Delete File: " }
+                    if line.starts_with("*** Move to: ") { prefix = "*** Move to: " }
+                    if prefix.len() > 0 {
+                        let target = line[prefix.len()..line.len()].trim()
+                        if target.len() > 0 {
+                            paths_found = true
+                            let check = decide_path_resolved(target, cwd, user_home(), cfg)
+                            if check.action == bloodwall.policy.DENY {
+                                decision = bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${bloodwall.policy.basename(target)}). Confirm before modifying it.")
+                                break
+                            }
+                            if check.action == bloodwall.policy.ASK {
+                                decision = check
+                            }
+                        }
+                    }
+                }
+                i += 1
+            }
+            input_missing = paths_found == false
+        } else {
+            input_missing = true
+        }
     } else if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" {
         let path = bloodwall.hook.extract_input_string(payload, "file_path")
         if path is .None {
@@ -1571,6 +1652,163 @@ pub fn quarantine_detail(processed: bloodwall.hook.Processed) -> str {
     "flag-only score ${processed.inject_score}; content unchanged"
 }
 
+// ---- reversible dedup store (opt-in hook.dedup_mode = "on") ----
+//
+// One file per block under <home>/dedup/<hash>.txt, holding the
+// exact redacted block text, owner-only (dir 0700, files 0600).
+// Only redacted text is stored, so recall can never resurrect a
+// secret. The store is not pruned by state.retention_days: a
+// reference already shown to the model must stay recallable, so
+// blocks live until the user deletes the directory (turning
+// dedup off stops new stores and replacements; existing blocks
+// stay recallable). Disk cost is the sum of unique large blocks
+// seen while dedup was on, each stored once.
+
+pub fn dedup_dir(home: str) -> str {
+    "${home}/dedup"
+}
+
+fn dedup_path(home: str, hash: str) -> str {
+    "${dedup_dir(home)}/${hash}.txt"
+}
+
+// Candidates already in the store with byte-identical content.
+// A missing, unreadable, symlinked, or content-mismatched entry
+// is simply not known: the block then passes in full again.
+pub fn dedup_known(home: str, candidates: Vec<bloodwall.dedup.Block>) -> Vec<bloodwall.dedup.Block> needs { std.sys.Fs } {
+    let known: Vec<bloodwall.dedup.Block> = []
+    if home.len() == 0 {
+        return known
+    }
+    let i: u64 = 0
+    while (i < candidates.len()) {
+        let item = candidates.get_view(i)
+        if item is .Some(block) {
+            if bloodwall.dedup.is_hash(block.hash) {
+                let path = dedup_path(home, block.hash)
+                if path_info(path).kind == "file" {
+                    let stored = read_opt(path)
+                    if stored is .Some(text) {
+                        if text == block.text {
+                            known.push(bloodwall.dedup.Block { hash: block.hash.clone(), text: block.text.clone() })
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    known
+}
+
+// Store first-occurrence blocks. Returns false when any block
+// could not be stored safely (planted symlink, unwritable dir,
+// or a same-hash different-text entry already present); the
+// caller then falls back to the non-dedup output whenever the
+// output contains references, so a reference never points at a
+// block that is not in the store.
+pub fn dedup_store(home: str, blocks: Vec<bloodwall.dedup.Block>) -> bool needs { std.sys.Fs } {
+    if blocks.len() == 0 {
+        return true
+    }
+    if home.len() == 0 {
+        return false
+    }
+    ensure_dirs(home)
+    let dir = dedup_dir(home)
+    let dir_info = path_info(dir)
+    if dir_info.kind != "missing" && dir_info.kind != "dir" {
+        return false
+    }
+    let made = try std.sys.Fs.make_dir_all(dir)
+    if made is .Err(_) {
+        return false
+    }
+    if path_info(dir).kind != "dir" {
+        return false
+    }
+    tighten_dir(dir)
+    let i: u64 = 0
+    while (i < blocks.len()) {
+        let item = blocks.get_view(i)
+        if item is .Some(block) {
+            if bloodwall.dedup.is_hash(block.hash) == false {
+                return false
+            }
+            let path = dedup_path(home, block.hash)
+            let info = path_info(path)
+            if info.kind == "file" {
+                let stored = read_opt(path)
+                if stored is .Some(text) {
+                    if text == block.text {
+                        i += 1
+                        continue
+                    }
+                }
+                return false
+            }
+            if info.kind != "missing" {
+                return false
+            }
+            let created = try std.sys.AtomicFile.create(path, 384)
+            let .Ok(file) = created else {
+                return false
+            }
+            let written = try std.sys.AtomicFile.write_all(file, std.bytes.of_str(block.text))
+            if written is .Ok(_) {
+                let committed = try std.sys.AtomicFile.commit(move file)
+                if committed is .Err(_) {
+                    return false
+                }
+            } else {
+                std.sys.AtomicFile.abort(move file)
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+// The stored redacted block for a hash, or None when the hash
+// is malformed, the entry is missing/not a regular file, or its
+// content no longer hashes to the name (corrupt or tampered:
+// never hand back content the reference did not name).
+pub fn dedup_recall(home: str, hash: str) -> Option<str> needs { std.sys.Fs } {
+    if home.len() == 0 || bloodwall.dedup.is_hash(hash) == false {
+        return .None
+    }
+    let path = dedup_path(home, hash)
+    if path_info(path).kind != "file" {
+        return .None
+    }
+    let stored = read_opt(path)
+    if stored is .Some(text) {
+        if bloodwall.dedup.block_hash(text) == hash {
+            return .Some(text)
+        }
+    }
+    .None
+}
+
+// The exact command printed in a dedup reference is a request
+// to see the block again. Do not apply this exemption to shell
+// pipelines, command lists, or arbitrary commands mentioning recall.
+fn is_dedup_recall(payload: str, tool: str) -> bool {
+    if tool != "Bash" {
+        return false
+    }
+    let command = bloodwall.hook.extract_input_string(payload, "command")
+    if command is .Some(raw) {
+        let text = raw.trim()
+        let prefix = "bloodwall recall "
+        if text.starts_with(prefix) {
+            return bloodwall.dedup.is_hash(text[prefix.len()..text.len()])
+        }
+    }
+    false
+}
+
 fn handle_post(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
     let payload = call.payload
     let home = call.home
@@ -1596,9 +1834,40 @@ fn handle_post(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.C
         append_line(session_path(home, session), "result ${fp} ${result_hash}")
     }
     let cfg_post = load_config(home, field_or(payload, "cwd", ""))
-    let processed = bloodwall.hook.process_full(payload, cfg_post.injection_mode)
+    // Reversible dedup (opt-in, default off): plan once, verify
+    // candidates against the local store, finish, then store
+    // first occurrences before any reference is emitted. If
+    // storing fails and the output carries references, fall
+    // back to the plain processed output so no reference points
+    // at a block that is not recallable.
+    let dedup_on = cfg_post.dedup_mode == bloodwall.policy.DEDUP_ON && home.len() > 0 && is_dedup_recall(payload, tool) == false
+    let plan = bloodwall.hook.plan_post(payload, cfg_post.injection_mode, dedup_on)
+    let known: Vec<bloodwall.dedup.Block> = []
+    if dedup_on && plan.candidates.len() > 0 {
+        known = dedup_known(home, plan.candidates)
+    }
+    let outcome = bloodwall.hook.finish_post(move plan, known)
+    let processed = outcome.processed
+    if dedup_on && outcome.blocks_to_store.len() > 0 {
+        if dedup_store(home, outcome.blocks_to_store) == false && outcome.dedup_replaced > 0 {
+            let fallback = bloodwall.hook.process_full(payload, cfg_post.injection_mode)
+            if fallback.inject_score >= bloodwall.inject.threshold() {
+                record_event(EventRecord { home: home.clone(), session: session.clone(), event: "quarantine", tool: tool.clone(), kind: std.text.join(fallback.inject_signals, ","), detail: quarantine_detail(fallback) })
+            }
+            if fallback.output is .Some(text) {
+                if fallback.kinds.len() > 0 {
+                    record_event(EventRecord { home: home.clone(), session: session.clone(), event: "redact", tool: tool.clone(), kind: std.text.join(fallback.kinds, ","), detail: "bytes ${fallback.response_len} -> ${fallback.redacted_len}" })
+                }
+                return .Some(text)
+            }
+            return .None
+        }
+    }
     if processed.inject_score >= bloodwall.inject.threshold() {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "quarantine", tool: tool.clone(), kind: std.text.join(processed.inject_signals, ","), detail: quarantine_detail(processed) })
+    }
+    if outcome.dedup_replaced > 0 {
+        record_event(EventRecord { home: home.clone(), session: session.clone(), event: "dedup", tool: tool.clone(), kind: "repeated-block", detail: "replaced ${outcome.dedup_replaced} block(s), saved ${outcome.dedup_saved_bytes} content bytes" })
     }
     if processed.output is .Some(text) {
         if processed.kinds.len() > 0 {
@@ -1820,4 +2089,17 @@ test "retention session log names" {
     assert session_log_name_ok("has space.log") == false
     assert session_log_name_ok("config.toml") == false
     assert session_log_name_ok("events.jsonl") == false
+}
+
+test "item10 exact hash distinguishes binary bytes" {
+    // Lossy text maps 0x00, 0xff, and space alike; the exact
+    // byte hash must not.
+    let nul: Vec<u8> = [65, 0, 66]
+    let ff: Vec<u8> = [65, 255, 66]
+    let space: Vec<u8> = [65, 32, 66]
+    assert exact_hash_bytes(nul) != exact_hash_bytes(ff)
+    assert exact_hash_bytes(nul) != exact_hash_bytes(space)
+    assert exact_hash_bytes(ff) != exact_hash_bytes(space)
+    assert exact_hash_bytes(nul) == exact_hash_bytes(nul)
+    assert exact_hash_bytes(nul).len() == 32
 }

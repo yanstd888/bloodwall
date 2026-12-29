@@ -525,3 +525,47 @@ test "fix cookie json dump boundary" {
     let spaced = scan("{\"Cookie\":\"session=${v1}\" , \"note\":\"keep;public=${v2}\"}")
     assert spaced.text.contains(v2)
 }
+
+test "item10 twilio identifier sk live short explicit values" {
+    // Twilio AC is an account identifier, not a credential:
+    // plain and base64-encoded forms stay clean. The SK API
+    // key redacts in both forms.
+    assert_clean(fx("sid=A", "C0123456789abcdef0123456789abcdef"))
+    assert_clean("sid=QUMwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZg==")
+    assert_redacts(fx("k=S", "K0123456789abcdef0123456789abcdef"), "twilio-api-key")
+    assert scan("key=U0swMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZg==").changed
+    // Separator-mutated Stripe spellings with a full tail.
+    assert_redacts(fx("k=sk.li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk"), "stripe-secret-key")
+    assert_redacts(fx("k=rk.li", "ve_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk"), "stripe-restricted-key")
+    assert_redacts(fx("k=sk.te", "st_51H7qK2mNpR4tVwXyZ9aBcDeFgHiJk"), "stripe-test-key")
+    assert_clean("see sk.live for the status page and risk_live_data_pipeline_status_report_v2")
+    // Short values in explicit credential context redact.
+    assert scan("password=hunter2").changed
+    assert scan("password=abc123").changed
+    assert scan("passwd=Xk9mQ2").changed
+    assert scan("DB_PASSWORD=short1").changed
+    assert scan("password = \"correct horse battery\"").changed
+    assert scan("Authorization: Bearer abc123").changed
+    assert scan("Authorization: Basic abc123").changed
+    assert scan("x-api-key: abc12345").changed
+    // Status words, type names, masks, prose, and bloodwall's
+    // own redaction marker stay readable.
+    assert_clean("password: incorrect")
+    assert_clean("password: required")
+    assert_clean("password: string")
+    assert_clean("password=********")
+    assert_clean("password = changeme")
+    assert_clean("the bearer carried this letter")
+    assert_clean("Authorization: Bearer token")
+    assert_clean("x-api-key: required")
+    assert_clean("[bloodwall: redacted stripe-secret-key]")
+    assert_clean("password=<redacted>")
+}
+
+test "password metadata and generic annotations stay readable" {
+    assert_clean("password_policy=optional")
+    assert_clean("password_field=username")
+    assert_clean("def login(password: Optional[str]):")
+    assert scan(fx("DB_PASSWORD=hunt", "er2")).changed
+    assert scan(fx("password: hunt", "er2")).changed
+}

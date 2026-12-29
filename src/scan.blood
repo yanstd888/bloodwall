@@ -341,6 +341,89 @@ fn canonical_array(s: str, at: u64) -> Canon {
     Canon { text: "", next: i, ok: false }
 }
 
+// Stable merge sort of key/value pairs by key (item 10): the
+// bubble sort was quadratic, so a call input or config object
+// with thousands of keys stalled the hook/scan. O(n log n),
+// duplicate keys keep their original order.
+fn sort_pairs(move keys: Vec<str>, move values: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let n = keys.len()
+    if n <= 1 {
+        return (keys, values)
+    }
+    let mid = n / 2
+    let left_keys: Vec<str> = []
+    let left_values: Vec<str> = []
+    let right_keys: Vec<str> = []
+    let right_values: Vec<str> = []
+    let i: u64 = 0
+    while (i < n) {
+        let k = keys.get_cloned(i)
+        let v = values.get_cloned(i)
+        if k is .Some(key) {
+            if v is .Some(value) {
+                if i < mid {
+                    left_keys.push(key)
+                    left_values.push(value)
+                } else {
+                    right_keys.push(key)
+                    right_values.push(value)
+                }
+            }
+        }
+        i += 1
+    }
+    let (sorted_left_keys, sorted_left_values) = sort_pairs(move left_keys, move left_values)
+    let (sorted_right_keys, sorted_right_values) = sort_pairs(move right_keys, move right_values)
+    let out_keys: Vec<str> = []
+    let out_values: Vec<str> = []
+    let a: u64 = 0
+    let b: u64 = 0
+    while (a < sorted_left_keys.len() && b < sorted_right_keys.len()) {
+        let lk = sorted_left_keys.get_cloned(a)
+        let rk = sorted_right_keys.get_cloned(b)
+        let take_left = true
+        if lk is .Some(left_key) {
+            if rk is .Some(right_key) {
+                take_left = left_key <= right_key
+            }
+        }
+        if take_left {
+            let v = sorted_left_values.get_cloned(a)
+            if lk is .Some(key) {
+                out_keys.push(key)
+            }
+            if v is .Some(value) {
+                out_values.push(value)
+            }
+            a += 1
+        } else {
+            let v = sorted_right_values.get_cloned(b)
+            if rk is .Some(key) {
+                out_keys.push(key)
+            }
+            if v is .Some(value) {
+                out_values.push(value)
+            }
+            b += 1
+        }
+    }
+    while (a < sorted_left_keys.len()) {
+        let k = sorted_left_keys.get_cloned(a)
+        let v = sorted_left_values.get_cloned(a)
+        if k is .Some(key) { out_keys.push(key) }
+        if v is .Some(value) { out_values.push(value) }
+        a += 1
+    }
+    while (b < sorted_right_keys.len()) {
+        let k = sorted_right_keys.get_cloned(b)
+        let v = sorted_right_values.get_cloned(b)
+        if k is .Some(key) { out_keys.push(key) }
+        if v is .Some(value) { out_values.push(value) }
+        b += 1
+    }
+    (out_keys, out_values)
+}
+
 fn canonical_object(s: str, at: u64) -> Canon {
     let keys: Vec<str> = []
     let values: Vec<str> = []
@@ -377,40 +460,7 @@ fn canonical_object(s: str, at: u64) -> Canon {
     if i >= s.len() || s.byte(i) != 125 {
         return Canon { text: "", next: i, ok: false }
     }
-    // bubble sort by key (objects in configs are small)
-    let n = keys.len()
-    let a: u64 = 0
-    while (a < n) {
-        let bidx: u64 = 0
-        while (bidx + 1 < n - a) {
-            let left = keys.get_view(bidx)
-            let right = keys.get_view(bidx + 1)
-            if left is .Some(l) {
-                if right is .Some(r) {
-                    if l > r {
-                        let tmp_key = keys.get_cloned(bidx)
-                        let tmp_val = values.get_cloned(bidx)
-                        let next_key = keys.get_cloned(bidx + 1)
-                        let next_val = values.get_cloned(bidx + 1)
-                        if tmp_key is .Some(tk) {
-                            if next_key is .Some(nk) {
-                                keys[bidx] = nk
-                                keys[bidx + 1] = tk
-                            }
-                        }
-                        if tmp_val is .Some(tv) {
-                            if next_val is .Some(nv) {
-                                values[bidx] = nv
-                                values[bidx + 1] = tv
-                            }
-                        }
-                    }
-                }
-            }
-            bidx += 1
-        }
-        a += 1
-    }
+    let (keys, values) = sort_pairs(move keys, move values)
     let out = std.bytes.Bytes.new()
     out.push_str("{")
     let k: u64 = 0
@@ -1228,4 +1278,37 @@ test "review canonical strict mcp toplevel http authority pins escape" {
     assert rendered.contains("ab\\\"cd")
     assert rendered.contains("2026\\\"evil")
     assert canonical_json(rendered) is .Some(_)
+}
+
+test "item10 canonical many keys sorted" {
+    let forward = "{"
+    let i: u64 = 0
+    while (i < 2000) {
+        if i > 0 {
+            forward = "${forward},"
+        }
+        forward = "${forward}\"k${i}\":${i}"
+        i += 1
+    }
+    forward = "${forward}}"
+    let reverse = "{"
+    let j: u64 = 2000
+    while (j > 0) {
+        j -= 1
+        if j < 1999 {
+            reverse = "${reverse},"
+        }
+        reverse = "${reverse}\"k${j}\":${j}"
+    }
+    reverse = "${reverse}}"
+    let a = canonical_json(forward)
+    let b = canonical_json(reverse)
+    assert a is .Some(_)
+    assert b is .Some(_)
+    if a is .Some(left) {
+        if b is .Some(right) {
+            assert left == right
+            assert pin_hash(left) == pin_hash(right)
+        }
+    }
 }

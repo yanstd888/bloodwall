@@ -82,6 +82,16 @@ pub fn config_problems(text: str) -> Vec<str> {
                                 bare != "\"wrap\"" && bare != "'wrap'" {
                                 problems.push("config line ${i + 1}: injection_mode must be \"flag\", \"wrap\", or \"off\"")
                             }
+                        } else if key == "dedup_mode" {
+                            if bare != "\"on\"" && bare != "'on'" &&
+                                bare != "\"off\"" && bare != "'off'" {
+                                problems.push("config line ${i + 1}: dedup_mode must be \"on\" or \"off\"")
+                            }
+                        } else if key == "dedup_mode" {
+                            if bare != "\"on\"" && bare != "'on'" &&
+                                bare != "\"off\"" && bare != "'off'" {
+                                problems.push("config line ${i + 1}: dedup_mode must be \"on\" or \"off\"")
+                            }
                         } else if key == "disable_tier_a" {
                             if bare == "true" {
                                 problems.push("config line ${i + 1}: disable_tier_a = true would weaken Tier A provider-key redaction")

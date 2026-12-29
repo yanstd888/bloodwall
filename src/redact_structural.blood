@@ -296,6 +296,47 @@ pub fn value_run_end(s: str, at: u64) -> u64 {
     j
 }
 
+// Words that appear after a credential name/header without being
+// a credential: status, type annotations, and prose (item 10).
+// Short explicit-context values redact only when the value is
+// not one of these.
+pub fn is_nonsecret_word(s: str, start: u64, end: u64) -> bool {
+    let len = end - start
+    let words: Vec<str> = ["true", "false", "null", "none", "nil",
+        "required", "incorrect", "invalid", "expired", "missing",
+        "empty", "reset", "changed", "token", "string", "str",
+        "number", "boolean", "bool", "undefined", "unknown",
+        "unset", "disabled", "enabled", "present", "absent",
+        "redacted", "masked", "hidden", "yes", "no", "on", "off"]
+    let i: u64 = 0
+    while (i < words.len()) {
+        let w = words.get_view(i)
+        if w is .Some(word) {
+            if word.len() == len && starts_with_ci_at(s, start, word.to_owned()) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Mask/filler values (********, xxxxxxxx) carry no secret.
+pub fn is_filler_value(s: str, start: u64, end: u64) -> bool {
+    if end <= start {
+        return true
+    }
+    let i = start
+    while (i < end) {
+        let b = s.byte(i)
+        if b != 42 && b != 120 && b != 88 && b != 46 && b != 45 && b != 95 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
 pub fn match_bearer(s: str, at: u64) -> Option<Hit> {
     if starts_with_ci_at(s, at, "bearer") == false {
         return .None
@@ -310,8 +351,36 @@ pub fn match_bearer(s: str, at: u64) -> Option<Hit> {
     }
     let vstart = skip_spaces(s, if sep == 58 || sep == 61 { after + 1 } else { after })
     let vend = value_run_end(s, vstart)
-    if vend - vstart < 16 || is_placeholder(s, vstart, vend) {
+    if is_placeholder(s, vstart, vend) || is_nonsecret_word(s, vstart, vend) ||
+        is_filler_value(s, vstart, vend) {
         return .None
+    }
+    if vend - vstart < 16 {
+        // Short bearer value (item 10): the scheme spelling is
+        // the credential context, so Bearer abc123 redacts, but
+        // prose ("the bearer carried this") does not: require
+        // the exact Bearer/BEARER scheme, a real separator, at
+        // least 6 chars, and a digit or mixed case in the value.
+        if vend - vstart < 6 || is_alnum(sep) {
+            return .None
+        }
+        if starts_with_at(s, at, "Bearer") == false &&
+            starts_with_at(s, at, "BEARER") == false {
+            return .None
+        }
+        let has_digit = false
+        let has_upper = false
+        let has_lower = false
+        let i = vstart
+        while (i < vend) {
+            if is_digit(s.byte(i)) { has_digit = true }
+            if is_upper(s.byte(i)) { has_upper = true }
+            if is_lower(s.byte(i)) { has_lower = true }
+            i += 1
+        }
+        if has_digit == false && (has_upper == false || has_lower == false) {
+            return .None
+        }
     }
     // No-separator form (Bearer<token>) needs a digit in the value
     // so identifiers like BearerTokenValue stay clean.
@@ -404,7 +473,19 @@ pub fn match_auth_header(s: str, at: u64) -> Option<Hit> {
         }
         let vstart = skip_spaces(s, scheme_end)
         let vend = value_run_end(s, vstart)
-        if vend - vstart < 12 || is_placeholder(s, vstart, vend) {
+        if is_placeholder(s, vstart, vend) || is_nonsecret_word(s, vstart, vend) ||
+            is_filler_value(s, vstart, vend) {
+            return .None
+        }
+        // Known credential schemes carry short values too
+        // (Authorization: Basic abc123, item 10); an unknown
+        // scheme keeps the longer threshold.
+        let known_scheme =
+            (scheme_len == 5 && starts_with_ci_at(s, scheme_start, "basic")) ||
+            (scheme_len == 5 && starts_with_ci_at(s, scheme_start, "token")) ||
+            (scheme_len == 6 && starts_with_ci_at(s, scheme_start, "apikey"))
+        let min_len: u64 = if known_scheme { 6 } else { 12 }
+        if vend - vstart < min_len {
             return .None
         }
         return .Some(Hit { kind: "authorization-header", start: vstart, end: vend })
@@ -809,7 +890,12 @@ pub fn match_api_key_header(s: str, at: u64) -> Option<Hit> {
     }
     let vstart = skip_opt_quote(s, skip_spaces(s, j + 1))
     let vend = value_run_end(s, vstart)
-    if vend - vstart < 16 || is_placeholder(s, vstart, vend) {
+    // The header name is explicit credential context, so a
+    // short value redacts too (x-api-key: abc12345, item 10);
+    // status words, masks, and very short values stay readable
+    // (x-vault-token: short1 is a documented clean fixture).
+    if vend - vstart < 8 || is_placeholder(s, vstart, vend) ||
+        is_nonsecret_word(s, vstart, vend) || is_filler_value(s, vstart, vend) {
         return .None
     }
     .Some(Hit { kind: "api-key-header", start: vstart, end: vend })

@@ -577,7 +577,7 @@ test "fix credential paths and fp boundaries" {
     assert decide_bash("c=export; ${d}c f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
     assert decide_bash("eval f=.env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
     assert decide_bash("grep -e pattern .env", "/app", "/home/u", cfg).action == DENY
-    assert decide_bash("truncate -s 0 app.log", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("truncate -s 0 app.log", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("psql -c \"truncate table users\"", "/app", "/home/u", cfg).action == ASK
 }
 
@@ -603,4 +603,223 @@ test "retention days default parse and project cannot move it" {
     assert merge_project_config(move user3, "retention_days = 1").retention_days == 30
     let user_off = parse_config("retention_days = 0", move default_config())
     assert merge_project_config(move user_off, "retention_days = 1").retention_days == 0
+}
+
+test "dedup config opt-in user only" {
+    assert default_config().dedup_mode == DEDUP_OFF
+    let on = parse_config("[hook]\ndedup_mode = \"on\"", move default_config())
+    assert on.dedup_mode == DEDUP_ON
+    let off = parse_config("[hook]\ndedup_mode = 'off'", move on)
+    assert off.dedup_mode == DEDUP_OFF
+    // Unknown value keeps the mode in force; a comment cannot flip it.
+    let junk = parse_config("dedup_mode = \"banana\" # on", move default_config())
+    assert junk.dedup_mode == DEDUP_OFF
+    let commented = parse_config("# dedup_mode = \"on\"", move default_config())
+    assert commented.dedup_mode == DEDUP_OFF
+    // Project config can neither enable nor disable dedup.
+    let proj_on = merge_project_config(move default_config(), "[hook]\ndedup_mode = \"on\"")
+    assert proj_on.dedup_mode == DEDUP_OFF
+    let user_on = parse_config("dedup_mode = \"on\"", move default_config())
+    let proj_off = merge_project_config(move user_on, "[hook]\ndedup_mode = \"off\"")
+    assert proj_off.dedup_mode == DEDUP_ON
+}
+
+test "item10 nested brace and ansi-c credential reads" {
+    let cfg = default_config()
+    let d = "$"
+    // Nested brace expansion bash actually performs.
+    assert decide_bash("cat {.e{nv,x},README}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat {{.env,README},LICENSE}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat {README,{.env,LICENSE}}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat {.env,README}{,.bak}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat .en{v,w}", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat {.en{v..w},README}", "/app", "/home/u", cfg).action == DENY
+    // No top-level comma: outer braces stay literal in bash, so
+    // {.e{nv,x}} opens {.env}/{.ex}, not .env. Benign stays allow.
+    assert decide_bash("cat {.e{nv,x}}", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cat {.env}", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cat {README,LICENSE}", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo {.e{nv,x},README}", "/app", "/home/u", cfg).action == ALLOW
+    // Expansion past the work budget asks, never allows unseen.
+    assert decide_bash("cat {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}", "/app", "/home/u", cfg).action == ASK
+    // ANSI-C unicode/octal escapes decode to the real path.
+    assert decide_bash("cat ${d}'\\u002eenv'", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat ${d}'\\U0000002eenv'", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat ${d}'\\x2eenv'", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat ${d}'\\056env'", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("${d}'\\u0072m' -rf src", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cat ${d}'README.md'", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cat ${d}'\\u0052EADME.md'", "/app", "/home/u", cfg).action == ALLOW
+}
+
+test "item10 read herestring assignments" {
+    let cfg = default_config()
+    let d = "$"
+    assert decide_bash("read f <<< .env; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("read -r f <<< '.env'; cat \"${d}f\"", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("read a b <<< '.env README'; cat ${d}a", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("read a b <<< 'README .env'; cat ${d}b", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("IFS=, read f g <<< '.env,README'; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("read -a f <<< '.env README'; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("read <<< .env; cat ${d}REPLY", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("while read f; do cat ${d}f; done <<< .env", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("read f <<'EOF'\n.env\nEOF\ncat ${d}f", "/app", "/home/u", cfg).action == DENY
+    // Benign reads stay allowed, and reassignment wins.
+    assert decide_bash("read f <<< README.md; cat ${d}f", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("read a b <<< 'README LICENSE'; cat ${d}b", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("read f <<< .env; f=README.md; cat ${d}f", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo .env", "/app", "/home/u", cfg).action == ALLOW
+}
+
+test "item10 destructive breadth" {
+    let cfg = default_config()
+    assert decide_bash("truncate -s 0 app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("truncate -s0 app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("truncate --size=0 app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("truncate -s 10 app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("truncate -r README.md app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("aws s3 rb s3://bucket --force", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("aws s3 rm s3://bucket --recursive", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rsync -a --delete src/ dst/", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rsync -a --delete-after src/ dst/", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp /dev/null app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("> app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash(">app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash(": > app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("true > app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cat /dev/null > app.log", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("redis-cli FLUSHALL", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("redis-cli -h cache flushdb", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("mongosh --eval 'db.dropDatabase()'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("mongo --eval 'db.users.drop()'", "/app", "/home/u", cfg).action == ASK
+    // Benign counterparts stay allowed.
+    assert decide_bash("truncate -s +10M disk.img", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("truncate --help", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("aws s3 ls", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("aws s3 rm s3://bucket/key", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git worktree remove ../wt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git worktree list", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rsync -a src/ dst/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rsync -an --delete src/ dst/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cp README.md /tmp/x", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cp /dev/null /dev/null", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cp -n /dev/null app.log", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo hi > app.log", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo hi >> app.log", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash(": >> app.log", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("> /dev/null", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cat README.md > /tmp/out.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("redis-cli GET key", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("mongosh --eval 'db.users.find()'", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo 'redis-cli FLUSHALL'", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -r FLUSHALL docs", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("psql -c \"truncate table users\"", "/app", "/home/u", cfg).action == ASK
+}
+
+test "item10 transcript tokens ignore decoys" {
+    // Decoy usage object and content mentions before the real
+    // message must not inflate or erase the measured total.
+    let decoy = "{\"usage\":{\"input_tokens\":999999},\"message\":{\"id\":\"m1\",\"model\":\"claude\",\"content\":\"input_tokens 888888 <synthetic>\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}"
+    assert transcript_tokens(decoy) == 15
+    let nested_id = "{\"decoy\":{\"id\":\"m1\"},\"message\":{\"id\":\"m1\",\"model\":\"claude\",\"usage\":{\"input_tokens\":10}}}"
+    assert transcript_tokens("${nested_id}\n${nested_id}") == 10
+    let synthetic = "{\"message\":{\"id\":\"m2\",\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":999}}}"
+    assert transcript_tokens(synthetic) == 0
+    let spaced = "{ \"message\" : { \"id\" : \"m3\" , \"model\" : \"claude\" , \"usage\" : { \"input_tokens\" : 7 , \"cache_read_input_tokens\" : 3 } } }"
+    assert transcript_tokens(spaced) == 10
+    // Non-integer usage values count as 0 for that class.
+    let broken = "{\"message\":{\"id\":\"m4\",\"model\":\"claude\",\"usage\":{\"input_tokens\":1.5,\"output_tokens\":-5,\"cache_read_input_tokens\":\"9\"}}}"
+    assert transcript_tokens(broken) == 0
+}
+
+test "item10 fingerprint many keys canonical" {
+    // Thousands of keys in opposite orders fingerprint equal
+    // (merge sort, not the old quadratic bubble sort).
+    let forward = "{"
+    let i: u64 = 0
+    while (i < 2000) {
+        if i > 0 {
+            forward = "${forward},"
+        }
+        forward = "${forward}\"k${i}\":${i}"
+        i += 1
+    }
+    forward = "${forward}}"
+    let reverse = "{"
+    let j: u64 = 2000
+    while (j > 0) {
+        j -= 1
+        if j < 1999 {
+            reverse = "${reverse},"
+        }
+        reverse = "${reverse}\"k${j}\":${j}"
+    }
+    reverse = "${reverse}}"
+    assert call_fingerprint("Bash", forward) == call_fingerprint("Bash", reverse)
+    let changed = "{"
+    let k: u64 = 0
+    while (k < 2000) {
+        if k > 0 {
+            changed = "${changed},"
+        }
+        changed = "${changed}\"k${k}\":${k + 1}"
+        k += 1
+    }
+    changed = "${changed}}"
+    assert call_fingerprint("Bash", forward) != call_fingerprint("Bash", changed)
+}
+
+test "read snapshot fields and pipeline scope" {
+    let d = "$"
+    let cfg = default_config()
+    assert decide_bash("echo --help > help.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo %s > format.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo -n > empty.txt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("printf %s > empty.txt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp -nv /dev/null app.log", "/app", "/home/u", cfg).action == ALLOW
+
+    let parsed = tokenize("IFS=: read -r a b <<< ':blue'; echo ${d}a ${d}b")
+    let snaps = segment_snapshots(parsed.segments)
+    let (a, _) = lookup_assign(snapshot_at(snaps, 1), "a")
+    let (b, _) = lookup_assign(snapshot_at(snaps, 1), "b")
+    assert a == ""
+    assert b == "blue"
+
+    let scoped = tokenize("read f <<< first; while read g; do echo ${d}g; done <<< second; echo ${d}f")
+    let snapshots = segment_snapshots(scoped.segments)
+    let (f, _) = lookup_assign(snapshot_at(snapshots, scoped.segments.len() - 1), "f")
+    let (g, _) = lookup_assign(snapshot_at(snapshots, scoped.segments.len() - 1), "g")
+    assert f == "first"
+    assert g == "second"
+
+    let piped = tokenize("f=parent; true | read f <<< child; echo ${d}f")
+    let (parent, _) = lookup_assign(snapshot_at(segment_snapshots(piped.segments), 3), "f")
+    assert parent == "parent"
+    let left = tokenize("f=parent; read f <<< child |& true; echo ${d}f")
+    let (left_parent, _) = lookup_assign(snapshot_at(segment_snapshots(left.segments), 3), "f")
+    assert left_parent == "parent"
+
+    let first_line = tokenize("IFS= read f <<< ${d}'first\\nsecond'; echo ${d}f")
+    let (first, _) = lookup_assign(snapshot_at(segment_snapshots(first_line.segments), 1), "f")
+    assert first == "first"
+    assert decide_bash("read -n 4 f <<< example", "/app", "/home/u", cfg).action == ASK
+}
+
+test "ANSI-C escaped bytes and quoted NUL boundary" {
+    assert decode_ansi_c("\\xC3\\xA9") == "é"
+    assert decode_ansi_c("\\303\\251") == "é"
+    let d = "$"
+    let parsed = tokenize("echo ${d}'first\\x00discard'second")
+    let seg = parsed.segments.get_cloned(0)
+    if seg is .Some(command) {
+        let word = command.tokens.get_cloned(1)
+        if word is .Some(text) {
+            assert text == "firstsecond"
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
 }

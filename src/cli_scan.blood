@@ -147,7 +147,10 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
             let content_id = ""
             let lossy = state.read_lossy(path.to_owned())
             if lossy is .Some(l) {
-                content_id = scan.pin_hash(l.text)
+                // Exact bytes, not lossy text: two binary files
+                // differing only in non-text bytes are not the
+                // same file (item 10).
+                content_id = l.exact_hash
             }
             let link = state.is_symlink(path.to_owned())
             let duplicate = false
@@ -293,7 +296,15 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                 item_ids.push("file:${canon_path}")
                 alt_ids.push("file:${scanned_path}")
                 legacy_ids.push("file:${path}")
-                items.push(text)
+                if lossy.binary {
+                    // Pin the exact bytes beside the lossy text:
+                    // a binary change that only moves non-text
+                    // bytes must still trip pin-changed (item 10).
+                    // Text files keep their existing pin input.
+                    items.push("${text}\n\u{1}bloodwall-exact:${lossy.exact_hash}")
+                } else {
+                    items.push(text)
+                }
                 let item_idx: u64 = 0
                 while (item_idx < items.len()) {
                     let id_opt = item_ids.get_view(item_idx)

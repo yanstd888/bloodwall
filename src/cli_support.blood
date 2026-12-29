@@ -310,3 +310,60 @@ fn has_flag(args: Vec<str>, name: str) -> bool {
     false
 }
 
+// bloodwall recall <hash> [--json]: print a deduped block from
+// the local store exactly as stored (the redacted original; no
+// newline added), so a hash reference in tool output is
+// reversible. Exit 1 when the hash is malformed or no verified
+// block is stored under it, 2 on usage errors.
+pub fn run_recall(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let json_out = has_flag(args, "--json")
+    let hash = ""
+    let json_count: u64 = 0
+    let i: u64 = 0
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(arg) {
+            if arg == "--json" {
+                json_count += 1
+            } else if arg.starts_with("-") {
+                return usage_error_json("recall", "unknown argument '${arg}'", json_out)
+            } else if hash.len() > 0 {
+                return usage_error_json("recall", "unexpected argument '${arg}' (exactly one hash)", json_out)
+            } else {
+                hash = arg.to_owned()
+            }
+        }
+        i += 1
+    }
+    if json_count > 1 {
+        return usage_error_json("recall", "duplicate flag --json", json_out)
+    }
+    if hash.len() == 0 {
+        return usage_error_json("recall", "needs exactly one dedup hash (32 hex chars, from a '[bloodwall dedup: ...]' reference)", json_out)
+    }
+    if dedup.is_hash(hash) == false {
+        return error_exit_code("recall", "recall: '${hash}' is not a dedup hash (expected 32 lowercase hex chars)", json_out, 1)
+    }
+    let broken = state_problem()
+    if broken.len() > 0 {
+        return error_exit("recall", "recall: ${broken}", json_out)
+    }
+    let home = state.home_dir()
+    let found = state.dedup_recall(home, hash)
+    if found is .Some(text) {
+        if json_out {
+            let out = "{\"ok\":true,\"command\":\"recall\",\"hash\":\"${hash}\",\"bytes\":${text.len()},\"text\":\"${hook.json_escape(text)}\"}\n"
+            let written = try std.sys.Stdio.write_out(out)
+            if written is .Ok(_) {
+                return 0
+            }
+            return 1
+        }
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            return 0
+        }
+        return 1
+    }
+    error_exit_code("recall", "recall: no verified dedup block stored for hash ${hash} in ${state.dedup_dir(home)} (dedup may have been off, or the store was deleted)", json_out, 1)
+}

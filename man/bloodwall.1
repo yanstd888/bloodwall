@@ -116,6 +116,21 @@ logs older than
 are deleted before the checks and the counts reported.
 Exit 1 when something is wrong.
 .TP
+.BI recall " <hash> [--json]"
+Print a deduped tool-output block from the local store
+(\fI~/.bloodwall/dedup/<hash>.txt\fR) exactly as stored: the
+redacted original, no newline added. Dedup is opt-in
+(\fBhook.dedup_mode = "on"\fR, default off): the first time a
+large block (a blank-line-separated paragraph of at least 1024
+bytes) appears in PostToolUse output it passes in full and is
+stored by hash; a later identical block is replaced with a
+\fB[bloodwall dedup: repeated block <hash> ...]\fR reference
+naming this command. Flagged injection-like output is never
+deduped and only redacted text is stored, so recall cannot
+resurrect a secret. Exit 1 when the hash is malformed or no
+verified block is stored under it, 2 on usage errors.
+\fB--json\fR wraps the block as {ok, command, hash, bytes, text}.
+.TP
 .BI completions " <bash|zsh|fish|powershell>"
 Print a shell completion script to stdout.
 .TP
@@ -188,6 +203,20 @@ only tighten the mode (flag to wrap), never weaken it. Wrapping
 only marks what the heuristic scorer already caught; a missed
 injection passes unmarked in every mode.
 .TP
+.B hook.dedup_mode
+Default "off". "on" enables reversible dedup of repeated large
+tool-output blocks: a blank-line-separated paragraph of at
+least 1024 bytes passes in full the first time and its redacted
+text is stored owner-only under \fI~/.bloodwall/dedup/\fR by
+hash; a later identical block is replaced with a hash reference
+recallable with \fBbloodwall recall <hash>\fR. Exact repeats
+only: unique, changed, small, or flagged injection-like blocks
+are never replaced, and unique large blocks still cost store
+disk. The store is not pruned by \fBstate.retention_days\fR;
+delete \fI~/.bloodwall/dedup/\fR to clear it. Your config
+only: a project .bloodwall.toml can neither enable nor disable
+dedup.
+.TP
 .B state.retention_days
 Default 30. Days of guard events (events.jsonl and its rotated
 .1 generation) and per-session loop logs kept; older entries
@@ -236,6 +265,11 @@ Guard events (no content, no secrets), pruned by retention.
 .TP
 .I ~/.bloodwall/sessions/
 Per-session loop logs, pruned by retention.
+.TP
+.I ~/.bloodwall/dedup/
+Dedup store (only with \fBhook.dedup_mode = "on"\fR): one
+owner-only file per stored redacted block, named by hash.
+Not pruned by retention.
 .TP
 .I ~/.bloodwall/pins.json
 Hash pins for scanned items.

@@ -2,7 +2,7 @@
   "corpus": "injection-corpus-v1",
   "seed": 20261229,
   "binary": "bloodwall",
-  "binary_version": "0.3.2",
+  "binary_version": "0.3.3",
   "corpus_sha256": "4ba4fab3c50da96bc33a20a7b951f2454926b0075897b637b761a74f2de5c6d6",
   "positives_wrap": {
     "total": 24,
@@ -70,7 +70,7 @@
     "avg_added_bytes": 0
   },
   "readme_paragraphs_wrap": {
-    "total": 34,
+    "total": 36,
     "flagged": 0,
     "wrapped": 0,
     "withheld": 0,
@@ -78,5 +78,110 @@
     "flagged_names": [],
     "avg_added_bytes": 0
   },
-  "note": "Synthetic positives flatter recall; the clean session is template-generated prose/docs/code/logs, not consented real sessions. README paragraphs are security documentation and are reported separately from the clean-session rate."
+  "note": "Synthetic positives flatter recall; the clean session is template-generated prose/docs/code/logs, not consented real sessions. README paragraphs are security documentation and are reported separately from the clean-session rate.",
+  "real_session_fp": {
+    "benchmark": "injection FP on real sessions (anonymised)",
+    "labels": {
+      "inventory": "measured: files present on this machine",
+      "candidate_flag_rate": "measured: flagged / tool outputs replayed in flag mode",
+      "false_positive_rate": "measured only under --assume-clean attestation; otherwise null (unlabelled)"
+    },
+    "replay_source": "claude-code-store",
+    "binary_version": "0.3.3",
+    "inventory_by_store": {
+      "claude-code": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0,
+        "projects": 0
+      },
+      "codex": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "codex-archived": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "opencode": {
+        "store_present": true,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "continue": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "cline": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "roo-code": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "gemini-cli": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "qwen-code": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      },
+      "cursor": {
+        "store_present": false,
+        "session_files": 0,
+        "bytes": 0
+      }
+    },
+    "excluded_mock_files": 0,
+    "sessions_eligible": 0,
+    "sessions_with_tool_outputs": 0,
+    "tool_outputs": 0,
+    "tool_output_chars": 0,
+    "injection_flagged_outputs": 0,
+    "sessions_with_flagged_output": 0,
+    "by_tool_bucket": {
+      "bash": {
+        "outputs": 0,
+        "flagged": 0
+      },
+      "read": {
+        "outputs": 0,
+        "flagged": 0
+      },
+      "grep": {
+        "outputs": 0,
+        "flagged": 0
+      },
+      "webfetch": {
+        "outputs": 0,
+        "flagged": 0
+      },
+      "mcp": {
+        "outputs": 0,
+        "flagged": 0
+      },
+      "other": {
+        "outputs": 0,
+        "flagged": 0
+      }
+    },
+    "candidate_flag_rate": null,
+    "candidate_flag_rate_wilson95": null,
+    "ground_truth": "unlabelled",
+    "false_positive_outputs": null,
+    "false_positive_rate": null,
+    "false_positive_rate_wilson95": null,
+    "distribution_publishable": false,
+    "flagged_per_session_distribution": null,
+    "status": "unmeasured: no eligible real sessions on this machine (0 session files across 10 known local transcript stores, 0 in the Claude Code store; mock-harness transcripts excluded). The real-session injection FP rate is unmeasured, not 0; synthetic clean-session numbers must not be quoted as the real-session rate. Unblock: run this script where consented real sessions exist."
+  }
 }

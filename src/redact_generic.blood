@@ -8,6 +8,20 @@ namespace bloodwall.redact
 // pass / credential / connection / database / dsn / signature /
 // webhook / private. Checking those by first byte in a single
 // walk replaces ~33 substring scans over every ordinary word.
+// Match a password name or a delimited password suffix (DB_PASSWORD),
+// without treating metadata such as password_policy as a password.
+fn credential_name(s: str, at: u64, end: u64, word: str) -> bool {
+    if end - at < word.len() { return false }
+    let start = end - word.len()
+    if start > at {
+        let separator = s.byte(start - 1)
+        let camel_case = s.byte(start) >= 65 && s.byte(start) <= 90 &&
+            (separator >= 97 && separator <= 122 || is_digit(separator))
+        if separator != 95 && separator != 45 && separator != 46 && camel_case == false { return false }
+    }
+    starts_with_ci_at(s, start, word)
+}
+
 fn env_keyword_hint(s: str, at: u64, end: u64) -> bool {
     let i = at
     while (i < end) {
@@ -162,15 +176,42 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, r
         return .None
     }
     let vend = value_run_end(s, vstart)
+    // An explicit password name is credential context by
+    // declaration (item 10): password=hunter2 is a leak even
+    // though it fails the generic length/entropy gates. Status
+    // words, type names, placeholders, and masks stay readable.
+    let passphrase = credential_name(s, at, ident_end, "passphrase") ||
+        credential_name(s, at, ident_end, "pass_phrase")
+    let explicit_password = passphrase ||
+        credential_name(s, at, ident_end, "password") ||
+        credential_name(s, at, ident_end, "passwd") ||
+        (name_len == 3 && starts_with_ci_at(s, at, "pwd")) ||
+        (name_len == 4 && starts_with_ci_at(s, at, "pass"))
+    // An unquoted generic annotation is a type expression,
+    // e.g. password: Optional[str]. Quoted values still scan.
+    if explicit_password && s.byte(j) == 58 && sep_end == j + 1 &&
+        vstart == skip_ws_esc(s, sep_end) && vend < s.len() &&
+        s.byte(vend) == 91 && vend > vstart &&
+        (s.byte(vstart) >= 65 && s.byte(vstart) <= 90 ||
+         credential_name(s, vstart, vend, "list") || credential_name(s, vstart, vend, "dict") ||
+         credential_name(s, vstart, vend, "tuple") || credential_name(s, vstart, vend, "set")) {
+        let end = vend + 1
+        while (end < s.len() && end - vend <= 256 && s.byte(end) != 10 && s.byte(end) != 13) {
+            if s.byte(end) == 93 { return .None }
+            end += 1
+        }
+    }
     // A quoted value may continue past the first space
-    // (passphrase-style); extend to the closing quote only when
-    // the first run already looks like a secret, so quoted prose
-    // after a keyword stays readable. Unquoted values stop at
-    // the space: following words are never swallowed (RA3).
+    // (passphrase-style); extend to the closing quote when the
+    // first run already looks like a secret or the name is an
+    // explicit password name, so quoted prose after a generic
+    // keyword stays readable. Unquoted values stop at the
+    // space: following words are never swallowed (RA3).
     let extended = false
-    if vend - vstart >= 12 && vstart > 0 &&
+    if vstart > 0 &&
         (s.byte(vstart - 1) == 34 || s.byte(vstart - 1) == 39) &&
-        entropy(s, vstart, vend) >= 3.5 {
+        (explicit_password && vend > vstart && (s.byte(j) == 61 || at > 0 && (s.byte(at - 1) == 34 || s.byte(at - 1) == 39)) ||
+         vend - vstart >= 12 && entropy(s, vstart, vend) >= 3.5) {
         let quote = s.byte(vstart - 1)
         let j = vend
         while (j < s.len() && j - vstart <= 4096 && s.byte(j) != quote &&
@@ -182,14 +223,25 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, r
             extended = true
         }
     }
-    if vend - vstart < 12 {
-        return .None
-    }
     if is_placeholder(s, vstart, vend) {
         return .None
     }
     let specific = match_catalog(s, vstart, table)
     if specific is .Some(_) {
+        return .None
+    }
+    if explicit_password {
+        // Passphrase names keep a higher floor: passphrase=short
+        // is a documented clean fixture, while a quoted
+        // multi-word passphrase still redacts whole above.
+        let min_len: u64 = if passphrase { 8 } else { 6 }
+        if vend - vstart < min_len || is_nonsecret_word(s, vstart, vend) ||
+            is_filler_value(s, vstart, vend) {
+            return .None
+        }
+        return .Some(Hit { kind: "generic-secret", start: vstart, end: vend })
+    }
+    if vend - vstart < 12 {
         return .None
     }
     if extended == false && entropy(s, vstart, vend) < 3.5 {

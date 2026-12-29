@@ -64,6 +64,13 @@ pub fn table() -> Vec<Rule> {
         Rule { prefix: "rk_live_", kind: "stripe-restricted-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
         Rule { prefix: "sk_test_", kind: "stripe-test-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
         Rule { prefix: "rk_test_", kind: "stripe-test-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        // Separator-mutated spellings (item 10): sk.live_ with a
+        // full-length tail is a reconstructable Stripe secret,
+        // not a hostname; the underscore tail keeps it specific.
+        Rule { prefix: "sk.live_", kind: "stripe-secret-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "rk.live_", kind: "stripe-restricted-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "sk.test_", kind: "stripe-test-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
+        Rule { prefix: "rk.test_", kind: "stripe-test-key", min_tail: 16, charset: CS_ALNUM, exact_tail: false },
         Rule { prefix: "xoxb-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
         Rule { prefix: "xoxa-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },
         Rule { prefix: "xoxp-", kind: "slack-token", min_tail: 10, charset: CS_SLACK, exact_tail: false },

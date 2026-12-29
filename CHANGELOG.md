@@ -1,5 +1,63 @@
 # Changelog
 
+## Unreleased
+
+- Reversible dedup of repeated large tool-output blocks
+  (opt-in, `hook.dedup_mode = "on"` in your own
+  `~/.bloodwall/config.toml`; default off, and a project
+  `.bloodwall.toml` can neither enable nor disable it). After
+  redaction, a blank-line-separated paragraph of at least
+  1024 bytes passes in full the first time and its redacted
+  text is stored owner-only under `~/.bloodwall/dedup/` by
+  hash; a later identical block (same or later output) is
+  replaced with a `[bloodwall dedup: repeated block <hash>
+  ...]` reference, and the new `bloodwall recall <hash>
+  [--json]` command prints the stored redacted original
+  exactly. Only redacted text is stored, so recall cannot
+  resurrect a secret; flagged injection-like output is never
+  deduped; structural values, image/audio/video base64 data,
+  and strings whose JSON escapes would unescape lossily are
+  never rewritten; a same-hash different-text block is kept in
+  full (the 128-bit FNV hash is not collision resistant, so
+  replacement requires byte-identical verified content). If
+  storing fails, the hook falls back to the non-dedup output
+  rather than emitting an unrecallable reference. The store is
+  not pruned by `state.retention_days`; delete
+  `~/.bloodwall/dedup/` to clear it. Honest measurement
+  (`benchmark/dedup_corpus.py`, synthetic, model-visible
+  bytes not tokens): 8 KiB read x5 saved 76.2%, shared 2 KiB
+  paragraph x4 saved 40.7%, within-output repeat saved 58.2%;
+  unique large blocks, one-char-changed near-repeats, small
+  repeats, and flagged blocks saved exactly 0 while unique
+  blocks still cost store disk, and recalling every repeat
+  nets a loss of the reference + note overhead (~378 bytes).
+  No real-session savings percentage is claimed. Tests grew
+  135 to 142.
+- Injection real-session FP measurement tool
+  (`benchmark/injection_real_session_fp.py`): replays recorded
+  tool outputs from local Claude Code-format sessions through
+  the hook in flag mode, aggregates only (no content, paths, or
+  session ids; mock-harness transcripts refused/excluded;
+  distributions suppressed below 5 sessions). Unlabelled
+  sessions report a candidate flag rate with the FP rate null
+  (a flagged output may be a real injection); flagged counts
+  as FP only under `--assume-clean` owner attestation. On the
+  maintainer machine: 0 eligible real sessions, so the
+  real-session FP rate remains unmeasured, not 0
+  (`real_session_fp` in `benchmark/results-injection.json`,
+  preserved when the synthetic corpus regenerates; synthetic
+  re-run on 0.3.3 unchanged except README paragraphs 0/36).
+  Also: `wrap_value`/`collect_value` copy `Vec<u64>` spans with
+  `v + 0`, which type-checks on both Blood 0.0.25 (`view u64`)
+  and the pinned 0.0.26 (`u64`); regression assertions added to
+  the existing wrap test (test count unchanged).
+- `install.sh` now stages the downloaded binary inside the
+  install directory and checks its version report there before
+  the final rename, matching `install.ps1`: a wrong-version or
+  broken download no longer replaces a working `bloodwall`
+  before failing. Also refreshed the social preview for
+  v0.3.3 (135 release tests, Claude Code + OpenCode).
+
 ## v0.3.3 — 2026-12-29
 
 Eight optimizations in one pass: hook latency back down,

@@ -301,7 +301,13 @@ report-side, by message.id). The 181 repeated outputs
 (220,801 raw chars) replayed identically to their first
 appearance; measured dedup delta is exactly zero, and the
 repeated share is published so the unaddressed cost is visible
-rather than implied away. No fixture secret survived redaction
+rather than implied away. (Update, unreleased: reversible dedup
+now exists as opt-in `hook.dedup_mode = "on"`, default off; it
+was not part of this replay, whose dedup delta remains zero.
+Its separate synthetic corpus is `benchmark/dedup_corpus.py`:
+exact large repeats save 40-76% of model-visible bytes in
+those scenarios, unique/changed/small/flagged cases save 0,
+and no real-session percentage is claimed.) No fixture secret survived redaction
 (0 leaks) and no output shape broke in either arm.
 
 Anyone quoting a bloodwall savings percentage from this section
@@ -356,11 +362,29 @@ warning — none of that is measured here.
   anonymised real sessions replayed counterfactually (spec
   §24.4) are still unmeasured, and bloodwall publishes no
   real-world savings percentage. Anyone quoting one is
-  inventing it.
+  inventing it. Inventory audit 2026-12-29
+  (`benchmark/real_session_replay.py`, aggregates only — no
+  content, paths, or session ids in the output): **0 eligible
+  real sessions on the maintainer machine** — 0 session files
+  across 10 known local transcript stores (Claude Code, Codex
+  and its archive, OpenCode, Continue, Cline, Roo Code, Gemini
+  CLI, Qwen Code, Cursor), 0 projects in the Claude Code store.
+  Mock-harness transcripts in the workspace are scripted test
+  runs, not real sessions, and were excluded. Raw inventory:
+  [`benchmark/results-real-sessions.json`](benchmark/results-real-sessions.json).
+  The replay script is ready and fixture-tested; the blocker is
+  data, not tooling. Run it where consented real sessions exist
+  (distributions are suppressed below 5 sessions so a published
+  result stays anonymised).
 - **Q4 task success with a real model** — the mock harness
   above proves mechanism and honest task cost under a scripted
   policy, not model outcomes. Repeated real-model runs with
-  and without bloodwall (§24.5) are still unmeasured.
+  and without bloodwall (§24.5) are still unmeasured. Note that
+  transcript replay alone can never measure this: it shows what
+  bloodwall would have redacted/flagged (a mechanism proxy the
+  replay script reports), not what the model would then have
+  done. With 0 eligible real sessions (above) even the proxy is
+  currently unmeasured on real data.
 - **Injection flagging/wrap** — flag is the default, wrap is
   opt-in (`benchmark/injection_corpus.py`, seeded synthetic
   corpus through the hook binary): 24/24 positives flagged and
@@ -369,13 +393,28 @@ warning — none of that is measured here.
   clean session (2-3 paragraphs of prose/docs/code/logs per
   output across Bash/Read/Grep/MCP/WebFetch shapes; the one FP
   combined uploads + credentials + fetch( across paragraphs
-  into the exfiltration signal), 0/32 of this repo's README
-  paragraphs flagged. Flag and wrap flag the identical clean
-  item: detection does not change, only the response. Whole-file
-  self-scan of this repo flags 10/52 files, all security docs or
-  source quoting attack phrases, which is the expected false-
-  positive class. Real-session FP rate is unmeasured, and
-  synthetic positives flatter recall.
+  into the exfiltration signal), 0/36 of this repo's README
+  paragraphs flagged (re-run 2026-12-29 on the 0.3.3 binary;
+  synthetic numbers unchanged, README grew). Flag and wrap flag
+  the identical clean item: detection does not change, only the
+  response. Whole-file self-scan of this repo flags 10/52 files,
+  all security docs or source quoting attack phrases, which is
+  the expected false-positive class. Real-session FP rate is
+  unmeasured, and synthetic positives flatter recall.
+  `benchmark/injection_real_session_fp.py` now measures it where
+  consented real sessions exist (aggregates only -- counts,
+  rates, tool buckets; no content, paths, or session ids;
+  mock-harness transcripts refused/excluded; per-session
+  distributions suppressed below 5 sessions). Unlabelled
+  sessions yield a candidate flag rate only -- a flagged output
+  may be a real injection, so FP <= flagged and the FP rate
+  stays null; flagged counts as FP only under the owner's
+  `--assume-clean` attestation. Run on the maintainer machine
+  2026-12-29 it found the same inventory as above: **0 eligible
+  real sessions, 0 tool outputs, candidate and FP rates both
+  null -- unmeasured, not 0** (`real_session_fp` block in
+  [`benchmark/results-injection.json`](benchmark/results-injection.json),
+  preserved across synthetic-corpus regeneration).
 - **Competitors** — RTK, Headroom, and agent-warden were not run
   on this corpus. No comparative claim is made.
 - **macOS arm64 latency** — not benchmarked; the numbers above

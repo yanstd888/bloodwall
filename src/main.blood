@@ -10,7 +10,15 @@ pub fn help_text() -> str {
              scanned (an empty scan is not a clean result),
              2 on usage errors. '--' ends flag parsing, so a
              path starting with '-' can be scanned after it.\n  report [--days N] [--tz +H] [--json] [--compare]  (N 0..36500;
-             --days 0, the default, means all recorded time)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml, priced per usage date (the\n             latest row effective on or before each usage date);\n             no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Prunes\n             expired events/session logs per state.retention_days\n             (default 30, 0 = off); otherwise changes nothing.\n             Exit 1 when something is wrong.\n  completions <bash|zsh|fish|powershell>
+             --days 0, the default, means all recorded time)\n             measured token classes per model from Claude Code\n             transcripts plus guard events. Cost only from your dated\n             ~/.bloodwall/prices.toml, priced per usage date (the\n             latest row effective on or before each usage date);\n             no price is invented.\n  init [--project] [--remove] [--json] [--command PATH]\n             install Pre/PostToolUse hooks into Claude Code settings\n             (~/.claude/settings.json, or .claude/settings.json with\n             --project; CLAUDE_CONFIG_DIR honored). Merges safely,\n             backs up first, idempotent. --remove uninstalls only\n             bloodwall entries. Creates ~/.bloodwall/config.toml if absent.\n  setup [--target opencode|claude-code] [--preset 9routerx|supertoken|other|manual]\n             [--base-url URL] [--model ID] [--config PATH] [--schema v1|v2]\n             [--env-var NAME] [--json]\n             generate agent config; presets equal footing, opt-in;\n             API keys are {env:...} references, never plaintext.\n             No arguments lists presets. No network in this build.\n  doctor [--json]\n             check binary, installed hooks, config, state. Prunes\n             expired events/session logs per state.retention_days\n             (default 30, 0 = off); otherwise changes nothing.\n             Exit 1 when something is wrong.\n  recall <hash> [--json]
+             print a deduped tool-output block from the local
+             store (~/.bloodwall/dedup) exactly as stored (the
+             redacted original). Only with opt-in
+             [hook] dedup_mode = \"on\": a repeated large block is
+             replaced by a '[bloodwall dedup: ...]' hash
+             reference naming this command. Exit 1 when no
+             verified block is stored under the hash.
+  completions <bash|zsh|fish|powershell>
              print a shell completion script to stdout
   version    print version (supports --json)\n  help [command]  this text, or one command's help (also
              --help/-h, and '<command> --help'; no arguments
@@ -31,13 +39,14 @@ pub fn unknown(cmd: str) -> str {
 
 pub fn is_command_name(cmd: str) -> bool {
     cmd == "hook" || cmd == "scan" || cmd == "report" || cmd == "init" ||
-        cmd == "setup" || cmd == "doctor" || cmd == "version" || cmd == "help" ||
+        cmd == "setup" || cmd == "doctor" || cmd == "recall" ||
+        cmd == "version" || cmd == "help" ||
         cmd == "completions"
 }
 
 pub fn command_help(cmd: str) -> str {
     if cmd == "hook" {
-        return "bloodwall hook\n\nReads a Claude Code PreToolUse/PostToolUse payload on stdin.\nPreToolUse denies credential reads and runaway loops and asks\non destructive commands; PostToolUse redacts secrets from tool\noutput. Fail-open otherwise; with [hook] fail_closed = true in\n~/.bloodwall/config.toml a malformed payload blocks instead.\nState/events: ~/.bloodwall (BLOODWALL_HOME overrides). Once\na day the hook also prunes expired events/session logs per\nstate.retention_days (default 30, 0 = off). The hook takes\nno arguments; 'bloodwall hook --help' prints this text.\n"
+        return "bloodwall hook\n\nReads a Claude Code PreToolUse/PostToolUse payload on stdin.\nPreToolUse denies credential reads and runaway loops and asks\non destructive commands; PostToolUse redacts secrets from tool\noutput. Fail-open otherwise; with [hook] fail_closed = true in\n~/.bloodwall/config.toml a malformed payload blocks instead.\nWith opt-in [hook] dedup_mode = \"on\", a repeated large block\nis replaced by a hash reference (see 'bloodwall help recall').\nState/events: ~/.bloodwall (BLOODWALL_HOME overrides). Once\na day the hook also prunes expired events/session logs per\nstate.retention_days (default 30, 0 = off). The hook takes\nno arguments; 'bloodwall hook --help' prints this text.\n"
     }
     if cmd == "scan" {
         return "bloodwall scan [PATH...] [--json] [--accept-pins] [-- PATH...]\n\nChecks MCP configs / SKILL.md / AGENTS.md / agent settings\nbefore install. No PATH scans .mcp.json, SKILL.md, AGENTS.md,\n.claude/settings.json and ~/.claude/settings.json. Clean items\nare hash-pinned; a changed pin is a high finding until\n--accept-pins approves the change. --accept-pins never pins a\nfirst-seen file that has high findings. Exit 1 on high/medium\nfindings or when nothing was scanned (not a clean result),\n2 on usage errors. '--' ends flag parsing.\n"
@@ -53,6 +62,9 @@ pub fn command_help(cmd: str) -> str {
     }
     if cmd == "doctor" {
         return "bloodwall doctor [--json]\n\nCheck of the installed hooks (including that a bare hook\ncommand is actually found on PATH), config, and state.\nDoctor's only mutation is retention pruning: expired event\nlines and session logs older than state.retention_days\n(default 30; 0 disables) are deleted before the checks,\nand the counts are reported. Exit 1 when something is wrong.\n"
+    }
+    if cmd == "recall" {
+        return "bloodwall recall <hash> [--json]\n\nPrints a deduped tool-output block from the local store\n(~/.bloodwall/dedup/<hash>.txt, BLOODWALL_HOME overrides)\nexactly as stored: the redacted original, no newline added.\nDedup is opt-in ([hook] dedup_mode = \"on\" in\n~/.bloodwall/config.toml; default off): the first time a\nlarge block (a blank-line-separated paragraph of at least\n1024 bytes) appears in PostToolUse output it passes in full\nand is stored by hash; a later identical block is replaced\nwith a '[bloodwall dedup: repeated block <hash> ...]'\nreference naming this command. Flagged injection-like output\nis never deduped, and only redacted text is stored, so\nrecall cannot resurrect a secret. The store is not pruned by\nstate.retention_days; delete ~/.bloodwall/dedup to clear it.\nExit 1 when the hash is malformed or no verified block is\nstored under it, 2 on usage errors. --json wraps the block\nas {ok, command, hash, bytes, text}.\n"
     }
     if cmd == "completions" {
         return "bloodwall completions <bash|zsh|fish|powershell>\n\nPrints a shell completion script for the bloodwall CLI to\nstdout. Source it or install it where your shell loads\ncompletions; see the README for per-shell paths. Exactly\none shell name; anything else is a usage error.\n"
@@ -74,6 +86,7 @@ pub enum Action {
     Init(Vec<str>),
     Setup(Vec<str>),
     Doctor(Vec<str>),
+    Recall(Vec<str>),
     Completions(str),
     NotImplemented(str),
     Unknown(str),
@@ -158,7 +171,7 @@ pub fn parse(args: Vec<str>) -> Action {
                     if is_command_name(topic) {
                         return .HelpTopic(topic.to_owned())
                     }
-                    return .Usage("help", "unknown help topic '${topic}'. Topics: hook, scan, report, init, setup, doctor, version, completions, help. Run 'bloodwall help'.", wants_json(args))
+                    return .Usage("help", "unknown help topic '${topic}'. Topics: hook, scan, report, init, setup, doctor, recall, version, completions, help. Run 'bloodwall help'.", wants_json(args))
                 }
             }
             return .Usage("help", "help takes at most one command name. Run 'bloodwall help'.", wants_json(args))
@@ -225,7 +238,7 @@ pub fn parse(args: Vec<str>) -> Action {
             }
             return .Usage("completions", "completions takes exactly one shell name: bash, zsh, fish, or powershell. Run 'bloodwall help completions'.", wants_json(args))
         }
-        if cmd == "scan" || cmd == "report" || cmd == "init" || cmd == "setup" || cmd == "doctor" {
+        if cmd == "scan" || cmd == "report" || cmd == "init" || cmd == "setup" || cmd == "doctor" || cmd == "recall" {
             let rest = rest_args(args)
             if args_contain_help(rest, value_flags_for(cmd)) {
                 return .HelpTopic(cmd.to_owned())
@@ -241,6 +254,9 @@ pub fn parse(args: Vec<str>) -> Action {
             }
             if cmd == "setup" {
                 return .Setup(rest)
+            }
+            if cmd == "recall" {
+                return .Recall(rest)
             }
             return .Doctor(rest)
         }
@@ -430,6 +446,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     }
     if action is .Doctor(doctor_args) {
         return run_doctor(doctor_args)
+    }
+    if action is .Recall(recall_args) {
+        return run_recall(recall_args)
     }
     if action is .Completions(shell) {
         let written = try std.sys.Stdio.write_out(bloodwall.completions.script(shell))

@@ -139,25 +139,24 @@ pub fn tokenize(command: str) -> Parsed {
             // ANSI-C quoting $'rm' is the word rm (A5-3); keep the
             // raw escapes for decode_ansi_c to resolve later.
             cont_next = false
-            let j = i + 2
-            let closed = false
-            while (j < command.len() && closed == false) {
-                let c = command.byte(j)
-                if c == 92 && j + 1 < command.len() {
-                    cur.push_byte(c)
-                    cur.push_byte(command.byte(j + 1))
-                    j += 2
-                } else if c == 39 {
-                    closed = true
-                    j += 1
-                } else {
-                    cur.push_byte(c)
-                    j += 1
-                }
+            let start = i + 2
+            let j = start
+            while (j < command.len() && command.byte(j) != 39) {
+                j += if command.byte(j) == 92 && j + 1 < command.len() { 2 } else { 1 }
             }
-            if closed == false {
+            if j == command.len() {
                 ok = false
             }
+            // A NUL drops the rest of this quoted component,
+            // while later components of the word still concatenate.
+            let raw = command[start..j].clone()
+            let (_, end) = decode_ansi_c_prefix(raw)
+            let k: u64 = 0
+            while (k < end) {
+                cur.push_byte(command.byte(start + k))
+                k += 1
+            }
+            if j < command.len() { j += 1 }
             has_cur = true
             i = j
         } else if b == 36 && i + 2 < command.len() && command.byte(i + 1) == 40 && command.byte(i + 2) == 40 {
@@ -263,9 +262,10 @@ pub fn tokenize(command: str) -> Parsed {
                 cur_sub = false
                 tokens = []
             }
-            pipe_next = b == 124
+            pipe_next = b == 124 && (i + 1 >= command.len() || command.byte(i + 1) != 124)
             cont_next = b != 59
-            if i + 1 < command.len() && command.byte(i + 1) == b && b != 59 {
+            if i + 1 < command.len() && ((command.byte(i + 1) == b && b != 59) ||
+                (b == 124 && command.byte(i + 1) == 38)) {
                 i += 2
             } else {
                 i += 1
@@ -382,11 +382,26 @@ pub fn tokenize(command: str) -> Parsed {
                 cur.clear()
                 has_cur = false
             }
-            tokens.push(if b == 62 { ">" } else { "<" })
+            // Keep the redirect spelling: >> appends and >&/<&
+            // duplicate a descriptor, while > and >| truncate.
+            // Collapsing them to ">" made append indistinguishable
+            // from truncation (item 10).
+            let op = if b == 62 { ">" } else { "<" }
             i += 1
-            if i < command.len() && (command.byte(i) == b || command.byte(i) == 38) {
+            if i < command.len() && command.byte(i) == b {
+                op = if b == 62 { ">>" } else { "<<" }
+                i += 1
+            } else if i < command.len() && command.byte(i) == 38 {
+                op = if b == 62 { ">&" } else { "<&" }
+                i += 1
+            } else if b == 62 && i < command.len() && command.byte(i) == 124 {
+                op = ">|"
+                i += 1
+            } else if b == 60 && i < command.len() && command.byte(i) == 62 {
+                op = "<>"
                 i += 1
             }
+            tokens.push(op)
         } else if b == 36 && i + 1 < command.len() && command.byte(i + 1) == 40 {
             cont_next = false
             if has_cur {
