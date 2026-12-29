@@ -214,6 +214,10 @@ test "review lossy ancestor invoked doctor setup helpers" {
     assert config_problems("[hook]\ninjection_mode = \"off\"\n").len() == 1
     assert config_problems("[hook]\ninjection_mode = \"flag\"\n").len() == 0
     assert config_problems("[hook]\ninjection_mode = \"wrap\"\n").len() == 0
+    assert config_problems("[hook]\ninjection_mode = 'wrap'\n").len() == 0
+    assert config_problems("[hook]\ninjection_mode = wrap\n").len() == 1
+    assert config_problems("[hook]\ninjection_mode = flag\n").len() == 1
+    assert config_problems("[hook]\ninjection_mode = off\n").len() == 1
     assert config_problems("[hook]\ninjection_mode = \"coffee\"\n").len() == 1
     assert local_settings_path("/home/u/.claude/settings.json") == "/home/u/.claude/settings.local.json"
     assert local_settings_path("./.claude/settings.json") == "./.claude/settings.local.json"

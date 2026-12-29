@@ -2715,23 +2715,19 @@ test "item4 prices toml common syntax" {
     }
 }
 
-test "prices accept local datetimes without fractional seconds" {
-    let rates = "input_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n"
-    let doc = "[[price]]\nmodel = \"m\"\neffective_from = 2026-01-01T00:00:00\n${rates}[[price]]\nmodel = \"m\"\neffective_from = 2026-01-02 00:00:00\n${rates}"
-    let checked = parse_prices_checked(doc)
+test "price effective_from accepts local datetimes without fractional seconds" {
+    let fields = "input_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n"
+    let checked = parse_prices_checked("[[price]]\nmodel = \"m\"\neffective_from = 2026-01-01T00:00:00\n${fields}[[price]]\nmodel = \"m\"\neffective_from = 2026-01-02 23:59:59\n${fields}")
+    assert checked.prices.len() == 2
     assert checked.warnings.len() == 0
-    let .Some(first) = checked.prices.get_view(0) else {
-        assert false
-        return
+    if checked.prices.get_view(0) is .Some(p) {
+        assert p.effective_from == "2026-01-01"
     }
-    let .Some(second) = checked.prices.get_view(1) else {
-        assert false
-        return
+    if checked.prices.get_view(1) is .Some(p) {
+        assert p.effective_from == "2026-01-02"
     }
-    assert first.effective_from == "2026-01-01"
-    assert second.effective_from == "2026-01-02"
     assert toml_is_datetime_token("2026-02-30T00:00:00") == false
-    assert toml_is_datetime_token("2026-01-01T24:00:00") == false
+    assert toml_is_datetime_token("2026-01-01 24:00:00") == false
 }
 
 test "item4 prices toml errors are honest" {

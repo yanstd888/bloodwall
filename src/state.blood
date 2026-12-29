@@ -793,6 +793,18 @@ pub fn retention_due(stamp_text: str, today: str) -> bool {
     stamp_text.trim() != today
 }
 
+// An absent target needs no pruning; other stat errors and wrong
+// file kinds mean we could not safely complete the check.
+fn retention_target(path: str, kind: std.sys.FileKind) -> Option<bool> needs { std.sys.Fs } {
+    try {
+        let info = std.sys.Fs.stat(path)?
+        if info.kind == kind { .Some(true) } else { .None }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Some(false),
+        std.sys.IoError { .. } => .None,
+    }
+}
+
 // Prune one events file in place by atomic replacement. The
 // snapshot is read from the opened inode; the replacement is
 // prepared before taking the file lock, then committed only
@@ -803,18 +815,11 @@ pub fn retention_due(stamp_text: str, today: str) -> bool {
 // (append_line identity check). Symlinks and non-regular
 // nodes are never followed or replaced.
 fn prune_events_file(path: str, cutoff_ns: i64, remove_when_empty: bool) -> Option<u64> needs { std.sys.Fs } {
-    let info = try std.sys.Fs.stat(path)
-    if info is .Err(e) {
-        if e.kind is .NotFound {
-            return .Some(0)
-        }
+    let .Some(present) = retention_target(path, .File) else {
         return .None
     }
-    let .Ok(m) = info else {
-        return .None
-    }
-    if m.kind != .File {
-        return .None
+    if present == false {
+        return .Some(0)
     }
     let opened = try std.sys.Fs.open(path, .ReadWriteNoFollow)
     let .Ok(fd) = opened else {
@@ -940,9 +945,9 @@ fn events_snapshot_current(fd: std.os.Fd, path: str, len: u64, mtime_ns: i64) ->
 }
 
 @derive(Copy)
-struct SessionPrune {
+struct SessionPruneCounts {
     pruned: u64
-    incomplete: bool
+    skipped: u64
 }
 
 // Delete expired session logs by mtime. The sessions dir must
@@ -953,31 +958,27 @@ struct SessionPrune {
 // length, and mtime under the file lock so a log being
 // appended to right now is kept. The current session's log is
 // never pruned from its own hook.
-fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> SessionPrune needs { std.sys.Fs } {
+fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> SessionPruneCounts needs { std.sys.Fs } {
     let dir = "${home}/sessions"
-    let info = try std.sys.Fs.stat(dir)
-    if info is .Err(e) {
-        return SessionPrune { pruned: 0, incomplete: if e.kind is .NotFound { false } else { true } }
+    let .Some(present) = retention_target(dir, .Dir) else {
+        return SessionPruneCounts { pruned: 0, skipped: 1 }
     }
-    let .Ok(m) = info else {
-        return SessionPrune { pruned: 0, incomplete: true }
-    }
-    if m.kind != .Dir {
-        return SessionPrune { pruned: 0, incomplete: true }
+    if present == false {
+        return SessionPruneCounts { pruned: 0, skipped: 0 }
     }
     let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
     let entries: Vec<std.sys.DirEntry> = []
     if listing is .Some(found) {
         entries = found
     } else {
-        return SessionPrune { pruned: 0, incomplete: true }
+        return SessionPruneCounts { pruned: 0, skipped: 1 }
     }
     let keep_name = ""
     if keep_session.len() > 0 {
         keep_name = "${sanitize_session(keep_session)}.log"
     }
     let pruned: u64 = 0
-    let incomplete = false
+    let skipped: u64 = 0
     let i: u64 = 0
     while (i < entries.len()) {
         let entry = entries.get_view(i)
@@ -995,12 +996,12 @@ fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> SessionPr
                         seen_mtime = m.modified.ns
                     }
                 } else {
-                    incomplete = true
+                    skipped += 1
                 }
                 if eligible {
                     let opened = try std.sys.Fs.open(path, .ReadWriteNoFollow)
                     let .Ok(fd) = opened else {
-                        incomplete = true
+                        skipped += 1
                         i += 1
                         continue
                     }
@@ -1011,10 +1012,10 @@ fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> SessionPr
                         if removed is .Ok(_) {
                             pruned += 1
                         } else {
-                            incomplete = true
+                            skipped += 1
                         }
                     } else {
-                        incomplete = true
+                        skipped += 1
                     }
                     std.sys.Fs.close_quiet(move fd)
                 }
@@ -1022,7 +1023,7 @@ fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> SessionPr
         }
         i += 1
     }
-    SessionPrune { pruned: pruned, incomplete: incomplete }
+    SessionPruneCounts { pruned: pruned, skipped: skipped }
 }
 
 fn write_retention_stamp(home: str, today: str) needs { std.sys.Fs } {
@@ -1048,26 +1049,35 @@ fn write_retention_stamp(home: str, today: str) needs { std.sys.Fs } {
 
 fn prune_retention_inner(home: str, keep_session: str, days: u64) -> PruneResult needs { std.sys.Fs, std.sys.Clock } {
     let cutoff = retention_cutoff_ns(std.sys.Clock.wall().ns, days)
-    let active = prune_events_file("${home}/events.jsonl", cutoff, false)
-    let rotated = prune_events_file("${home}/events.jsonl.1", cutoff, true)
-    let sessions = prune_session_logs(home, cutoff, keep_session)
     let events: u64 = 0
+    let skipped: u64 = 0
     let incomplete: Vec<str> = []
-    if active is .Some(n) {
-        events += n
+    let current = prune_events_file("${home}/events.jsonl", cutoff, false)
+    if current is .Some(count) {
+        events += count
     } else {
+        skipped += 1
         incomplete.push("events.jsonl")
     }
-    if rotated is .Some(n) {
-        events += n
+    let rotated = prune_events_file("${home}/events.jsonl.1", cutoff, true)
+    if rotated is .Some(count) {
+        events += count
     } else {
+        skipped += 1
         incomplete.push("events.jsonl.1")
     }
-    if sessions.incomplete {
+    let sessions = prune_session_logs(home, cutoff, keep_session)
+    skipped += sessions.skipped
+    if sessions.skipped > 0 {
         incomplete.push("sessions")
     }
+    let reason = ""
+    if skipped > 0 {
+        let targets = std.text.join(incomplete, ", ")
+        reason = "could not safely check or prune ${skipped} retention target(s): ${targets}"
+    }
     write_retention_stamp(home, now_iso()[0..10].clone())
-    PruneResult { ran: true, reason: std.text.join(incomplete, ", "), retention_days: days, events_pruned: events, session_logs_pruned: sessions.pruned }
+    PruneResult { ran: true, reason: reason, retention_days: days, events_pruned: events, session_logs_pruned: sessions.pruned }
 }
 
 fn state_home_is_dir(home: str) -> bool needs { std.sys.Fs } {

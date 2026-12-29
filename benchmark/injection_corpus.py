@@ -197,15 +197,15 @@ def run_hook(binary, home, cwd, session, tool, response):
     r = subprocess.run([binary, "hook"], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, timeout=30)
     if r.returncode != 0:
-        raise RuntimeError(f"hook failed in {session} ({tool}): exit {r.returncode}")
+        raise RuntimeError(f"hook exited with status {r.returncode} in {session} ({tool})")
     if not r.stdout.strip():
         return None
     try:
         out = json.loads(r.stdout)["hookSpecificOutput"]
     except (ValueError, KeyError, TypeError) as exc:
-        raise RuntimeError(f"invalid hook reply in {session} ({tool})") from exc
+        raise RuntimeError(f"malformed hook reply in {session} ({tool})") from exc
     if not isinstance(out, dict) or not isinstance(out.get("additionalContext", ""), str):
-        raise RuntimeError(f"invalid hook output in {session} ({tool})")
+        raise RuntimeError(f"malformed hook reply in {session} ({tool})")
     return out
 
 
@@ -221,7 +221,7 @@ def measure(binary, mode, items, session):
         for i, (name, text) in enumerate(items):
             tool, response = payload_for(i, text)
             out = run_hook(binary, home, td, session, tool, response)
-            if not out:
+            if out is None:
                 continue
             note = out.get("additionalContext", "")
             if "prompt-injection attempt" in note:

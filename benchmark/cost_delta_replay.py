@@ -294,8 +294,8 @@ def main():
                  "real-world saving",
         "seed": SEED, "sessions": SESSIONS,
         "binary": os.path.basename(BIN),
-        "corpus_sha256": hashlib.sha256(
-            json.dumps(sessions, sort_keys=True).encode()).hexdigest(),
+        "corpus_sha256": hashlib.sha256(json.dumps(
+            sessions, sort_keys=True).encode()).hexdigest(),
         "prices_micro_usd_per_1m": prices,
         "prices_source": "benchmark/prices.fixture.toml (illustrative)",
         "token_estimate": "chars/4 central, chars/3 and chars/5 bounds",

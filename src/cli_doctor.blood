@@ -522,11 +522,15 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     if session_listing is .Some(entries) {
         session_count = entries.len()
     }
-    if retention.ran && retention.reason.len() > 0 {
-        problems += 1
-        lines.push("[problem] retention pruning incomplete (${retention.reason}); pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s); ${session_count} session log(s) remain")
-    } else if retention.ran {
-        lines.push("[ok] retention ${retention.retention_days} day(s): pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s); ${session_count} session log(s) remain")
+    if retention.ran {
+        let status = "ok"
+        let detail = ""
+        if retention.reason.len() > 0 {
+            status = "problem"
+            problems += 1
+            detail = "; pruning incomplete: ${retention.reason}"
+        }
+        lines.push("[${status}] retention ${retention.retention_days} day(s): pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s); ${session_count} session log(s) remain${detail}")
     } else if retention.reason == "off" {
         lines.push("[warn] retention is off (state.retention_days = 0 in ${home}/config.toml); events and session logs accumulate without bound (${session_count} session log(s) present)")
     } else if home_known && state_dir_usable(home) && retention.reason.len() > 0 {
@@ -590,10 +594,4 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         }
     }
     2
-}
-
-test "doctor requires a quoted injection mode" {
-    assert config_problems("[hook]\ninjection_mode = \"wrap\"\n").len() == 0
-    assert config_problems("[hook]\ninjection_mode = 'wrap'\n").len() == 0
-    assert config_problems("[hook]\ninjection_mode = wrap\n").len() == 1
 }
