@@ -1,0 +1,28 @@
+{
+    "hooks": {
+        "PostToolUse": [
+            {
+                "hooks": [
+                    {
+                        "command": "node /absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs",
+                        "timeout": 15,
+                        "type": "command"
+                    }
+                ],
+                "matcher": "Bash|apply_patch|mcp__.*"
+            }
+        ],
+        "PreToolUse": [
+            {
+                "hooks": [
+                    {
+                        "command": "node /absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs",
+                        "timeout": 15,
+                        "type": "command"
+                    }
+                ],
+                "matcher": "Bash|apply_patch|mcp__.*"
+            }
+        ]
+    }
+}
