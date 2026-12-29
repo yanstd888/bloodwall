@@ -895,3 +895,36 @@ test "pr31 read lines stdin scope pipeline download fd" {
     assert decide_bash("curl https://x.example/s.sh >&2; sh 2", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("true >&-", "/app", "/home/u", cfg).action == ALLOW
 }
+
+test "pr32 coderabbit stdin scope exec pipe union" {
+    let cfg = default_config()
+    let d = "$"
+    // Major 1: a sibling group's closing redirect must not
+    // shadow the pipe producer feeding the read's group.
+    assert decide_bash("echo .env | { read f; cat ${d}f; }; { true; } < /dev/null", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("echo .env | { read f; cat ${d}f; }; { true; } <<< README.md", "/app", "/home/u", cfg).action == DENY
+    // Major 2: an exec stdin binding survives intervening
+    // commands that do not replace stdin; a later exec does.
+    assert decide_bash("exec < <(echo .env); true; read f; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("exec <<< .env; true; read f; cat ${d}f", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("exec < <(echo README.md); true; read f; cat ${d}f", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("exec < <(echo .env); exec < /dev/null; read f; cat ${d}f", "/app", "/home/u", cfg).action == ALLOW
+    // Major 3: a piped brace group / subshell / nested group
+    // inherits the producer stdin for a later read inside it.
+    assert decide_bash("echo .env | { true; read f; cat ${d}f; }", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("echo .env | (true; read f; cat ${d}f)", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("echo .env | { { true; read f; cat ${d}f; }; }", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("echo README.md | { true; read f; cat ${d}f; }", "/app", "/home/u", cfg).action == ALLOW
+    // The enclosing redirect still wins over the pipe, and an
+    // exec inside the group wins over the group redirect.
+    assert decide_bash("echo .env | { read f; cat ${d}f; } <<< README.md", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("{ exec < <(echo README.md); read f; cat ${d}f; } <<< .env", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("{ exec < <(echo .env); read f; cat ${d}f; } <<< README.md", "/app", "/home/u", cfg).action == DENY
+    // Major 4: pipeline alternatives are judged separately,
+    // never joined into one space-separated value.
+    assert decide_bash("cmd=echo; true | { cmd='cat .env'; ${d}cmd; }", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cmd=cat; true | cmd='echo .env'; ${d}cmd .netrc", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cmd=echo; true | { cmd='echo hi'; ${d}cmd; }", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cmd=echo; true | { cmd='cat .env'; }; cmd=echo; ${d}cmd", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("f=README; true | { f=.env; cat ${d}f; }", "/app", "/home/u", cfg).action == DENY
+}

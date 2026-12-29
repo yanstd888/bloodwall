@@ -18,6 +18,44 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
             let assigns = snapshot_at(snapshots, i)
             let program = program_name(seg)
             let (pidx, pfound) = program_index(seg)
+            // Pipeline alternatives in program position: a
+            // reader alternative's paths count too, so symlink
+            // resolution sees them (PR32 CodeRabbit major 4).
+            if depth < 3 {
+                let orig_opt = parsed.segments.get_cloned(i)
+                if orig_opt is .Some(orig) {
+                    let (oidx, ofound) = program_index(orig)
+                    if ofound {
+                        let otok_opt = orig.tokens.get_cloned(oidx)
+                        if otok_opt is .Some(otok) {
+                            let var_name = pure_var_name(otok)
+                            if var_name.len() > 0 {
+                                let alternatives = assign_alternatives(assigns, var_name)
+                                if alternatives.len() > 1 {
+                                    let rest = join_tokens_from(orig, oidx + 1)
+                                    let ai: u64 = 0
+                                    while (ai < alternatives.len()) {
+                                        let alt_opt = alternatives.get_cloned(ai)
+                                        if alt_opt is .Some(alt) {
+                                            let synthetic = if rest.len() > 0 { "${alt} ${rest}" } else { alt.clone() }
+                                            let nested = bash_reader_paths_depth(synthetic, depth + 1)
+                                            let k: u64 = 0
+                                            while (k < nested.len()) {
+                                                let path_opt = nested.get_cloned(k)
+                                                if path_opt is .Some(path) {
+                                                    out.push(path)
+                                                }
+                                                k += 1
+                                            }
+                                        }
+                                        ai += 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if depth < 3 {
                 // shell -c (any spelling), shell heredoc/herestring
                 // and eval all carry a nested command (A5-2..5)
@@ -756,22 +794,101 @@ fn record_assign(assigns: Vec<str>, token: str) -> Vec<str> {
         }
     }
     let entry = "${name}=${value}"
+    // A normal assignment replaces every pipeline alternative
+    // recorded for the name (see record_pipeline_assign), so
+    // cmd=echo after a piped cmd='cat .env' judges as echo.
+    let kept: Vec<str> = []
+    let placed = false
     let i: u64 = 0
     while (i < out.len()) {
         let a = out.get_cloned(i)
         if a is .Some(existing) {
             let eeq = try existing.find("=")
+            let same_name = false
             if eeq is .Ok(at) {
                 if existing[0..at] == name {
-                    out[i] = entry
-                    return out
+                    same_name = true
+                }
+            }
+            if same_name {
+                if placed == false {
+                    kept.push(entry.clone())
+                    placed = true
+                }
+            } else {
+                kept.push(existing)
+            }
+        }
+        i += 1
+    }
+    if placed == false {
+        kept.push(entry)
+    }
+    kept
+}
+
+// Distinct values recorded for one name: more than one means
+// pipeline alternatives that must each be judged on their
+// own, never joined into one string (PR32 CodeRabbit
+// major 4: "echo cat .env" judges as echo, hiding the cat).
+fn assign_alternatives(assigns: Vec<str>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i < assigns.len()) {
+        let a = assigns.get_cloned(i)
+        if a is .Some(assign) {
+            let eq = try assign.find("=")
+            if eq is .Ok(at) {
+                if assign[0..at] == name {
+                    let value = assign[at + 1..assign.len()].clone()
+                    let seen = false
+                    let j: u64 = 0
+                    while (j < out.len()) {
+                        let prev = out.get_view(j)
+                        if prev is .Some(existing) {
+                            if existing == value {
+                                seen = true
+                            }
+                        }
+                        j += 1
+                    }
+                    if seen == false {
+                        out.push(value)
+                    }
                 }
             }
         }
         i += 1
     }
-    out.push(entry)
     out
+}
+
+// Name of a pure $name / ${name} token, else empty.
+fn pure_var_name(token: str) -> str {
+    let name_start: u64 = 0
+    if token.starts_with("${") && token.ends_with("}") && token.len() > 3 {
+        name_start = 2
+    } else if token.starts_with("$") && token.len() > 1 {
+        name_start = 1
+    } else {
+        return ""
+    }
+    let name_end = name_start
+    while (name_end < token.len() &&
+        (bloodwall.redact.is_alnum(token.byte(name_end)) || token.byte(name_end) == 95)) {
+        name_end += 1
+    }
+    if name_end == name_start {
+        return ""
+    }
+    if name_start == 2 {
+        if name_end + 1 != token.len() {
+            return ""
+        }
+    } else if name_end != token.len() {
+        return ""
+    }
+    token[name_start..name_end].clone()
 }
 
 // Assignments in effect for each segment, in execution order.
@@ -1207,7 +1324,7 @@ fn closing_stdin_source(segments: Vec<Segment>, index: u64, assigns: Vec<str>) -
     if seg_opt is .None {
         return (false, .None)
     }
-    let seg = Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false }
+    let seg = Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
     if seg_opt is .Some(found) {
         seg = found
     }
@@ -1255,6 +1372,183 @@ fn closing_stdin_source(segments: Vec<Segment>, index: u64, assigns: Vec<str>) -
     (false, .None)
 }
 
+// Scope openers/closers in prefix position. A read's stdin is
+// bound by the scopes enclosing it, so closing redirects and
+// pipe feeds must be matched to those scopes, not to the
+// nearest redirect or producer anywhere in the command
+// (PR32 CodeRabbit majors 1 and 3).
+fn scope_open_token(token: str) -> bool {
+    token == "{" || token == "(" || token == "while" ||
+        token == "until" || token == "for" || token == "select" ||
+        token == "if" || token == "case"
+}
+
+fn scope_close_token(token: str) -> bool {
+    token == "}" || token == ")" || token == "done" ||
+        token == "fi" || token == "esac"
+}
+
+fn prefix_scope_delta(seg: Segment) -> i64 {
+    let (pidx, _) = program_index(seg)
+    let delta: i64 = 0
+    let i: u64 = 0
+    while (i < pidx) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if scope_open_token(token) {
+                delta += 1
+            } else if scope_close_token(token) {
+                delta -= 1
+            }
+        }
+        i += 1
+    }
+    delta
+}
+
+fn prefix_paren_delta(seg: Segment) -> i64 {
+    let (pidx, _) = program_index(seg)
+    let delta: i64 = 0
+    let i: u64 = 0
+    while (i < pidx) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if token == "(" {
+                delta += 1
+            } else if token == ")" {
+                delta -= 1
+            }
+        }
+        i += 1
+    }
+    delta
+}
+
+// exec is a wrapper word, so program_name sees past it to
+// the redirect; match the first command word directly.
+fn seg_is_exec(seg: Segment) -> bool {
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if is_keyword(token) || is_assignment(token) {
+                i += 1
+            } else {
+                return token == "exec" || token.ends_with("/exec")
+            }
+        } else {
+            i += 1
+        }
+    }
+    false
+}
+
+// Nearest exec stdin binding before the read: exec with only
+// a redirect keeps it for the rest of the shell, across
+// intervening commands that do not replace stdin (PR32
+// CodeRabbit major 2). An exec inside a subshell that has
+// already closed does not bind. Returns (found, source,
+// segment index); a file binding is found with no source
+// text, so it still overrides outer sources.
+fn exec_stdin_binding(segments: Vec<Segment>, read_index: u64, assigns: Vec<str>) -> (bool, Option<str>, u64, u64, u64) {
+    let closed_parens: i64 = 0
+    let i = read_index
+    while (i > 0) {
+        i -= 1
+        let seg_opt = segments.get_view(i)
+        if seg_opt is .Some(seg) {
+            if seg_is_exec(seg) && closed_parens <= 0 {
+                if seg.heredoc.len() > 0 {
+                    return (true, .Some(if seg.heredoc_quoted { seg.heredoc.clone() } else { expand_vars(seg.heredoc, assigns) }), i, seg.scope_id, seg.scope_parent)
+                }
+                let j: u64 = 0
+                while (j < seg.tokens.len()) {
+                    let t = seg.tokens.get_view(j)
+                    if t is .Some(word) {
+                        if word == "<<<" {
+                            if j + 1 < seg.tokens.len() {
+                                let v = seg.tokens.get_view(j + 1)
+                                if v is .Some(raw) {
+                                    return (true, .Some(expand_vars(decode_ansi_c(raw), assigns)), i, seg.scope_id, seg.scope_parent)
+                                }
+                            }
+                            return (true, .None, i, seg.scope_id, seg.scope_parent)
+                        }
+                        if word == "<(" {
+                            let next_opt = segments.get_view(i + 1)
+                            if next_opt is .Some(next_seg) {
+                                return (true, producer_text(next_seg, assigns), i, seg.scope_id, seg.scope_parent)
+                            }
+                            return (true, .None, i, seg.scope_id, seg.scope_parent)
+                        }
+                        if (word == "<" || word == "0<") &&
+                            seg_has(seg, "<(") == false {
+                            return (true, .None, i, seg.scope_id, seg.scope_parent)
+                        }
+                        if word == "<&-" || word == "0<&-" {
+                            return (true, .None, i, seg.scope_id, seg.scope_parent)
+                        }
+                    }
+                    j += 1
+                }
+            }
+            closed_parens -= prefix_paren_delta(seg)
+        }
+    }
+    (false, .None, 0, 0, 0)
+}
+
+// Pipe producer feeding the component the read runs in: the
+// read segment itself, or a brace group / subshell / loop /
+// if component whose extent still contains the read (PR32
+// CodeRabbit major 3). A producer feeding a plain component
+// that already ended does not bind a later read.
+fn pipe_producer_source(segments: Vec<Segment>, read_index: u64, assigns: Vec<str>) -> Option<str> {
+    let p = read_index
+    while (p > 0) {
+        p -= 1
+        let seg_opt = segments.get_view(p)
+        if seg_opt is .Some(seg) {
+            let produced = producer_text(seg, assigns)
+            if produced is .Some(_) {
+                let head_opt = segments.get_view(p + 1)
+                if head_opt is .Some(head) {
+                    if head.pipe_from_prev {
+                        if p + 1 == read_index {
+                            return produced
+                        }
+                        let depth = prefix_scope_delta(head)
+                        let in_component = depth > 0 || head.scope_id != 0
+                        if in_component {
+                            let k = p + 2
+                            while (k <= read_index && in_component) {
+                                let between_opt = segments.get_view(k)
+                                if between_opt is .Some(between) {
+                                    if head.scope_id != 0 &&
+                                        between.closed_scope == head.scope_id {
+                                        in_component = false
+                                    }
+                                    if k < read_index {
+                                        depth += prefix_scope_delta(between)
+                                        if prefix_scope_delta(head) > 0 && depth <= 0 {
+                                            in_component = false
+                                        }
+                                    }
+                                }
+                                k += 1
+                            }
+                            if in_component {
+                                return produced
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
 // Stdin a read can inherit without an operator on its own
 // segment, bound to its enclosing scope: a process
 // substitution on the read itself, the nearest group/loop
@@ -1280,74 +1574,71 @@ fn stdin_source_input(segments: Vec<Segment>, read_index: u64, assigns: Vec<str>
             }
         }
     }
-    // Enclosing group/loop closing redirection: the nearest
-    // closing source after the read wins over any producer.
+    // An exec inside the read's enclosing scope replaces that
+    // scope's stdin, whatever redirect or pipe feeds it.
+    let (exec_found, exec_source, exec_index, exec_scope, exec_scope_parent) = exec_stdin_binding(segments, read_index, assigns)
+    let read_scope: u64 = 0
+    if read_opt is .Some(read_seg) {
+        read_scope = read_seg.scope_id
+    }
+    if exec_found && read_scope != 0 &&
+        (exec_scope == read_scope || exec_scope_parent == read_scope) {
+        return exec_source
+    }
+    // Enclosing group/loop closing redirection, innermost
+    // first: a closer only counts when it closes a scope that
+    // encloses the read (depth reaches a new minimum). A
+    // sibling group's redirect after the read's scope closed
+    // must not shadow the pipe producer (PR32 major 1):
+    // echo .env | { read f; cat $f; }; { true; } < /dev/null
+    // still reads .env.
+    let depth: i64 = 0
+    let d: u64 = 0
+    while (d <= read_index && d < segments.len()) {
+        let seg_opt = segments.get_view(d)
+        if seg_opt is .Some(seg) {
+            depth += prefix_scope_delta(seg)
+        }
+        d += 1
+    }
+    let min_depth = depth
+    let expected_closed = read_scope
     let i = read_index + 1
     while (i < segments.len()) {
-        let (is_closing, source) = closing_stdin_source(segments, i, assigns)
-        if is_closing {
-            return source
-        }
-        i += 1
-    }
-    // Pipe producer feeding this read's component: immediately
-    // before the read, or before the loop the read runs in.
-    // exec < <(echo .env); read f binds the same way.
-    let p = read_index
-    while (p > 0) {
-        p -= 1
-        let seg_opt = segments.get_view(p)
+        let seg_opt = segments.get_view(i)
         if seg_opt is .Some(seg) {
-            let produced = producer_text(seg, assigns)
-            if produced is .Some(_) {
-                if p + 1 == read_index {
-                    let read_seg_opt = segments.get_view(read_index)
-                    if read_seg_opt is .Some(read_seg) {
-                        if read_seg.pipe_from_prev {
-                            return produced
-                        }
-                    }
-                    if p > 0 {
-                        let prev_opt = segments.get_view(p - 1)
-                        if prev_opt is .Some(prev_seg) {
-                            let first_opt = prev_seg.tokens.get_view(0)
-                            if first_opt is .Some(first) {
-                                if first == "exec" && seg_has(prev_seg, "<(") {
-                                    return produced
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let head_opt = segments.get_view(p + 1)
-                    if head_opt is .Some(head) {
-                        if head.pipe_from_prev &&
-                            (prefix_keyword_count(head, "while") > 0 ||
-                                prefix_keyword_count(head, "until") > 0) {
-                            let depth: u64 = 0
-                            let k = p + 1
-                            while (k < read_index) {
-                                let between_opt = segments.get_view(k)
-                                if between_opt is .Some(between) {
-                                    depth += prefix_keyword_count(between, "while")
-                                    depth += prefix_keyword_count(between, "until")
-                                    let dones = prefix_keyword_count(between, "done")
-                                    if dones >= depth {
-                                        depth = 0
-                                    } else {
-                                        depth -= dones
-                                    }
-                                }
-                                k += 1
-                            }
-                            if depth > 0 {
-                                return produced
-                            }
-                        }
-                    }
+            let delta = prefix_scope_delta(seg)
+            depth += delta
+            let keyword_closer = delta < 0 && depth < min_depth
+            if keyword_closer {
+                min_depth = depth
+            }
+            let brace_closer = expected_closed != 0 &&
+                seg.closed_scope == expected_closed
+            if keyword_closer || brace_closer {
+                let (is_closing, source) = closing_stdin_source(segments, i, assigns)
+                if is_closing {
+                    return source
+                }
+                if brace_closer {
+                    expected_closed = seg.scope_id
+                }
+                if depth <= 0 && expected_closed == 0 {
+                    break
                 }
             }
         }
+        i += 1
+    }
+    // Pipe producer feeding this read's component.
+    let piped = pipe_producer_source(segments, read_index, assigns)
+    if piped is .Some(_) {
+        return piped
+    }
+    // An exec binding outside any enclosing scope or pipe
+    // component is the shell stdin the read inherits.
+    if exec_found {
+        return exec_source
     }
     .None
 }
@@ -1357,10 +1648,14 @@ fn stdin_source_input(segments: Vec<Segment>, read_index: u64, assigns: Vec<str>
 // value: cmd=cat; true | cmd='echo .env'; $cmd .netrc still
 // runs cat in the parent shell, so overwriting cmd with the
 // child value allowed the credential read unseen. The child
-// value is appended as a worst-case union instead, so local
-// use inside the piped group still judges (f=README;
-// true | { f=.env; cat $f; }) and the parent value is never
-// lost. With no parent value the child value stands alone.
+// value is recorded as a separate alternative entry instead
+// of replacing or joining the parent value, so local use
+// inside the piped group still judges (f=README;
+// true | { f=.env; cat $f; }), the parent value is never
+// lost, and each alternative is judged on its own: joining
+// them ("echo cat .env") would judge as echo and hide the
+// cat (PR32 CodeRabbit major 4). With no parent value the
+// child value stands alone.
 fn record_pipeline_assign(assigns: Vec<str>, token: str) -> Vec<str> {
     let eq_opt = try token.find("=")
     if eq_opt is .Err(_) {
@@ -1389,29 +1684,24 @@ fn record_pipeline_assign(assigns: Vec<str>, token: str) -> Vec<str> {
     if child == parent {
         return assigns.clone()
     }
-    let union = "${parent} ${child}"
-    if parent == expansion_limit_sentinel() ||
-        child == expansion_limit_sentinel() ||
-        parent.len() + child.len() > 4096 {
-        union = expansion_limit_sentinel()
-    }
-    let out = assigns.clone()
-    let entry = "${name}=${union}"
+    let alternatives = assign_alternatives(assigns, name)
     let i: u64 = 0
-    while (i < out.len()) {
-        let a = out.get_cloned(i)
-        if a is .Some(existing) {
-            let eeq = try existing.find("=")
-            if eeq is .Ok(at) {
-                if existing[0..at] == name {
-                    out[i] = entry
-                    return out
-                }
+    while (i < alternatives.len()) {
+        let alt = alternatives.get_view(i)
+        if alt is .Some(existing) {
+            if existing == child {
+                return assigns.clone()
             }
         }
         i += 1
     }
-    out.push(entry)
+    let out = assigns.clone()
+    if child == expansion_limit_sentinel() || child.len() > 4096 ||
+        alternatives.len() >= 4 {
+        out.push("${name}=${expansion_limit_sentinel()}")
+    } else {
+        out.push("${name}=${child}")
+    }
     out
 }
 
@@ -1802,7 +2092,7 @@ fn resolve_segment(seg: Segment, assigns: Vec<str>) -> Segment {
     if changed == false {
         return seg.clone()
     }
-    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution }
+    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
 }
 
 // $(echo rm) -rf src: the substitution segment prints the
@@ -1869,7 +2159,7 @@ fn resolve_all(segments: Vec<Segment>, snapshots: Vec<Vec<str>>) -> Vec<Segment>
                             }
                             ti += 1
                         }
-                        resolved = Segment { tokens: tokens, pipe_from_prev: resolved.pipe_from_prev, heredoc: resolved.heredoc, heredoc_quoted: resolved.heredoc_quoted, from_substitution: resolved.from_substitution }
+                        resolved = Segment { tokens: tokens, pipe_from_prev: resolved.pipe_from_prev, heredoc: resolved.heredoc, heredoc_quoted: resolved.heredoc_quoted, from_substitution: resolved.from_substitution, scope_id: resolved.scope_id, scope_parent: resolved.scope_parent, closed_scope: resolved.closed_scope }
                     }
                 }
             }

@@ -417,7 +417,7 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                                         if alt_hash.len() > 0 {
                                             upgraded_legacy = true
                                         }
-                                        pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash.clone(), source: path.to_owned(), pinned_at: preserved_at.clone() })
+                                        pins = scan.pins_upsert(pins, scan.Pin { id: alt_id.clone(), hash: hash.clone(), source: path.to_owned(), pinned_at: scan.pin_stamp(alt_at, preserved_at) })
                                         migrated = true
                                     }
                                 }

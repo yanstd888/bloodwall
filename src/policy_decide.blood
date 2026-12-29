@@ -59,7 +59,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
     let dl_targets = download_targets(segments)
     // 1) credential paths and code-carrying constructs per segment
     let ask_decision = allow()
-    let prev_seg = Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false }
+    let prev_seg = Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
     let prev_program = ""
     let has_prev = false
     let i: u64 = 0
@@ -70,6 +70,54 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
             let program = program_name(seg)
             let ptoken = program_token(seg)
             let (pidx, pfound) = program_index(seg)
+            // Pipeline alternatives in program position (or as
+            // eval's argument) are judged one by one: $cmd
+            // with cmd=echo in the parent and cmd='cat .env'
+            // in a piped child runs cat there, and joining
+            // the values would judge it as echo (PR32
+            // CodeRabbit major 4).
+            if depth < 4 {
+                let orig_opt = parsed.segments.get_cloned(i)
+                if orig_opt is .Some(orig) {
+                    let (oidx, ofound) = program_index(orig)
+                    if ofound {
+                        let otok_opt = orig.tokens.get_cloned(oidx)
+                        if otok_opt is .Some(otok) {
+                            let var_name = pure_var_name(otok)
+                            let rest_from = oidx + 1
+                            if var_name.len() == 0 && program_name(orig) == "eval" &&
+                                oidx + 1 < orig.tokens.len() {
+                                let etok_opt = orig.tokens.get_cloned(oidx + 1)
+                                if etok_opt is .Some(etok) {
+                                    var_name = pure_var_name(etok)
+                                    rest_from = orig.tokens.len()
+                                }
+                            }
+                            if var_name.len() > 0 {
+                                let alternatives = assign_alternatives(assigns, var_name)
+                                if alternatives.len() > 1 {
+                                    let rest = join_tokens_from(orig, rest_from)
+                                    let ai: u64 = 0
+                                    while (ai < alternatives.len()) {
+                                        let alt_opt = alternatives.get_cloned(ai)
+                                        if alt_opt is .Some(alt) {
+                                            let synthetic = if rest.len() > 0 { "${alt} ${rest}" } else { alt.clone() }
+                                            let inner_decision = decide_bash_depth(synthetic, cwd, home, cfg, depth + 1)
+                                            if inner_decision.action == DENY {
+                                                return inner_decision
+                                            }
+                                            if inner_decision.action == ASK && ask_decision.action == ALLOW {
+                                                ask_decision = inner_decision
+                                            }
+                                        }
+                                        ai += 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let mention = is_mention_program(program)
             if program == "read" && read_options_supported(seg) == false && ask_decision.action == ALLOW {
                 ask_decision = ask("unparseable", "bloodwall: read options may change its assignments in ways this check cannot resolve. Confirm before running.")

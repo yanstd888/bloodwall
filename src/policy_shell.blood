@@ -39,7 +39,8 @@ fn is_keyword(token: str) -> bool {
         token == "do" || token == "done" || token == "fi" ||
         token == "for" || token == "select" || token == "case" ||
         token == "esac" || token == "function" || token == "coproc" ||
-        token == "!" || token == "{" || token == "}"
+        token == "!" || token == "{" || token == "}" ||
+        token == "(" || token == ")"
 }
 
 fn is_assignment(token: str) -> bool {
@@ -234,7 +235,7 @@ fn strip_redirects(seg: Segment) -> Segment {
         }
         i += 1
     }
-    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution }
+    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
 }
 
 // Any token equal to needle or needle=value with a truthy value:

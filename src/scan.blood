@@ -1102,6 +1102,17 @@ pub struct PinDecisionInput {
     pub file_has_high: bool
 }
 
+// Timestamp a migrated pin keeps: its own pinned_at when it
+// already existed (a legacy-format alias being upgraded), the
+// preserved approval stamp only for a pin id being completed
+// for the first time (PR32 CodeRabbit minor).
+pub fn pin_stamp(own_at: str, preserved_at: str) -> str {
+    if own_at.len() > 0 {
+        return own_at.clone()
+    }
+    preserved_at.clone()
+}
+
 pub fn pin_decision(input: PinDecisionInput) -> PinDecision {
     let canon_hash = input.canon_hash
     let alt_hash = input.alt_hash
@@ -1453,6 +1464,9 @@ test "pr31 pin decision legacy binary alias conflict" {
     // exact approval under one alias proves the bytes, so the
     // legacy-format other alias may migrate without approval
     assert pin_decision(PinDecisionInput { canon_hash: cur.clone(), alt_hash: leg.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false }).action == "migrate"
+    // migrated alias keeps its own pinned_at (PR32 minor)
+    assert pin_stamp("2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z") == "2026-01-02T00:00:00Z"
+    assert pin_stamp("", "2026-01-01T00:00:00Z") == "2026-01-01T00:00:00Z"
     assert pin_decision(PinDecisionInput { canon_hash: leg.clone(), alt_hash: cur.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false }).action == "migrate"
     // #5: a conflicting alias pin blocks migration, whichever
     // alias carries the exact or legacy-format hash
