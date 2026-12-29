@@ -41,6 +41,21 @@ for arg in "$@"; do
   esac
 done
 
+# Destination sanity, before any download: an install dir that
+# exists as a non-directory, or a destination that is itself a
+# directory, can never receive the binary. Without this check
+# the final mv would silently install *inside* that directory
+# ($INSTALL_DIR/bloodwall/bloodwall) and still print success.
+if [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; then
+  echo "install.sh: BLOODWALL_INSTALL_DIR '$INSTALL_DIR' exists and is not a directory; refusing" >&2
+  exit 1
+fi
+if [ -d "$INSTALL_DIR/bloodwall" ]; then
+  echo "install.sh: destination '$INSTALL_DIR/bloodwall' is a directory; refusing to install inside it" >&2
+  echo "move or remove that directory, or set BLOODWALL_INSTALL_DIR elsewhere" >&2
+  exit 1
+fi
+
 os="$(uname -s)"
 arch="$(uname -m)"
 case "$os/$arch" in
@@ -144,6 +159,12 @@ case "$reported" in
     echo "install.sh: downloaded binary reports '$reported', expected ${VERSION#v}; nothing installed" >&2
     exit 1 ;;
 esac
+# Re-check at the point of no return: the destination may
+# have become a directory since the early check.
+if [ -d "$INSTALL_DIR/bloodwall" ]; then
+  echo "install.sh: destination '$INSTALL_DIR/bloodwall' is a directory; refusing to install inside it" >&2
+  exit 1
+fi
 mv "$staging/bloodwall" "$INSTALL_DIR/bloodwall"
 rmdir "$staging"
 staging=""
