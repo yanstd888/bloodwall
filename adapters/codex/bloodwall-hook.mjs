@@ -25,19 +25,26 @@
 //                plus the bloodwall warning appended.
 //   apply_patch  The engine checks each target path and uses the
 //                original patch as the call identity for both events.
-//   mcp__*       PreToolUse passes through. PostToolUse output is
-//                sent to the engine as the bare string: that is the
+//   mcp__*       PreToolUse passes through. PostToolUse string output
+//                is sent to the engine as the bare string: that is the
 //                MCP shape the engine redacts, whereas wrapping it
 //                as { stdout } under an mcp__ name is a shape the
 //                engine deliberately leaves alone (verified against
-//                the binary). Every other tool's string output is
-//                wrapped as { stdout, stderr: "" } and the redacted
+//                the binary). Object/array MCP results
+//                ({ content: [...blocks] } or a bare block array)
+//                pass through as-is, and the redacted content blocks
+//                are unwrapped into the block reason. Every other
+//                tool's string output is wrapped as
+//                { stdout, stderr: "" } and the redacted
 //                updatedToolOutput.stdout is unwrapped again.
 //
 // Fail-open on adapter/binary errors, matching bloodwall's Claude
-// Code default -- except a bloodwall exit 2 (fail_closed malformed
-// payload), which is passed through as exit 2 with its stderr, the
-// hook convention for "block and show this reason".
+// Code default -- except fail_closed: a bloodwall exit 2 (malformed
+// payload with no recognizable event) is passed through as exit 2
+// with its stderr, and the deny/withheld JSON the engine returns
+// for a malformed or unknown-event payload is translated (deny /
+// block) instead of discarded, so fail_closed never passes a tool
+// call or its output through unchecked.
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -83,10 +90,7 @@ function enginePayload(payload, toolName, toolInput, toolResponse) {
   return out;
 }
 
-function preToolUse(payload) {
-  const res = runBloodwall(
-    enginePayload(payload, payload.tool_name, payload.tool_input),
-  );
+function translatePreResult(res) {
   if (res?.exit2) return res;
   const h = res?.json?.hookSpecificOutput;
   if (h?.permissionDecision === "deny" || h?.permissionDecision === "ask") {
@@ -106,39 +110,33 @@ function preToolUse(payload) {
   return { json: h ? res.json : {} };
 }
 
+function preToolUse(payload) {
+  return translatePreResult(runBloodwall(
+    enginePayload(payload, payload.tool_name, payload.tool_input),
+  ));
+}
+
+// Text of a tool result / updatedToolOutput in any shape the engine
+// speaks: bare string, { stdout }, Read { file: { content } }, a
+// content-block array, or the MCP object form { content: [...blocks] }.
 function unwrapUpdated(updated) {
   if (typeof updated === "string") return updated;
   if (updated && typeof updated.stdout === "string") return updated.stdout;
   if (updated?.file && typeof updated.file.content === "string") {
     return updated.file.content;
   }
+  if (Array.isArray(updated?.content)) return unwrapUpdated(updated.content);
   if (Array.isArray(updated)) {
     const texts = updated
       .filter((b) => b && typeof b.text === "string")
       .map((b) => b.text);
     if (texts.length > 0) return texts.join("\n");
   }
+  if (updated && typeof updated.text === "string") return updated.text;
   return null;
 }
 
-function postToolUse(payload) {
-  const original =
-    typeof payload.tool_response === "string" ? payload.tool_response : null;
-  const isMcp = String(payload.tool_name || "").startsWith("mcp__");
-  const engineResponse =
-    original === null
-      ? payload.tool_response
-      : isMcp
-        ? original
-        : { stdout: original, stderr: "" };
-  const res = runBloodwall(
-    enginePayload(
-      payload,
-      payload.tool_name,
-      payload.tool_input,
-      engineResponse,
-    ),
-  );
+function translatePostResult(res, original) {
   if (res?.exit2) return res;
   const h = res?.json?.hookSpecificOutput;
   if (!h) return { json: {} };
@@ -152,21 +150,67 @@ function postToolUse(payload) {
       },
     };
   }
-  if (warning && original !== null) {
+  if (warning) {
     // Warning only (e.g. injection flag mode): no redacted text to
-    // substitute, but the warning still has to reach the model.
+    // substitute, but the warning still has to reach the model. If
+    // the original text could not be extracted (unknown shape),
+    // block with the warning alone rather than letting the
+    // unscanned original through.
     return {
-      json: { decision: "block", reason: `${original}\n[bloodwall] ${warning}` },
+      json: {
+        decision: "block",
+        reason: original !== null
+          ? `${original}\n[bloodwall] ${warning}`
+          : `[bloodwall] ${warning}`,
+      },
     };
   }
   return { json: {} };
 }
 
-export function handlePayload(payload) {
-  if (!payload || typeof payload !== "object") return { json: {} };
-  if (payload.hook_event_name === "PreToolUse") return preToolUse(payload);
-  if (payload.hook_event_name === "PostToolUse") return postToolUse(payload);
-  return { json: {} };
+function postToolUse(payload) {
+  const response = payload.tool_response;
+  const original = unwrapUpdated(response);
+  const isMcp = String(payload.tool_name || "").startsWith("mcp__");
+  const engineResponse =
+    typeof response !== "string"
+      ? response
+      : isMcp
+        ? response
+        : { stdout: response, stderr: "" };
+  const res = runBloodwall(
+    enginePayload(
+      payload,
+      payload.tool_name,
+      payload.tool_input,
+      engineResponse,
+    ),
+  );
+  return translatePostResult(res, original);
+}
+
+// Engine verdict on a payload the adapter could not translate
+// (malformed JSON, non-object, unknown event). Under fail_closed
+// the engine answers exit 2, a PreToolUse deny, or a PostToolUse
+// withheld output; all three must block, never pass through.
+// Without fail_closed the engine stays silent and this is {}.
+function translateRawResult(res) {
+  if (!res) return { json: {} };
+  if (res.exit2) return res;
+  const h = res.json?.hookSpecificOutput;
+  if (!h) return { json: {} };
+  if (h.hookEventName === "PostToolUse") return translatePostResult(res, null);
+  return translatePreResult(res);
+}
+
+export function handlePayload(payload, raw) {
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    if (payload.hook_event_name === "PreToolUse") return preToolUse(payload);
+    if (payload.hook_event_name === "PostToolUse") return postToolUse(payload);
+  }
+  // Unknown event / non-object: ask the engine with the raw bytes
+  // so a fail_closed config can block instead of passing unchecked.
+  return translateRawResult(runBloodwall(raw ?? JSON.stringify(payload)));
 }
 
 async function main() {
@@ -175,12 +219,12 @@ async function main() {
   for await (const chunk of process.stdin) data += chunk;
   let result;
   try {
-    result = handlePayload(JSON.parse(data));
+    result = handlePayload(JSON.parse(data), data);
   } catch {
     // Malformed payload: hand the raw bytes to the engine so a
-    // fail_closed config can still block (exit 2); otherwise {}.
-    const res = runBloodwall(data);
-    result = res?.exit2 ? res : { json: {} };
+    // fail_closed config can still block (exit 2, deny, or
+    // withheld output); otherwise {}.
+    result = translateRawResult(runBloodwall(data));
   }
   if (result.exit2) {
     if (result.stderr) process.stderr.write(result.stderr);
