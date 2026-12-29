@@ -5,6 +5,7 @@
 # bloodwall
 
 [![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE) [![CI](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml) [![Harness](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml)
+[![BloodPkg](https://bloodpkg.org/badge/yanstd888/bloodwall.svg)](https://bloodpkg.org/pkg/yanstd888/bloodwall/)
 
 Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 
