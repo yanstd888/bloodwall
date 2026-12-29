@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Report USD budget eligibility is now per session, matching
+  the hook: an old session with unpriced usage no longer labels
+  a separate fully priced session "NOT enforced". Text and JSON
+  (`budget_usd.sessions`/`sessions_enforced`/
+  `sessions_not_enforced`, `enforcement_scope: "per-session"`)
+  report the split, and the extra aggregation only runs when
+  a USD cap is set. A malformed dotted key under a `[price]` or
+  `[[price]]` header (e.g. `metadata.rate = 01`) again
+  invalidates that price row instead of being silently kept.
 - OpenCode adapter (`adapters/opencode/`): a thin plugin forwarding
   `tool.execute.before`/`after` to the same `bloodwall hook` engine,
   so credential-file reads are denied and secrets in tool output are
