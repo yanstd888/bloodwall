@@ -8,6 +8,20 @@ namespace bloodwall.redact
 // pass / credential / connection / database / dsn / signature /
 // webhook / private. Checking those by first byte in a single
 // walk replaces ~33 substring scans over every ordinary word.
+// Match a password name or a delimited password suffix (DB_PASSWORD),
+// without treating metadata such as password_policy as a password.
+fn credential_name(s: str, at: u64, end: u64, word: str) -> bool {
+    if end - at < word.len() { return false }
+    let start = end - word.len()
+    if start > at {
+        let separator = s.byte(start - 1)
+        let camel_case = s.byte(start) >= 65 && s.byte(start) <= 90 &&
+            (separator >= 97 && separator <= 122 || is_digit(separator))
+        if separator != 95 && separator != 45 && separator != 46 && camel_case == false { return false }
+    }
+    starts_with_ci_at(s, start, word)
+}
+
 fn env_keyword_hint(s: str, at: u64, end: u64) -> bool {
     let i = at
     while (i < end) {
@@ -166,13 +180,27 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, r
     // declaration (item 10): password=hunter2 is a leak even
     // though it fails the generic length/entropy gates. Status
     // words, type names, placeholders, and masks stay readable.
-    let explicit_password =
-        contains_ci(s, at, ident_end, "password") ||
-        contains_ci(s, at, ident_end, "passwd") ||
-        contains_ci(s, at, ident_end, "passphrase") ||
-        contains_ci(s, at, ident_end, "pass_phrase") ||
+    let passphrase = credential_name(s, at, ident_end, "passphrase") ||
+        credential_name(s, at, ident_end, "pass_phrase")
+    let explicit_password = passphrase ||
+        credential_name(s, at, ident_end, "password") ||
+        credential_name(s, at, ident_end, "passwd") ||
         (name_len == 3 && starts_with_ci_at(s, at, "pwd")) ||
         (name_len == 4 && starts_with_ci_at(s, at, "pass"))
+    // An unquoted generic annotation is a type expression,
+    // e.g. password: Optional[str]. Quoted values still scan.
+    if explicit_password && s.byte(j) == 58 && sep_end == j + 1 &&
+        vstart == skip_ws_esc(s, sep_end) && vend < s.len() &&
+        s.byte(vend) == 91 && vend > vstart &&
+        (s.byte(vstart) >= 65 && s.byte(vstart) <= 90 ||
+         credential_name(s, vstart, vend, "list") || credential_name(s, vstart, vend, "dict") ||
+         credential_name(s, vstart, vend, "tuple") || credential_name(s, vstart, vend, "set")) {
+        let end = vend + 1
+        while (end < s.len() && end - vend <= 256 && s.byte(end) != 10 && s.byte(end) != 13) {
+            if s.byte(end) == 93 { return .None }
+            end += 1
+        }
+    }
     // A quoted value may continue past the first space
     // (passphrase-style); extend to the closing quote when the
     // first run already looks like a secret or the name is an
@@ -206,12 +234,7 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, r
         // Passphrase names keep a higher floor: passphrase=short
         // is a documented clean fixture, while a quoted
         // multi-word passphrase still redacts whole above.
-        let passphrase_only =
-            (contains_ci(s, at, ident_end, "passphrase") ||
-             contains_ci(s, at, ident_end, "pass_phrase")) &&
-            contains_ci(s, at, ident_end, "password") == false &&
-            contains_ci(s, at, ident_end, "passwd") == false
-        let min_len: u64 = if passphrase_only { 8 } else { 6 }
+        let min_len: u64 = if passphrase { 8 } else { 6 }
         if vend - vstart < min_len || is_nonsecret_word(s, vstart, vend) ||
             is_filler_value(s, vstart, vend) {
             return .None

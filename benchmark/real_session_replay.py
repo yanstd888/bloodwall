@@ -47,6 +47,7 @@ import tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
 MIN_PUBLISH_SESSIONS = 5
+FLAG_MARKER = "prompt-injection attempt"
 
 # label -> (store dir, session-file glob). Generic product locations;
 # only the label and aggregate counts are ever reported.
@@ -125,6 +126,8 @@ def parse_session(path):
     usage = {k: 0 for k in ("input_tokens", "cache_creation_input_tokens",
                              "cache_read_input_tokens", "output_tokens")}
     usage_seen = False
+    usage_ids = set()
+    turn_ids = set()
     with open(path, errors="ignore") as fh:
         for line in fh:
             line = line.strip()
@@ -139,7 +142,14 @@ def parse_session(path):
             msg = obj.get("message")
             if not isinstance(msg, dict):
                 continue
-            if isinstance(msg.get("usage"), dict):
+            message_id = msg.get("id")
+            if not isinstance(message_id, str):
+                message_id = None
+            real = msg.get("model") != "<synthetic>"
+            if (real and isinstance(msg.get("usage"), dict)
+                    and message_id not in usage_ids):
+                if message_id:
+                    usage_ids.add(message_id)
                 usage_seen = True
                 for k in usage:
                     v = msg["usage"].get(k)
@@ -147,7 +157,10 @@ def parse_session(path):
                         usage[k] += v
             content = msg.get("content")
             if msg.get("role") == "assistant":
-                assistant_turns += 1
+                if real and message_id not in turn_ids:
+                    assistant_turns += 1
+                    if message_id:
+                        turn_ids.add(message_id)
                 if isinstance(content, list):
                     for b in content:
                         if (isinstance(b, dict)
@@ -222,12 +235,14 @@ def run_hook(binary, home, cwd, tool, response):
 def class_tokens(delta_chars, profile, later_turns, divisor=4):
     tokens = delta_chars / divisor
     out = {c: 0.0 for c in CLASSES}
+    if later_turns == 0:
+        return out
     if profile == "no-cache":
-        out["input"] = tokens * (1 + later_turns)
+        out["input"] = tokens * later_turns
     else:
         out["cache_write_5m" if profile == "cache-5m"
             else "cache_write_1h"] = tokens
-        out["cache_read"] = tokens * later_turns
+        out["cache_read"] = tokens * (later_turns - 1)
     return out
 
 
@@ -288,7 +303,7 @@ def replay(binary, files, prices):
                 if updated != response:
                     agg["outputs_redacted_or_rewritten"] += 1
                     affected = True
-                if note:
+                if FLAG_MARKER in note:
                     agg["outputs_flagged"] += 1
                     affected = True
                 d_chars = (upd_chars - raw_chars) + len(note)

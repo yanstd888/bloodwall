@@ -561,3 +561,11 @@ test "item10 twilio identifier sk live short explicit values" {
     assert_clean("[bloodwall: redacted stripe-secret-key]")
     assert_clean("password=<redacted>")
 }
+
+test "password metadata and generic annotations stay readable" {
+    assert_clean("password_policy=optional")
+    assert_clean("password_field=username")
+    assert_clean("def login(password: Optional[str]):")
+    assert scan(fx("DB_PASSWORD=hunt", "er2")).changed
+    assert scan(fx("password: hunt", "er2")).changed
+}

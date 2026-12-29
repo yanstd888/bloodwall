@@ -769,3 +769,57 @@ test "item10 fingerprint many keys canonical" {
     changed = "${changed}}"
     assert call_fingerprint("Bash", forward) != call_fingerprint("Bash", changed)
 }
+
+test "read snapshot fields and pipeline scope" {
+    let d = "$"
+    let cfg = default_config()
+    assert decide_bash("echo --help > help.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo %s > format.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo -n > empty.txt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("printf %s > empty.txt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp -nv /dev/null app.log", "/app", "/home/u", cfg).action == ALLOW
+
+    let parsed = tokenize("IFS=: read -r a b <<< ':blue'; echo ${d}a ${d}b")
+    let snaps = segment_snapshots(parsed.segments)
+    let (a, _) = lookup_assign(snapshot_at(snaps, 1), "a")
+    let (b, _) = lookup_assign(snapshot_at(snaps, 1), "b")
+    assert a == ""
+    assert b == "blue"
+
+    let scoped = tokenize("read f <<< first; while read g; do echo ${d}g; done <<< second; echo ${d}f")
+    let snapshots = segment_snapshots(scoped.segments)
+    let (f, _) = lookup_assign(snapshot_at(snapshots, scoped.segments.len() - 1), "f")
+    let (g, _) = lookup_assign(snapshot_at(snapshots, scoped.segments.len() - 1), "g")
+    assert f == "first"
+    assert g == "second"
+
+    let piped = tokenize("f=parent; true | read f <<< child; echo ${d}f")
+    let (parent, _) = lookup_assign(snapshot_at(segment_snapshots(piped.segments), 3), "f")
+    assert parent == "parent"
+    let left = tokenize("f=parent; read f <<< child |& true; echo ${d}f")
+    let (left_parent, _) = lookup_assign(snapshot_at(segment_snapshots(left.segments), 3), "f")
+    assert left_parent == "parent"
+
+    let first_line = tokenize("IFS= read f <<< ${d}'first\\nsecond'; echo ${d}f")
+    let (first, _) = lookup_assign(snapshot_at(segment_snapshots(first_line.segments), 1), "f")
+    assert first == "first"
+    assert decide_bash("read -n 4 f <<< example", "/app", "/home/u", cfg).action == ASK
+}
+
+test "ANSI-C escaped bytes and quoted NUL boundary" {
+    assert decode_ansi_c("\\xC3\\xA9") == "é"
+    assert decode_ansi_c("\\303\\251") == "é"
+    let d = "$"
+    let parsed = tokenize("echo ${d}'first\\x00discard'second")
+    let seg = parsed.segments.get_cloned(0)
+    if seg is .Some(command) {
+        let word = command.tokens.get_cloned(1)
+        if word is .Some(text) {
+            assert text == "firstsecond"
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+}

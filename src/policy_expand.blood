@@ -153,9 +153,9 @@ fn push_codepoint(mut out: std.bytes.Bytes, code: u64) {
 // .env unseen. Decode the full bash set: simple escapes,
 // \xH[H], \uXXXX, \UXXXXXXXX, octal \NNN, and \cX control.
 // An unrecognized escape stays literal, as in bash.
-fn decode_ansi_c(token: str) -> str {
+fn decode_ansi_c_prefix(token: str) -> (str, u64) {
     if token.contains("\\") == false {
-        return token.clone()
+        return (token.clone(), token.len())
     }
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
@@ -198,7 +198,8 @@ fn decode_ansi_c(token: str) -> str {
                 }
             }
             if digits > 0 {
-                push_codepoint(mut out, value)
+                if value == 0 { break }
+                out.push_byte(value.to_u8())
                 i += 2 + digits
                 continue
             }
@@ -220,6 +221,7 @@ fn decode_ansi_c(token: str) -> str {
                     k += 1
                 }
                 if ok && value <= 1114111 && (value < 55296 || value > 57343) {
+                    if value == 0 { break }
                     push_codepoint(mut out, value)
                     i += 2 + want
                     continue
@@ -239,7 +241,8 @@ fn decode_ansi_c(token: str) -> str {
                     break
                 }
             }
-            push_codepoint(mut out, value % 256)
+            if value % 256 == 0 { break }
+            out.push_byte((value % 256).to_u8())
             i += 1 + digits
             continue
         }
@@ -249,6 +252,7 @@ fn decode_ansi_c(token: str) -> str {
             if c == 63 {
                 out.push_byte(127)
             } else {
+                if c % 32 == 0 { break }
                 out.push_byte(c % 32)
             }
             i += 3
@@ -261,9 +265,19 @@ fn decode_ansi_c(token: str) -> str {
     }
     let result = try out.to_str()
     if result is .Ok(text) {
-        return text
+        return (text, i)
     }
-    token.clone()
+    (token.clone(), i)
+}
+
+fn decode_ansi_c(token: str) -> str {
+    let (text, end) = decode_ansi_c_prefix(token)
+    if end < token.len() {
+        // Without the ANSI-C quote boundary we do not know
+        // where the word should resume after a NUL.
+        return expansion_limit_sentinel()
+    }
+    text
 }
 
 fn brace_limit_marker() -> str {
@@ -785,47 +799,90 @@ fn is_var_name(token: str) -> bool {
     true
 }
 
-// Split a `read` input line into fields on IFS (default
-// space/tab/newline; an IFS assignment in effect supplies its
-// own delimiter set, empty IFS means no splitting).
-fn read_fields(value: str, assigns: Vec<str>) -> Vec<str> {
-    let (ifs, ifs_found) = lookup_assign(assigns, "IFS")
-    if ifs_found && ifs.len() == 0 {
-        let whole: Vec<str> = [value.clone()]
-        return whole
-    }
-    let delims = if ifs_found { ifs } else { " \t\n" }
-    let out: Vec<str> = []
-    let i: u64 = 0
-    while (i < value.len()) {
-        while (i < value.len() && delims.contains(value[i..i + 1].clone())) {
-            i += 1
-        }
-        if i >= value.len() {
-            break
-        }
-        let start = i
-        while (i < value.len() && delims.contains(value[i..i + 1].clone()) == false) {
-            i += 1
-        }
-        out.push(value[start..i].clone())
-    }
-    out
+fn ifs_whitespace(byte: u8) -> bool {
+    byte == 32 || byte == 9 || byte == 10
 }
 
-// Assignments a `read` segment makes from a herestring or
-// heredoc line (item 10): read f <<< .env; cat $f allowed
-// because read never recorded f. Flags (-r, -p prompt, -a
-// array, -d/-n/-N/-t/-u with arguments) are skipped, fields
-// split on IFS, the last variable takes the remainder, an
-// array variable takes the first field (what $arr expands
-// to), and no variable means REPLY. A loop redirection
-// (while read f; do ...; done <<< .env) arrives as the
-// fallback value. Reading from a terminal or file stays
-// unknown and records nothing.
-fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: str) -> Vec<str> {
+fn ifs_delimiter(delims: str, byte: u8) -> bool {
+    let i: u64 = 0
+    while (i < delims.len()) {
+        if delims.byte(i) == byte { return true }
+        i += 1
+    }
+    false
+}
+
+// Keep offsets into the input so the last variable can get the
+// remainder with its original delimiters.
+@derive(Copy)
+struct ReadField {
+    start: u64
+    end: u64
+}
+
+fn read_fields(value: str, delims: str) -> Vec<ReadField> {
+    let fields: Vec<ReadField> = []
+    let i: u64 = 0
+    while (i < value.len() && ifs_whitespace(value.byte(i)) && ifs_delimiter(delims, value.byte(i))) {
+        i += 1
+    }
+    while (i < value.len()) {
+        let start = i
+        while (i < value.len() && ifs_delimiter(delims, value.byte(i)) == false) {
+            i += 1
+        }
+        fields.push(ReadField { start: start, end: i })
+        // IFS whitespace around one non-whitespace delimiter
+        // belongs to that delimiter. Consecutive non-whitespace
+        // delimiters each end a field, even when it is empty.
+        while (i < value.len() && ifs_whitespace(value.byte(i)) && ifs_delimiter(delims, value.byte(i))) {
+            i += 1
+        }
+        if i < value.len() && ifs_delimiter(delims, value.byte(i)) {
+            i += 1
+            while (i < value.len() && ifs_whitespace(value.byte(i)) && ifs_delimiter(delims, value.byte(i))) {
+                i += 1
+            }
+        }
+    }
+    fields
+}
+
+fn read_options_supported(seg: Segment) -> bool {
+    let (pidx, found) = program_index(seg)
+    if found == false { return true }
+    let options = true
+    let i = pidx + 1
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if is_redirect_token(token) {
+                i += 1
+            } else if token == "--" {
+                options = false
+            } else if options && token.starts_with("-") && token.len() > 1 {
+                let j: u64 = 1
+                while (j < token.len()) {
+                    let flag = token.byte(j)
+                    if flag == 97 || flag == 112 {
+                        if j + 1 == token.len() { i += 1 }
+                        break
+                    }
+                    if flag != 114 { return false }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+// Infer assignments from inline input. For other input sources
+// retain the existing snapshot rather than guessing a value.
+fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: Option<str>) -> Vec<str> {
     let entries: Vec<str> = []
-    if program_name(seg) != "read" {
+    if program_name(seg) != "read" || read_options_supported(seg) == false {
         return entries
     }
     let (pidx, pfound) = program_index(seg)
@@ -871,9 +928,7 @@ fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: str) -> Vec<str> 
                             i += 1
                         }
                         j = token.len()
-                    } else if flag == 112 || flag == 100 || flag == 110 ||
-                        flag == 78 || flag == 116 || flag == 117 {
-                        // -p/-d/-n/-N/-t/-u take an argument
+                    } else if flag == 112 {
                         if j + 1 >= token.len() && i + 1 < seg.tokens.len() {
                             i += 1
                         }
@@ -897,25 +952,33 @@ fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: str) -> Vec<str> 
         value = if seg.heredoc_quoted { first_line } else { expand_vars(first_line, assigns) }
         have_value = true
     }
-    if have_value == false && fallback.len() > 0 {
-        value = expand_vars(decode_ansi_c(fallback), assigns)
-        have_value = true
+    if have_value == false {
+        if fallback is .Some(input) {
+            value = input.clone()
+            have_value = true
+        }
     }
     if have_value == false {
         return entries
     }
-    let fields = read_fields(value, assigns)
+    let nl = try value.find("\n")
+    if nl is .Ok(at) {
+        value = value[0..at].clone()
+    }
+    let (ifs, ifs_found) = lookup_assign(assigns, "IFS")
+    let delims = if ifs_found { ifs } else { " \t\n" }
+    let fields = read_fields(value, delims)
     if array_var.len() > 0 && is_var_name(array_var) {
         let first_field = ""
-        let f0 = fields.get_cloned(0)
+        let f0 = fields.get_view(0)
         if f0 is .Some(field) {
-            first_field = field
+            first_field = value[field.start..field.end].clone()
         }
         entries.push("${array_var}=${first_field}")
         return entries
     }
     if vars.len() == 0 {
-        entries.push("REPLY=${value.trim()}")
+        entries.push("REPLY=${value}")
         return entries
     }
     let v: u64 = 0
@@ -923,30 +986,93 @@ fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: str) -> Vec<str> 
         let name_opt = vars.get_view(v)
         if name_opt is .Some(name) {
             let field = ""
-            if v + 1 < vars.len() {
-                let f = fields.get_cloned(v)
-                if f is .Some(part) {
-                    field = part
-                }
-            } else {
-                let k = v
-                while (k < fields.len()) {
-                    let f = fields.get_cloned(k)
-                    if f is .Some(part) {
-                        if field.len() > 0 {
-                            field = "${field} ${part}"
-                        } else {
-                            field = part
-                        }
+            let f = fields.get_view(v)
+            if f is .Some(part) {
+                let end = part.end
+                if v + 1 == vars.len() && v + 1 < fields.len() {
+                    end = value.len()
+                    while (end > part.start && ifs_whitespace(value.byte(end - 1)) && ifs_delimiter(delims, value.byte(end - 1))) {
+                        end -= 1
                     }
-                    k += 1
                 }
+                field = value[part.start..end].clone()
             }
             entries.push("${name}=${field}")
         }
         v += 1
     }
     entries
+}
+
+// Walk backwards so a read can use the redirection attached to
+// its own closing 'done'. Each nested loop has a separate owner.
+fn loop_input_owners(segments: Vec<Segment>) -> Vec<u64> {
+    let owners: Vec<u64> = []
+    let stack: Vec<u64> = []
+    let nesting: u64 = 0
+    let i = segments.len()
+    while (i > 0) {
+        i -= 1
+        let seg_opt = segments.get_view(i)
+        if seg_opt is .Some(seg) {
+            let (pidx, _) = program_index(seg)
+            let j = pidx
+            while (j > 0) {
+                j -= 1
+                let t = seg.tokens.get_view(j)
+                if t is .Some(word) {
+                    if word == "done" {
+                        if nesting == stack.len() {
+                            stack.push(i)
+                        } else {
+                            stack[nesting] = i
+                        }
+                        nesting += 1
+                    }
+                }
+            }
+            let idx = segments.len()
+            if nesting > 0 {
+                let owner = stack.get_view(nesting - 1)
+                if owner is .Some(at) { idx = at }
+            }
+            owners.push(idx)
+            j = 0
+            while (j < pidx) {
+                let t = seg.tokens.get_view(j)
+                if t is .Some(word) {
+                    if word == "while" || word == "until" || word == "for" || word == "select" {
+                        if nesting > 0 { nesting -= 1 }
+                    }
+                }
+                j += 1
+            }
+        }
+    }
+    owners
+}
+
+fn loop_read_input(segments: Vec<Segment>, owner: u64, assigns: Vec<str>) -> Option<str> {
+    let seg_opt = segments.get_view(owner)
+    if seg_opt is .Some(seg) {
+        let i: u64 = 0
+        while (i + 1 < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(word) {
+                if word == "<<<" {
+                    let v = seg.tokens.get_view(i + 1)
+                    if v is .Some(raw) {
+                        return .Some(expand_vars(decode_ansi_c(raw), assigns))
+                    }
+                }
+            }
+            i += 1
+        }
+        if seg.heredoc.len() > 0 {
+            return .Some(if seg.heredoc_quoted { seg.heredoc.clone() } else { expand_vars(seg.heredoc, assigns) })
+        }
+    }
+    .None
 }
 
 fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
@@ -957,37 +1083,7 @@ fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
 fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (Vec<Vec<str>>, Vec<str>) {
     let snapshots: Vec<Vec<str>> = []
     let evolving = initial.clone()
-    // Loop redirection: while read f; do cat $f; done <<< .env
-    // attaches the herestring/heredoc to the done segment, not
-    // to the read segment inside the loop.
-    let loop_value = ""
-    let li: u64 = 0
-    while (li < segments.len() && loop_value.len() == 0) {
-        let lseg_opt = segments.get_view(li)
-        if lseg_opt is .Some(lseg) {
-            let is_done = false
-            let lt: u64 = 0
-            while (lt < lseg.tokens.len()) {
-                let tok = lseg.tokens.get_view(lt)
-                if tok is .Some(word) {
-                    if word == "done" {
-                        is_done = true
-                    }
-                    if is_done && word == "<<<" && lt + 1 < lseg.tokens.len() {
-                        let v = lseg.tokens.get_cloned(lt + 1)
-                        if v is .Some(raw_value) {
-                            loop_value = raw_value
-                        }
-                    }
-                }
-                lt += 1
-            }
-            if is_done && loop_value.len() == 0 && lseg.heredoc.len() > 0 {
-                loop_value = lseg.heredoc.clone()
-            }
-        }
-        li += 1
-    }
+    let owners = loop_input_owners(segments)
     let i: u64 = 0
     while (i < segments.len()) {
         let seg_opt = segments.get_view(i)
@@ -1006,6 +1102,15 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                 j += 1
             }
             snapshots.push(use_assigns.clone())
+            let pipeline = seg.pipe_from_prev
+            let next = segments.get_view(i + 1)
+            if next is .Some(after) {
+                pipeline = pipeline || after.pipe_from_prev
+            }
+            if pipeline {
+                i += 1
+                continue
+            }
             if pfound == false {
                 // Bare assignments persist. x=$(echo .env): the
                 // substitution segment prints the value, so the
@@ -1043,7 +1148,12 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                 let program = program_name(resolved)
                 let (arg_idx, _) = program_index(resolved)
                 if program == "read" {
-                    let entries = read_assignments(seg, use_assigns, loop_value)
+                    let fallback: Option<str> = .None
+                    let owner = owners.get_view(segments.len() - i - 1)
+                    if owner is .Some(at) {
+                        fallback = loop_read_input(segments, at, use_assigns)
+                    }
+                    let entries = read_assignments(seg, use_assigns, fallback)
                     let e: u64 = 0
                     while (e < entries.len()) {
                         let entry_opt = entries.get_cloned(e)

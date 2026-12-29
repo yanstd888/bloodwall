@@ -2,7 +2,7 @@
 """bloodwall reversible-dedup corpus: net saving vs overhead.
 
 Measures, through the real hook binary (PostToolUse payloads,
-hook.dedup_mode = "on" in a temp BLOODWALL_HOME), how many
+dedup_mode = "on" under [hook] in a temp BLOODWALL_HOME), how many
 model-visible bytes dedup saves on synthetic repeated-output
 scenarios, against the same sequence with dedup off:
 
@@ -41,7 +41,8 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./bloodwall")
-REF = re.compile(r"\[bloodwall dedup: repeated block ([0-9a-f]{32}) \((\d+) bytes\)")
+REF = re.compile(r"\[bloodwall dedup: repeated block ([0-9a-f]{32}) "
+                 r"\((\d+) bytes\) omitted; recall: bloodwall recall \1\]")
 SECRET = "sk_li" + "ve_dedupcorpusfixture12345678"
 
 
@@ -90,63 +91,84 @@ def string_bytes(value):
     return 0
 
 
-def run_sequence(payloads, dedup_on):
-    """Returns model-visible bytes, references, store stats."""
-    home = tempfile.mkdtemp(prefix="bw-dedup-corpus-")
+def paragraphs(response):
+    text = (response["stdout"] if "stdout" in response
+            else response["file"]["content"])
+    return text.split("\n\n")
+
+
+def run_sequence(payloads, dedup_on, expected_outputs=None):
+    """Return model-visible bytes, verified references, and store stats."""
+    with tempfile.TemporaryDirectory(prefix="bw-dedup-corpus-") as home:
+        return collect_sequence(payloads, dedup_on, home, expected_outputs)
+
+
+def collect_sequence(payloads, dedup_on, home, expected_outputs):
     with open(os.path.join(home, "config.toml"), "w") as fh:
         fh.write('[hook]\ndedup_mode = "%s"\n' % ("on" if dedup_on else "off"))
     env = dict(os.environ, BLOODWALL_HOME=home)
     visible = 0
     refs = []
     notes = []
-    for raw in payloads:
+    outputs = []
+    recalled_ok = True
+    for index, raw in enumerate(payloads):
         proc = subprocess.run([BIN, "hook"], input=raw, capture_output=True,
                               text=True, env=env)
+        if proc.returncode:
+            raise RuntimeError(f"hook exited {proc.returncode}: {proc.stderr.strip()}")
         original = json.loads(raw)["tool_response"]
         out = proc.stdout.strip()
-        if not out:
-            visible += string_bytes(original)
-            continue
-        hook = json.loads(out)["hookSpecificOutput"]
-        if "updatedToolOutput" in hook:
-            visible += string_bytes(hook["updatedToolOutput"])
-        else:
-            visible += string_bytes(original)
-        visible += len(hook.get("additionalContext", "").encode())
-        notes.append(hook.get("additionalContext", ""))
-        refs += REF.findall(json.dumps(hook.get("updatedToolOutput", "")))
+        hook = json.loads(out)["hookSpecificOutput"] if out else {}
+        updated = hook.get("updatedToolOutput", original)
+        outputs.append(updated)
+        visible += string_bytes(updated)
+        note = hook.get("additionalContext", "")
+        visible += len(note.encode())
+        notes.append(note)
+        parts = paragraphs(updated)
+        expected = paragraphs(expected_outputs[index]) if expected_outputs is not None else []
+        for part_index, part in enumerate(parts):
+            match = REF.fullmatch(part)
+            if not match:
+                continue
+            hash_, size = match.groups()
+            refs.append((hash_, size))
+            proc = subprocess.run([BIN, "recall", hash_], capture_output=True,
+                                  env=env)
+            expected_bytes = (expected[part_index].encode()
+                              if len(parts) == len(expected) else None)
+            recalled_ok &= (expected_bytes is not None
+                            and len(expected_bytes) == int(size)
+                            and proc.returncode == 0
+                            and proc.stdout == expected_bytes)
     store_dir = os.path.join(home, "dedup")
     store_files = []
     if os.path.isdir(store_dir):
         store_files = sorted(os.listdir(store_dir))
     store_bytes = sum(os.path.getsize(os.path.join(store_dir, f))
                       for f in store_files)
-    recalled = {}
     secret_in_store = False
     for name in store_files:
-        with open(os.path.join(store_dir, name)) as fh:
-            if SECRET in fh.read():
+        with open(os.path.join(store_dir, name), "rb") as fh:
+            if SECRET.encode() in fh.read():
                 secret_in_store = True
-    for hash_, _ in refs:
-        proc = subprocess.run([BIN, "recall", hash_], capture_output=True,
-                              text=True, env=env)
-        recalled[hash_] = proc.stdout if proc.returncode == 0 else None
     return {
         "visible_bytes": visible,
         "references": len(refs),
         "store_files": len(store_files),
         "store_bytes": store_bytes,
         "secret_in_store": secret_in_store,
-        "recalled_ok": all(v is not None for v in recalled.values()),
-        "recalled": recalled,
+        "recalled_ok": recalled_ok,
+        "outputs": outputs,
         "refs": refs,
         "notes": notes,
     }
 
 
 def scenario(name, payloads, expect_refs=None):
-    on = run_sequence(payloads, True)
     off = run_sequence(payloads, False)
+    on = run_sequence(payloads, True, off["outputs"])
     saved = off["visible_bytes"] - on["visible_bytes"]
     result = {
         "scenario": name,
@@ -198,7 +220,8 @@ def main():
     # Break-even for a single replacement in one output: the
     # reference plus the additionalContext note must be smaller
     # than the block. Measured from a real reference + note.
-    probe = run_sequence([bash(big), bash(big)], True)
+    sample = [bash(big), bash(big)]
+    probe = run_sequence(sample, True, run_sequence(sample, False)["outputs"])
     overhead = None
     if probe["refs"]:
         hash_, nbytes = probe["refs"][0]

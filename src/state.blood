@@ -1498,6 +1498,41 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
                 }
             }
         }
+    } else if tool == "apply_patch" {
+        let command = bloodwall.hook.extract_input_string(payload, "command")
+        if command is .Some(patch) {
+            let paths_found = false
+            let lines = patch.lines()
+            let i: u64 = 0
+            while (i < lines.len()) {
+                let line_opt = lines.get_view(i)
+                if line_opt is .Some(line) {
+                    let prefix = ""
+                    if line.starts_with("*** Add File: ") { prefix = "*** Add File: " }
+                    if line.starts_with("*** Update File: ") { prefix = "*** Update File: " }
+                    if line.starts_with("*** Delete File: ") { prefix = "*** Delete File: " }
+                    if line.starts_with("*** Move to: ") { prefix = "*** Move to: " }
+                    if prefix.len() > 0 {
+                        let target = line[prefix.len()..line.len()].trim()
+                        if target.len() > 0 {
+                            paths_found = true
+                            let check = decide_path_resolved(target, cwd, user_home(), cfg)
+                            if check.action == bloodwall.policy.DENY {
+                                decision = bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${bloodwall.policy.basename(target)}). Confirm before modifying it.")
+                                break
+                            }
+                            if check.action == bloodwall.policy.ASK {
+                                decision = check
+                            }
+                        }
+                    }
+                }
+                i += 1
+            }
+            input_missing = paths_found == false
+        } else {
+            input_missing = true
+        }
     } else if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" {
         let path = bloodwall.hook.extract_input_string(payload, "file_path")
         if path is .None {
@@ -1756,6 +1791,24 @@ pub fn dedup_recall(home: str, hash: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
+// The exact command printed in a dedup reference is a request
+// to see the block again. Do not apply this exemption to shell
+// pipelines, command lists, or arbitrary commands mentioning recall.
+fn is_dedup_recall(payload: str, tool: str) -> bool {
+    if tool != "Bash" {
+        return false
+    }
+    let command = bloodwall.hook.extract_input_string(payload, "command")
+    if command is .Some(raw) {
+        let text = raw.trim()
+        let prefix = "bloodwall recall "
+        if text.starts_with(prefix) {
+            return bloodwall.dedup.is_hash(text[prefix.len()..text.len()])
+        }
+    }
+    false
+}
+
 fn handle_post(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
     let payload = call.payload
     let home = call.home
@@ -1787,7 +1840,7 @@ fn handle_post(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.C
     // storing fails and the output carries references, fall
     // back to the plain processed output so no reference points
     // at a block that is not recallable.
-    let dedup_on = cfg_post.dedup_mode == bloodwall.policy.DEDUP_ON && home.len() > 0
+    let dedup_on = cfg_post.dedup_mode == bloodwall.policy.DEDUP_ON && home.len() > 0 && is_dedup_recall(payload, tool) == false
     let plan = bloodwall.hook.plan_post(payload, cfg_post.injection_mode, dedup_on)
     let known: Vec<bloodwall.dedup.Block> = []
     if dedup_on && plan.candidates.len() > 0 {

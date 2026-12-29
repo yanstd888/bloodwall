@@ -71,6 +71,9 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
             let ptoken = program_token(seg)
             let (pidx, pfound) = program_index(seg)
             let mention = is_mention_program(program)
+            if program == "read" && read_options_supported(seg) == false && ask_decision.action == ALLOW {
+                ask_decision = ask("unparseable", "bloodwall: read options may change its assignments in ways this check cannot resolve. Confirm before running.")
+            }
             // Expansion over the work budget is unresolved:
             // ask, never hang and never allow unseen.
             if ask_decision.action == ALLOW {
@@ -78,8 +81,8 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                 while (ej < seg.tokens.len() && ask_decision.action == ALLOW) {
                     let et = seg.tokens.get_view(ej)
                     if et is .Some(token) {
-                        if token.contains("$") &&
-                            expansion_limit_hit(token, assigns) {
+                        if (token.contains("$") && expansion_limit_hit(token, assigns)) ||
+                            (token.contains("\\") && decode_ansi_c(token) == expansion_limit_sentinel()) {
                             ask_decision = ask("unparseable", "bloodwall: variable expansion in this command is too large to resolve safely. Confirm before running.")
                         }
                     }

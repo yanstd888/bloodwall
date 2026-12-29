@@ -4,7 +4,7 @@
             {
                 "hooks": [
                     {
-                        "command": "node /absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs",
+                        "command": "node \"/absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs\"",
                         "timeout": 15,
                         "type": "command"
                     }
@@ -16,7 +16,7 @@
             {
                 "hooks": [
                     {
-                        "command": "node /absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs",
+                        "command": "node \"/absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs\"",
                         "timeout": 15,
                         "type": "command"
                     }

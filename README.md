@@ -220,9 +220,15 @@ row. Day boundaries are UTC by default; `report --tz +7` (or
 local day, labeled in the output; the usage date follows the
 same boundary.
 
-**Reversible dedup (opt-in, off by default).** With
-`hook.dedup_mode = "on"` in your own config, a large block in
-tool output — a blank-line-separated paragraph of at least
+**Reversible dedup (opt-in, off by default).** In your own config
+(`~/.bloodwall/config.toml`), set:
+
+```toml
+[hook]
+dedup_mode = "on"
+```
+
+With dedup enabled, a large block in tool output — a blank-line-separated paragraph of at least
 1024 bytes — passes in full the first time and its redacted
 text is stored locally by hash under `~/.bloodwall/dedup/`
 (owner-only). A later identical block, in the same or a later
@@ -374,7 +380,7 @@ get to un-deny your `.env`.
 | `report.tz_offset_hours` | unset (UTC) | Report day-boundary offset, whole hours `-12..+14` (e.g. `+7`); `--tz` flag overrides |
 | `loop.max_identical_calls` | `4` | Identical tool calls without a changed result before the loop stop |
 | `hook.fail_closed` | `false` | Block malformed hook payloads instead of passing them |
-| `hook.dedup_mode` | `"off"` | `"on"` stores redacted large blocks (paragraphs of at least 1024 bytes) under `~/.bloodwall/dedup/` and replaces later identical blocks with hash references recallable via `bloodwall recall <hash>`; `"off"` (default) stores and replaces nothing. Your config only: a project `.bloodwall.toml` can neither enable nor disable it |
+| `dedup_mode` (under `[hook]`) | `"off"` | `"on"` stores redacted large blocks (paragraphs of at least 1024 bytes) under `~/.bloodwall/dedup/` and replaces later identical blocks with hash references recallable via `bloodwall recall <hash>`; `"off"` (default) stores and replaces nothing. Your config only: a project `.bloodwall.toml` can neither enable nor disable it |
 | `hook.injection_mode` | `"flag"` | `"flag"` warns on injection-like tool output, content unchanged; `"wrap"` also spotlights flagged string values between untrusted-content markers, shape preserved; `"off"` disables the check. Project config can only tighten it |
 | `state.retention_days` | `30` | Days of guard events (`events.jsonl` + rotated `.1`) and per-session loop logs kept; older entries are pruned by the hook (at most once a day), `init`, and `doctor`. `0` disables pruning (unbounded accumulation). Your config only: a project `.bloodwall.toml` cannot lengthen, shorten, or disable it |
 | `allow_paths` | `[]` | Paths you explicitly allow (your config only, never project config) |

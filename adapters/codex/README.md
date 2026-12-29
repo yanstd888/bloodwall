@@ -27,7 +27,7 @@ checkout (or wherever you copied `bloodwall-hook.mjs`):
         "hooks": [
           {
             "type": "command",
-            "command": "node /absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs",
+            "command": "node \"/absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs\"",
             "timeout": 15
           }
         ]
@@ -39,7 +39,7 @@ checkout (or wherever you copied `bloodwall-hook.mjs`):
         "hooks": [
           {
             "type": "command",
-            "command": "node /absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs",
+            "command": "node \"/absolute/path/to/bloodwall/adapters/codex/bloodwall-hook.mjs\"",
             "timeout": 15
           }
         ]
@@ -55,6 +55,7 @@ review is the real install gate. (`codex exec
 meant for automation that already vetted the hook source, like the
 harness below — not for daily use.)
 
+Use the bloodwall binary built from the same release as this adapter.
 The adapter runs `bloodwall` from your `PATH`; set `BLOODWALL_BIN`
 to an absolute path if it lives elsewhere. Policy, config, and
 state are the usual `~/.bloodwall/` ones, shared with the Claude
@@ -76,11 +77,10 @@ though the model-facing tool is `exec_command`.
   because that is the MCP shape the engine redacts — wrapping it
   as `{ stdout }` under an `mcp__` name is a shape the engine
   deliberately leaves alone, which would silently skip redaction.
-- **`apply_patch`** sends patch text as `tool_input.command`,
-  which the engine does not classify. The adapter extracts the
-  target paths (`*** Add/Update/Delete File:`, `*** Move to:`)
-  and asks the engine about each as an Edit, so patching `.env`
-  hits the credential-file tier instead of sailing through.
+- **`apply_patch`** sends the original patch as `tool_input.command`.
+  The engine checks each target path (`*** Add/Update/Delete File:`,
+  `*** Move to:`) against the credential policy and uses the whole
+  patch for loop tracking.
 - **Warning-only results** (injection flag mode: nothing redacted,
   but the output looks like an instruction override) block the
   same way, with the unchanged text plus the bloodwall warning

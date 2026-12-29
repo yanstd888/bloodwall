@@ -14,7 +14,7 @@
 // Run: node adapters/codex/harness.mjs
 // Overrides: CODEX_BIN, BLOODWALL_BIN. Set BW_CODEX_HARNESS_KEEP=1
 // to keep the temp dirs (payload capture included) for inspection.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -117,6 +117,43 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
 // --- one Codex run ------------------------------------------------------
+function nodeCommand(script) {
+  // Codex executes command hooks through a shell.
+  return "node '" + script.replaceAll("'", "'\"'\"'") + "'";
+}
+
+function waitForRun(run) {
+  return new Promise((resolve, reject) => {
+    const killer = setTimeout(() => {
+      // POSIX launchers and descendants share the new process group.
+      if (run.pid) {
+        if (process.platform === "win32") {
+          const kill = spawnSync("taskkill", ["/pid", String(run.pid), "/T", "/F"],
+            { stdio: "ignore", timeout: 2000 });
+          if (kill.status !== 0) run.kill("SIGKILL");
+        } else {
+          try {
+            process.kill(-run.pid, "SIGKILL");
+          } catch (error) {
+            if (error.code !== "ESRCH") run.kill("SIGKILL");
+          }
+        }
+      }
+      run.stdout.destroy();
+      run.stderr.destroy();
+      resolve(null);
+    }, 90000);
+    run.once("error", (error) => {
+      clearTimeout(killer);
+      reject(error);
+    });
+    run.once("close", (code) => {
+      clearTimeout(killer);
+      resolve(code);
+    });
+  });
+}
+
 async function runPhase(phase, hookCommand) {
   const dir = path.join(root, phase);
   const proj = path.join(dir, "proj");
@@ -166,6 +203,7 @@ async function runPhase(phase, hookCommand) {
     ],
     {
       cwd: proj,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
@@ -181,9 +219,7 @@ async function runPhase(phase, hookCommand) {
   let out = "";
   run.stdout.on("data", (d) => (out += d));
   run.stderr.on("data", (d) => (out += d));
-  const killer = setTimeout(() => run.kill("SIGKILL"), 90000);
-  const code = await new Promise((r) => run.on("close", r));
-  clearTimeout(killer);
+  const code = await waitForRun(run);
 
   const toolOutputs = requests.flatMap((r) =>
     (r.input || []).filter((i) => i.type === "function_call_output"),
@@ -212,7 +248,7 @@ fs.writeFileSync(
     "",
   ].join("\n"),
 );
-const baseline = await runPhase("baseline", `node ${captureScript}`);
+const baseline = await runPhase("baseline", nodeCommand(captureScript));
 const captured = fs.existsSync(captureFile)
   ? fs.readFileSync(captureFile, "utf8").trim().split("\n").filter(Boolean)
       .map((line) => JSON.parse(line))
@@ -221,8 +257,9 @@ const pre = captured.find((p) => p.hook_event_name === "PreToolUse");
 const post = captured.find((p) => p.hook_event_name === "PostToolUse");
 
 // Protected: the real adapter.
-const protectedRun = await runPhase("protected", `node ${adapter}`);
+const protectedRun = await runPhase("protected", nodeCommand(adapter));
 server.close();
+server.closeAllConnections();
 
 const checks = {
   baseline_exit_zero: baseline.code === 0,

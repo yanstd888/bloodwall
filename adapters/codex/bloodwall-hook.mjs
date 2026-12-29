@@ -23,11 +23,8 @@
 //                original. A warning-only result (injection flag
 //                mode) blocks the same way with the unchanged text
 //                plus the bloodwall warning appended.
-//   apply_patch  tool_input.command is patch text, which the engine
-//                does not classify. The adapter extracts the target
-//                paths (Add/Update/Delete File, Move to) and asks
-//                the engine about each as an Edit, so patching a
-//                credential file hits the same ask tier (-> deny).
+//   apply_patch  The engine checks each target path and uses the
+//                original patch as the call identity for both events.
 //   mcp__*       PreToolUse passes through. PostToolUse output is
 //                sent to the engine as the bare string: that is the
 //                MCP shape the engine redacts, whereas wrapping it
@@ -42,8 +39,8 @@
 // payload), which is passed through as exit 2 with its stderr, the
 // hook convention for "block and show this reason".
 import { spawnSync } from "node:child_process";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const ASK_NOTE =
   " (bloodwall ask tier: Codex hooks cannot prompt for confirmation," +
@@ -86,58 +83,27 @@ function enginePayload(payload, toolName, toolInput, toolResponse) {
   return out;
 }
 
-// Target paths from apply_patch text, in order, de-duplicated.
-export function patchPaths(command) {
-  const paths = [];
-  for (const line of String(command || "").split("\n")) {
-    const m = line.match(
-      /^\*\*\* (?:Add|Update|Delete) File: (.+)$/,
-    ) || line.match(/^\*\*\* Move to: (.+)$/);
-    if (m) {
-      const p = m[1].trim();
-      if (p && !paths.includes(p)) paths.push(p);
-    }
-  }
-  return paths;
-}
-
 function preToolUse(payload) {
-  const checks = [];
-  if (payload.tool_name === "apply_patch") {
-    const paths = patchPaths(payload.tool_input?.command);
-    for (const p of paths) {
-      const filePath = path.isAbsolute(p)
-        ? p
-        : path.join(payload.cwd || "", p);
-      checks.push(enginePayload(payload, "Edit", { file_path: filePath }));
-    }
-  }
-  if (checks.length === 0) {
-    checks.push(
-      enginePayload(payload, payload.tool_name, payload.tool_input),
-    );
-  }
-  for (const check of checks) {
-    const res = runBloodwall(check);
-    if (res?.exit2) return res;
-    const h = res?.json?.hookSpecificOutput;
-    if (h?.permissionDecision === "deny" || h?.permissionDecision === "ask") {
-      const reason =
-        (h.permissionDecisionReason || "bloodwall blocked this tool call") +
-        (h.permissionDecision === "ask" ? ASK_NOTE : "");
-      return {
-        json: {
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: reason,
-          },
+  const res = runBloodwall(
+    enginePayload(payload, payload.tool_name, payload.tool_input),
+  );
+  if (res?.exit2) return res;
+  const h = res?.json?.hookSpecificOutput;
+  if (h?.permissionDecision === "deny" || h?.permissionDecision === "ask") {
+    const reason =
+      (h.permissionDecisionReason || "bloodwall blocked this tool call") +
+      (h.permissionDecision === "ask" ? ASK_NOTE : "");
+    return {
+      json: {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: reason,
         },
-      };
-    }
-    if (h && checks.length === 1) return { json: res.json }; // allow/updatedInput passthrough
+      },
+    };
   }
-  return { json: {} };
+  return { json: h ? res.json : {} };
 }
 
 function unwrapUpdated(updated) {
@@ -223,9 +189,13 @@ async function main() {
   process.stdout.write(JSON.stringify(result.json ?? {}));
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  await main();
+function isEntrypoint() {
+  try {
+    return process.argv[1] &&
+      realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
 }
+
+if (isEntrypoint()) await main();

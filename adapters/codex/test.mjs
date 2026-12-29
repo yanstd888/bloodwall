@@ -41,8 +41,8 @@ function payload(event, tool, input, response) {
   return p;
 }
 
-function run(input, env = {}) {
-  const r = spawnSync(process.execPath, [adapter], {
+function run(input, env = {}, script = adapter) {
+  const r = spawnSync(process.execPath, [script], {
     input: typeof input === "string" ? input : JSON.stringify(input),
     encoding: "utf8",
     env: {
@@ -60,6 +60,15 @@ let r = run(payload("PreToolUse", "Bash", { command: "cat .env" }));
 assert.strictEqual(r.status, 0);
 assert.strictEqual(r.json.hookSpecificOutput.permissionDecision, "deny");
 assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /bloodwall blocked/);
+
+// The configured hook still runs through a symlink in a path with spaces.
+if (process.platform !== "win32") {
+  const link = path.join(proj, "hook link.mjs");
+  fs.symlinkSync(adapter, link);
+  const direct = run(payload("PreToolUse", "Bash", { command: "pwd" }));
+  const linked = run(payload("PreToolUse", "Bash", { command: "pwd" }), {}, link);
+  assert.deepStrictEqual(linked, direct);
+}
 
 // Ordinary command passes with no decision.
 r = run(payload("PreToolUse", "Bash", { command: "echo hi" }));
@@ -86,6 +95,20 @@ const patchMove =
   "*** Begin Patch\n*** Update File: notes.txt\n*** Move to: .env\n@@\n-a\n+b\n*** End Patch\n";
 r = run(payload("PreToolUse", "apply_patch", { command: patchMove }));
 assert.strictEqual(r.json.hookSpecificOutput.permissionDecision, "deny");
+
+// Different patches to one path do not share a counter. A changed
+// result resets the counter for the exact same patch.
+for (let i = 0; i < 6; i++) {
+  const command = patchOk.replace("+b", "+version-" + i);
+  assert.deepStrictEqual(run(payload("PreToolUse", "apply_patch", { command })).json, {});
+}
+const repeatedPatch = { command: patchOk.replace("+b", "+repeat") };
+for (const response of ["first", "second", "second", "second", "second", "second"]) {
+  assert.deepStrictEqual(run(payload("PreToolUse", "apply_patch", repeatedPatch)).json, {});
+  assert.deepStrictEqual(run(payload("PostToolUse", "apply_patch", repeatedPatch, response)).json, {});
+}
+r = run(payload("PreToolUse", "apply_patch", repeatedPatch));
+assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /runaway loop/);
 
 // MCP pre-tool passes through under its own name.
 r = run(payload("PreToolUse", "mcp__demo__lookup", { q: "x" }));
@@ -158,5 +181,22 @@ assert.match(r.stderr, /fail_closed fixture/);
 // Unknown events are ignored.
 r = run(payload("SessionStart", "Bash", {}));
 assert.deepStrictEqual(r.json, {});
+
+// A Bash PostToolUse call for the printed recall command keeps the
+// recovered paragraph visible even when dedup remains enabled.
+fs.writeFileSync(path.join(bwHome, "config.toml"), '[hook]\ndedup_mode = "on"\n');
+const block = "ordinary build output ".repeat(100);
+const build = payload("PostToolUse", "Bash", { command: "make" }, block);
+assert.deepStrictEqual(run(build).json, {});
+const repeat = run(build).json;
+const recall = repeat.reason.match(/bloodwall recall ([0-9a-f]{32})/)[1];
+const recovered = spawnSync(bloodwall, ["recall", recall], {
+  encoding: "utf8",
+  env: { ...process.env, BLOODWALL_HOME: bwHome },
+});
+assert.strictEqual(recovered.status, 0);
+assert.strictEqual(recovered.stdout, block);
+assert.deepStrictEqual(run(payload("PostToolUse", "Bash",
+  { command: "bloodwall recall " + recall }, recovered.stdout)).json, {});
 
 console.log("codex adapter test: ok");

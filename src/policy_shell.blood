@@ -482,6 +482,75 @@ fn seg_plain_list(seg: Segment) -> Vec<str> {
     out
 }
 
+fn echo_option(token: str) -> bool {
+    if token.len() < 2 || token.byte(0) != 45 { return false }
+    let i: u64 = 1
+    while (i < token.len()) {
+        let c = token.byte(i)
+        if c != 110 && c != 101 && c != 69 { return false }
+        i += 1
+    }
+    true
+}
+
+fn output_args_empty(seg: Segment, program: str) -> bool {
+    let (pidx, _) = program_index(seg)
+    let i = pidx + 1
+    let options = true
+    let format = true
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(arg) {
+            if program == "echo" {
+                if options == false || echo_option(arg) == false {
+                    options = false
+                    if arg.len() > 0 { return false }
+                }
+            } else if format && options && arg == "--" {
+                options = false
+            } else if format {
+                if arg.len() > 0 && arg != "%s" && arg != "%b" { return false }
+                format = false
+            } else if arg.len() > 0 {
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+fn cp_no_clobber(seg: Segment) -> bool {
+    let (pidx, _) = program_index(seg)
+    let no_clobber = false
+    let i = pidx + 1
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if token == "--" { break }
+            if token == "--no-clobber" { no_clobber = true }
+            if token == "--interactive" { no_clobber = false }
+            if token == "--suffix" || token == "--target-directory" { i += 1 }
+            if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 {
+                let j: u64 = 1
+                while (j < token.len()) {
+                    let c = token.byte(j)
+                    if c == 110 { no_clobber = true }
+                    if c == 105 { no_clobber = false }
+                    // -S and -t take an attached or separate argument.
+                    if c == 83 || c == 116 {
+                        if j + 1 == token.len() { i += 1 }
+                        break
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    no_clobber
+}
+
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
     let seg = strip_redirects(raw_seg)
     let program = program_name(seg)
@@ -778,18 +847,7 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
                                 program == "true" || program == "false" ||
                                 program == "exec" || program == "command"
                             if pure == false && (program == "echo" || program == "printf") {
-                                let args = seg_plain_list(seg)
-                                pure = true
-                                let ai: u64 = 0
-                                while (ai < args.len()) {
-                                    let a = args.get_view(ai)
-                                    if a is .Some(arg) {
-                                        if arg.len() > 0 && arg != "%s" && arg != "%b" {
-                                            pure = false
-                                        }
-                                    }
-                                    ai += 1
-                                }
+                                pure = output_args_empty(seg, program)
                             }
                             if pure == false && program == "cat" {
                                 let args = seg_plain_list(seg)
@@ -903,8 +961,7 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     }
     // cp /dev/null file truncates file (item 10); copying to
     // /dev/null or with --no-clobber destroys nothing.
-    if program == "cp" && seg_has(seg, "-n") == false &&
-        seg_has(seg, "--no-clobber") == false {
+    if program == "cp" && cp_no_clobber(seg) == false {
         let args = seg_plain_list(seg)
         let first = args.get_view(0)
         if first is .Some(source) {
