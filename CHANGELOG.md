@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Shell stdin scope fixes (CodeRabbit PR32): a sibling
+  group's closing redirect no longer shadows the pipe
+  producer feeding a read's group; an `exec` stdin binding
+  survives intervening commands that do not replace stdin;
+  a piped brace group or subshell inherits the producer
+  stdin for a later `read` inside it; and pipeline
+  assignment alternatives are judged separately instead of
+  joined into one value (`cmd=echo` in the parent and
+  `cmd='cat .env'` in a piped child now denies). Scan pin
+  migration also keeps each alias pin's own `pinned_at`
+  when upgrading it.
+
 - Scan pin migration no longer approves anything silently
   (CodeRabbit PR31): a binary file pinned by an older version
   from its lossy text is a high `pin-changed` finding until
