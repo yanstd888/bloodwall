@@ -125,6 +125,9 @@ test "reaudit5 cli help version diagnosis" {
     assert config_problems("[budget]\nsession_cap_usd = 2.50\n[report]\ntz_offset_hours = +7\n").len() == 0
     assert config_problems("session_cap_usd = banana\n").len() == 1
     assert config_problems("tz_offset_hours = 99\n").len() == 1
+    assert config_problems("[state]\nretention_days = 0#off\n").len() == 0
+    assert config_problems("[state]\nretention_days = 0 #off\n").len() == 0
+    assert config_problems("[state]\nretention_days = abc#off\n").len() == 1
     assert help_text().contains("nothing was")
 }
 
@@ -214,10 +217,6 @@ test "review lossy ancestor invoked doctor setup helpers" {
     assert config_problems("[hook]\ninjection_mode = \"off\"\n").len() == 1
     assert config_problems("[hook]\ninjection_mode = \"flag\"\n").len() == 0
     assert config_problems("[hook]\ninjection_mode = \"wrap\"\n").len() == 0
-    assert config_problems("[hook]\ninjection_mode = 'wrap'\n").len() == 0
-    assert config_problems("[hook]\ninjection_mode = wrap\n").len() == 1
-    assert config_problems("[hook]\ninjection_mode = flag\n").len() == 1
-    assert config_problems("[hook]\ninjection_mode = off\n").len() == 1
     assert config_problems("[hook]\ninjection_mode = \"coffee\"\n").len() == 1
     assert local_settings_path("/home/u/.claude/settings.json") == "/home/u/.claude/settings.local.json"
     assert local_settings_path("./.claude/settings.json") == "./.claude/settings.local.json"

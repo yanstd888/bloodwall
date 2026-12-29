@@ -95,7 +95,7 @@ fn parse_u64_or(s: str, fallback: u64) -> u64 {
 // Strip a TOML trailing comment: a # outside any quoted string
 // ends the value, so `max_identical_calls = 3 # cap` parses and
 // a comment mentioning "off" can never flip a setting.
-fn strip_toml_comment(line: str) -> str {
+pub fn strip_toml_comment(line: str) -> str {
     let in_double = false
     let in_single = false
     let i: u64 = 0
