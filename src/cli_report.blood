@@ -165,11 +165,6 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     transcript_files = deduped_files
     let totals = report.empty_totals()
-    // Hook-equivalent totals for USD cap eligibility: UTC dates,
-    // no window filter, exactly as the PreToolUse budget guard
-    // prices a session. Display buckets (--tz/window) must not
-    // decide "enforced".
-    let utc_totals = report.empty_totals()
     let sessions_with_usage: u64 = 0
     let t: u64 = 0
     while (t < transcript_files.len()) {
@@ -182,7 +177,6 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 }
                 let before_responses = report.total_responses(totals)
                 totals = report.add_transcript_until_tz(totals, lossy.text, cutoff, today, tz_offset)
-                utc_totals = report.add_transcript_until(utc_totals, lossy.text, "", "")
                 if report.total_responses(totals) > before_responses {
                     sessions_with_usage += 1
                 }
@@ -214,8 +208,33 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         price_warnings.push("prices.toml exists but could not be read; cost is unknown, not zero")
     }
     let window_label = report_window_label_tz(days, cutoff, tz_offset)
-    let utc_today = state.now_iso()[0..10].clone()
-    let session_cost = report.session_cost(utc_totals, prices, utc_today)
+    // USD cap eligibility is per session, exactly as the hook
+    // prices one transcript (UTC dates, no window filter);
+    // display buckets (--tz/window) must not decide it, and an
+    // old unpriced session must not label a priced one
+    // unenforced. Only computed when a cap is set, so reports
+    // without one pay no second aggregation pass.
+    let session_cost = report.SessionCost { micro_usd: 0, unpriced_models: "" }
+    let budget_sessions = report.empty_budget_sessions()
+    if cfg.session_cap_usd_micro > 0 {
+        let utc_today = state.now_iso()[0..10].clone()
+        let utc_totals = report.empty_totals()
+        let bt: u64 = 0
+        while (bt < transcript_files.len()) {
+            let file_opt = transcript_files.get_view(bt)
+            if file_opt is .Some(path) {
+                let lossy_opt = state.read_lossy(path.to_owned())
+                if lossy_opt is .Some(lossy) {
+                    let per_session = report.add_transcript_until(report.empty_totals(), lossy.text, "", "")
+                    let per_cost = report.session_cost(per_session, prices, utc_today)
+                    budget_sessions = report.add_budget_session(budget_sessions, per_session.models.len(), per_cost.unpriced_models)
+                    utc_totals = report.add_transcript_until(utc_totals, lossy.text, "", "")
+                }
+            }
+            bt += 1
+        }
+        session_cost = report.session_cost(utc_totals, prices, utc_today)
+    }
     if json_out {
         let out = std.bytes.Bytes.new()
         out.push_str("{\"window\":\"${window_label}\",\"timezone\":\"${report.tz_label(tz_offset)}\",\"tz_offset_hours\":${tz_offset},\"label\":\"measured\",\"transcript_files\":${transcript_files.len()},\"sessions_with_usage\":${sessions_with_usage},\"models\":[")
@@ -303,8 +322,8 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         }
         out.push_str("},\"deny\":${summary.deny},\"ask\":${summary.ask},\"loop_stop\":${summary.loop_stop},\"budget_warn\":${summary.budget_warn},\"budget_stop\":${summary.budget_stop},\"shape_unknown\":${summary.shape_unknown}},\"warnings\":{\"broken_transcript_lines\":${totals.broken_lines},\"broken_event_lines\":${summary.broken_lines},\"cache_split_warnings\":${totals.cache_split_warnings},\"synthetic_skipped\":${totals.synthetic_skipped}}")
         if cfg.session_cap_usd_micro > 0 {
-            let enforced = session_cost.unpriced_models.len() == 0 && utc_totals.models.len() > 0
-            out.push_str(",\"budget_usd\":{\"cap_micro_usd\":${cfg.session_cap_usd_micro},\"spent_micro_usd\":${session_cost.micro_usd},\"enforced\":${enforced},\"unpriced_models\":\"${hook.json_escape(session_cost.unpriced_models)}\"}")
+            let enforced = budget_sessions.enforced > 0
+            out.push_str(",\"budget_usd\":{\"cap_micro_usd\":${cfg.session_cap_usd_micro},\"spent_micro_usd\":${session_cost.micro_usd},\"enforced\":${enforced},\"enforcement_scope\":\"per-session\",\"sessions\":${budget_sessions.total},\"sessions_enforced\":${budget_sessions.enforced},\"sessions_not_enforced\":${budget_sessions.not_enforced},\"unpriced_models\":\"${hook.json_escape(session_cost.unpriced_models)}\"}")
         }
         if compare {
             out.push_str(",\"compare\":{\"computed\":false,\"reason\":\"SUPERTOKEN sells time-quota packages/token packs, not a per-token price; without dated package terms mapped to this usage, no honest comparison number exists yet\"}")
@@ -406,12 +425,14 @@ pub fn run_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         out.push_str("warnings: ${totals.broken_lines} broken transcript line(s), ${summary.broken_lines} broken event line(s), ${totals.cache_split_warnings} cache-split inconsistency(ies) skipped or reconciled\n")
     }
     if cfg.session_cap_usd_micro > 0 {
-        if session_cost.unpriced_models.len() > 0 {
-            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: NOT enforced, usage cannot be priced by date for ${session_cost.unpriced_models} in ${home}/prices.toml (spend unknown, not zero; priced models so far ${report.format_usd(session_cost.micro_usd)})\n")
-        } else if utc_totals.models.len() == 0 {
+        if budget_sessions.total == 0 {
             out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: no usage to price\n")
+        } else if budget_sessions.enforced == 0 {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: NOT enforced in any recorded session, usage cannot be priced by date for ${session_cost.unpriced_models} in ${home}/prices.toml (spend unknown, not zero; priced models so far ${report.format_usd(session_cost.micro_usd)})\n")
+        } else if budget_sessions.not_enforced > 0 {
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: enforced for ${budget_sessions.enforced} of ${budget_sessions.total} recorded session(s); NOT enforced for ${budget_sessions.not_enforced} session(s) with usage that cannot be priced by date for ${session_cost.unpriced_models} in ${home}/prices.toml (aggregate priced spend ${report.format_usd(session_cost.micro_usd)}, hook-equivalent UTC pricing)\n")
         } else {
-            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: spent ${report.format_usd(session_cost.micro_usd)} at your prices.toml rates (hook-equivalent UTC pricing, all recorded usage)\n")
+            out.push_str("budget USD cap ${report.format_usd(cfg.session_cap_usd_micro)}: spent ${report.format_usd(session_cost.micro_usd)} at your prices.toml rates (hook-equivalent UTC pricing, all recorded usage, ${budget_sessions.total} session(s) priced)\n")
         }
     }
     if compare {

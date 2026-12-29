@@ -1904,6 +1904,13 @@ fn toml_parse_document(text: str) -> TomlDoc {
                             pi += 1
                         }
                         toml_mark_bad(mut root, mark, 0)
+                        if context.len() > 0 {
+                            // The dotted target may not exist
+                            // (e.g. metadata.rate under [price]);
+                            // the current header row is still
+                            // invalidated, as before dotted keys.
+                            toml_mark_bad(mut root, context, 0)
+                        }
                     } else if context.len() > 0 {
                         toml_mark_bad(mut root, context, 0)
                     }
@@ -2617,6 +2624,31 @@ pub fn session_cost(totals: Totals, prices: Vec<Price>, today: str) -> SessionCo
     SessionCost { micro_usd: micro, unpriced_models: unpriced }
 }
 
+// USD cap eligibility is per session, exactly as the hook
+// decides it from one transcript: an old unpriced session
+// must not label a separate fully priced session unenforced
+// (CodeRabbit PR #28).
+@derive(Copy)
+pub struct BudgetSessions {
+    pub total: u64
+    pub enforced: u64
+    pub not_enforced: u64
+}
+
+pub fn empty_budget_sessions() -> BudgetSessions {
+    BudgetSessions { total: 0, enforced: 0, not_enforced: 0 }
+}
+
+pub fn add_budget_session(acc: BudgetSessions, models: u64, unpriced_models: str) -> BudgetSessions {
+    if models == 0 {
+        return acc
+    }
+    if unpriced_models.len() == 0 {
+        return BudgetSessions { total: acc.total + 1, enforced: acc.enforced + 1, not_enforced: acc.not_enforced }
+    }
+    BudgetSessions { total: acc.total + 1, enforced: acc.enforced, not_enforced: acc.not_enforced + 1 }
+}
+
 test "session cost unpriced model blocks usd cap" {
     let text = "{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}\n{\"timestamp\":\"2026-12-28T00:00:00Z\",\"message\":{\"id\":\"m2\",\"model\":\"model-b\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}}"
     let totals = add_transcript(empty_totals(), text, "")
@@ -2627,6 +2659,15 @@ test "session cost unpriced model blocks usd cap" {
     let none = session_cost(totals, [], "2026-12-28")
     assert none.micro_usd == 0
     assert none.unpriced_models.len() > 0
+    // Mixed sessions: priced session stays enforced, unpriced
+    // one does not, empty transcript counts as neither.
+    let sessions = empty_budget_sessions()
+    sessions = add_budget_session(sessions, 1, "")
+    sessions = add_budget_session(sessions, 1, "model-b")
+    sessions = add_budget_session(sessions, 0, "")
+    assert sessions.total == 2
+    assert sessions.enforced == 1
+    assert sessions.not_enforced == 1
 }
 
 test "item4 repricing per usage date not newest row" {
@@ -2759,6 +2800,18 @@ test "root dotted-key malformed price row excluded" {
     assert parse_prices_checked(dotted).prices.len() == 0
     let good_dotted = "price.model = \"m\"\nprice.effective_from = \"2026-01-01\"\nprice.input_micro_usd_per_1m = 1\nprice.cache_write_5m_micro_usd_per_1m = 1\nprice.cache_write_1h_micro_usd_per_1m = 1\nprice.cache_read_micro_usd_per_1m = 1\nprice.output_micro_usd_per_1m = 1\n"
     assert parse_prices_checked(good_dotted).prices.len() == 1
+    // Malformed dotted key under a header invalidates that
+    // header row even when its target table does not exist
+    // (CodeRabbit PR #28), for both header forms. A following
+    // good [[price]] row still loads.
+    let fields = "model = \"m\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\nmetadata.rate = 01\n"
+    assert parse_prices_checked("[price]\n${fields}").prices.len() == 0
+    assert parse_prices_checked("[[price]]\n${fields}").prices.len() == 0
+    let recovered = parse_prices_checked("[[price]]\n${fields}[[price]]\nmodel = \"good\"\neffective_from = \"2026-01-01\"\ninput_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n")
+    assert recovered.prices.len() == 1
+    if recovered.prices.get_view(0) is .Some(p) {
+        assert p.model == "good"
+    }
 }
 
 test "item4 prices toml errors are honest" {
