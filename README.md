@@ -220,6 +220,34 @@ row. Day boundaries are UTC by default; `report --tz +7` (or
 local day, labeled in the output; the usage date follows the
 same boundary.
 
+**Reversible dedup (opt-in, off by default).** With
+`hook.dedup_mode = "on"` in your own config, a large block in
+tool output — a blank-line-separated paragraph of at least
+1024 bytes — passes in full the first time and its redacted
+text is stored locally by hash under `~/.bloodwall/dedup/`
+(owner-only). A later identical block, in the same or a later
+output, is replaced with a short
+`[bloodwall dedup: repeated block <hash> ...]` reference, and
+`bloodwall recall <hash>` prints the stored redacted original
+exactly. Only redacted text is stored, so recall cannot
+resurrect a secret; flagged injection-like output is never
+deduped; a project `.bloodwall.toml` can neither enable nor
+disable it. Exact repeats only: a block changed by one
+character, a small repeat, or a unique block saves nothing and
+unique large blocks still cost store disk. The store is not
+pruned by `state.retention_days` (a reference already shown
+must stay recallable); delete `~/.bloodwall/dedup/` to clear
+it. Measured on the synthetic corpus in
+`benchmark/dedup_corpus.py` (model-visible bytes, not tokens):
+an 8 KiB file read 5 times saved 31,492 of 41,340 bytes
+(76.2%), a shared 2 KiB paragraph across 4 outputs saved
+40.7%, and the unique/near-repeat/small/flagged cases saved
+exactly 0. If the model recalls every repeat, dedup is a net
+loss of the reference + note overhead (about 378 bytes at the
+measured sizes); it wins only when the model can work from
+the reference because it already saw the block once. No
+savings percentage for real sessions is claimed.
+
 ## How the Claude Code hook firewall works
 
 bloodwall is a hook, not a proxy. Claude Code calls it before and
@@ -280,8 +308,13 @@ not.
   1/240 false positives in a seeded synthetic clean session
   (prose/docs/code/logs; unrelated sender/data/send words
   co-occurring across paragraphs scored as exfiltration), plus
-  0/34 of this README's own paragraphs flagged. Real-session
-  false-positive rate is unmeasured. A project
+  0/36 of this README's own paragraphs flagged. Real-session
+  false-positive rate is unmeasured: 0 eligible real sessions
+  on the maintainer machine (2026-12-29), so the rate is null,
+  not 0. `benchmark/injection_real_session_fp.py` measures it
+  aggregate-only where consented sessions exist; unlabelled
+  flagged outputs are FP candidates, counted as FP only under
+  an owner-attested-clean run. A project
   `.bloodwall.toml` can tighten the mode (`flag` to `wrap`) but
   never weaken it. Disable with `hook.injection_mode = "off"`
   in your own config; `doctor` names that as a weakening.
@@ -341,6 +374,7 @@ get to un-deny your `.env`.
 | `report.tz_offset_hours` | unset (UTC) | Report day-boundary offset, whole hours `-12..+14` (e.g. `+7`); `--tz` flag overrides |
 | `loop.max_identical_calls` | `4` | Identical tool calls without a changed result before the loop stop |
 | `hook.fail_closed` | `false` | Block malformed hook payloads instead of passing them |
+| `hook.dedup_mode` | `"off"` | `"on"` stores redacted large blocks (paragraphs of at least 1024 bytes) under `~/.bloodwall/dedup/` and replaces later identical blocks with hash references recallable via `bloodwall recall <hash>`; `"off"` (default) stores and replaces nothing. Your config only: a project `.bloodwall.toml` can neither enable nor disable it |
 | `hook.injection_mode` | `"flag"` | `"flag"` warns on injection-like tool output, content unchanged; `"wrap"` also spotlights flagged string values between untrusted-content markers, shape preserved; `"off"` disables the check. Project config can only tighten it |
 | `state.retention_days` | `30` | Days of guard events (`events.jsonl` + rotated `.1`) and per-session loop logs kept; older entries are pruned by the hook (at most once a day), `init`, and `doctor`. `0` disables pruning (unbounded accumulation). Your config only: a project `.bloodwall.toml` cannot lengthen, shorten, or disable it |
 | `allow_paths` | `[]` | Paths you explicitly allow (your config only, never project config) |

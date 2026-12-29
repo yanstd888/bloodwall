@@ -90,7 +90,8 @@ asset="bloodwall-$VERSION-$label"
 base="https://github.com/$REPO/releases/download/$VERSION"
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+staging=""
+trap 'rm -rf "$tmp"; [ -z "$staging" ] || rm -rf "$staging"' EXIT INT TERM
 
 echo "downloading $asset ($VERSION)"
 curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$asset" "$base/$asset"
@@ -124,17 +125,29 @@ fi
 echo "checksum ok"
 
 mkdir -p "$INSTALL_DIR"
+# Stage inside the install directory under the final name and
+# check the version report there, so a wrong or broken
+# download never replaces a working bloodwall. The final move
+# is a same-filesystem rename; if the check fails, the old
+# install is still intact and nothing was installed.
+staging="$(mktemp -d "$INSTALL_DIR/.bloodwall-staging-XXXXXX")"
 chmod +x "$tmp/$asset"
-mv "$tmp/$asset" "$INSTALL_DIR/bloodwall"
-echo "installed $INSTALL_DIR/bloodwall"
-reported="$("$INSTALL_DIR/bloodwall" version)"
+mv "$tmp/$asset" "$staging/bloodwall"
+if ! reported="$("$staging/bloodwall" version)"; then
+  echo "install.sh: downloaded binary failed to report its version; nothing installed" >&2
+  exit 1
+fi
 echo "$reported"
 case "$reported" in
   "bloodwall ${VERSION#v} (ruleset "*) ;;
   *)
-    echo "install.sh: installed binary reports '$reported', expected ${VERSION#v}" >&2
+    echo "install.sh: downloaded binary reports '$reported', expected ${VERSION#v}; nothing installed" >&2
     exit 1 ;;
 esac
+mv "$staging/bloodwall" "$INSTALL_DIR/bloodwall"
+rmdir "$staging"
+staging=""
+echo "installed $INSTALL_DIR/bloodwall"
 
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
