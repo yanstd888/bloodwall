@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Regression tests for dedup_corpus recall verification.
 
-A reference must verify against the full dedup-off corpus: the
-block may sit at a different paragraph index than the reference,
-and the reference may be embedded inside a larger paragraph.
-The old same-index fullmatch check missed both (vacuous pass).
+Substituting the recalled block back at its reference (even one
+embedded inside a larger paragraph) must reconstruct the
+corresponding dedup-off response exactly. Hash and size
+alone would also pass a different corpus block
+substituted at that position.
 
 Run: python3 benchmark/test_dedup_corpus.py
 """
@@ -16,23 +17,30 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# dedup_corpus reads its binary path from sys.argv[1] at import;
+# hide this test runner's own arguments for the import only, then
+# restore them so unittest.main() still sees flags/test names.
+_saved_argv = sys.argv
 sys.argv = [sys.argv[0]]
-spec = importlib.util.spec_from_file_location(
-    "dedup_corpus", os.path.join(HERE, "dedup_corpus.py"))
-corpus = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(corpus)
+try:
+    spec = importlib.util.spec_from_file_location(
+        "dedup_corpus", os.path.join(HERE, "dedup_corpus.py"))
+    corpus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(corpus)
+finally:
+    sys.argv = _saved_argv
 
 BLOCK = ("shared block line with enough words to matter.\n" * 40).rstrip("\n")
 OTHER = ("other block line with enough words to matter.\n" * 40).rstrip("\n")
 
 
-def stub_binary(directory, recall_text):
-    """Fake bloodwall: hook emits one embedded reference, recall
-    prints recall_text."""
-    hash_ = corpus.block_hash(BLOCK.encode())
+def stub_binary(directory, recall_text, ref_block=BLOCK):
+    """Fake bloodwall: hook emits one embedded reference to
+    ref_block, recall prints recall_text."""
+    hash_ = corpus.block_hash(ref_block.encode())
     reference = ("[bloodwall dedup: repeated block %s (%d bytes) "
                  "omitted; recall: bloodwall recall %s]"
-                 % (hash_, len(BLOCK.encode()), hash_))
+                 % (hash_, len(ref_block.encode()), hash_))
     updated = {"stdout": "prefix " + reference + " suffix",
                "stderr": "", "interrupted": False, "isImage": False}
     hook_out = json.dumps({"hookSpecificOutput": {
@@ -53,26 +61,41 @@ def stub_binary(directory, recall_text):
 
 
 class RecallVerificationTest(unittest.TestCase):
-    def run_collect(self, recall_text):
+    def run_collect(self, recall_text, ref_block=BLOCK, expected=None):
         with tempfile.TemporaryDirectory() as directory:
-            corpus.BIN = stub_binary(directory, recall_text)
+            corpus.BIN = stub_binary(directory, recall_text, ref_block)
             payload = corpus.bash("whatever")
-            # BLOCK is paragraph 1 of the first expected output;
-            # the reference is embedded in a different output
-            # shape entirely. Full-corpus verification must
-            # still find and check it.
-            expected = [{"stdout": OTHER + "\n\n" + BLOCK,
-                         "stderr": "", "interrupted": False,
-                         "isImage": False}]
+            if expected is None:
+                # The reference is embedded inside a larger
+                # paragraph; substituting BLOCK back must
+                # reconstruct this corresponding response.
+                expected = [{"stdout": "prefix " + BLOCK + " suffix",
+                             "stderr": "", "interrupted": False,
+                             "isImage": False}]
             return corpus.run_sequence([payload], True, expected)
 
-    def test_embedded_reference_verified_against_full_corpus(self):
+    def test_embedded_reference_reconstructs_corresponding_response(self):
         result = self.run_collect(BLOCK)
         self.assertEqual(result["references"], 1)
         self.assertTrue(result["recalled_ok"])
 
     def test_wrong_block_recall_fails(self):
         result = self.run_collect(OTHER)
+        self.assertEqual(result["references"], 1)
+        self.assertFalse(result["recalled_ok"])
+
+    def test_substituted_corpus_block_fails(self):
+        # Reference and recall both name OTHER, which is a real
+        # corpus block (second dedup-off response) with matching
+        # hash and size; only reconstruction of the corresponding
+        # first response, where BLOCK belongs, can reject it.
+        expected = [{"stdout": "prefix " + BLOCK + " suffix",
+                     "stderr": "", "interrupted": False,
+                     "isImage": False},
+                    {"stdout": OTHER, "stderr": "",
+                     "interrupted": False, "isImage": False}]
+        result = self.run_collect(OTHER, ref_block=OTHER,
+                                  expected=expected)
         self.assertEqual(result["references"], 1)
         self.assertFalse(result["recalled_ok"])
 

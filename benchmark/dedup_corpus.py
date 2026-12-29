@@ -26,8 +26,13 @@ reference + note overhead; dedup only wins when the model can
 work from the reference (it already saw the block once).
 
 Every emitted reference is verified: `bloodwall recall <hash>`
-must return the exact redacted block, and a planted secret must
-not appear in the store. Exit 1 on any verification failure.
+must return the exact redacted block, substituting every recalled
+block back into the dedup-on output must reconstruct the
+corresponding dedup-off response exactly (a different corpus
+block substituted at the reference position fails, even though
+its hash and size both check out), and a
+planted secret must not appear in the store. Exit 1 on any
+verification failure.
 
 Usage: python3 benchmark/dedup_corpus.py [path-to-bloodwall-binary]
 Writes benchmark/results-dedup.json and prints a summary.
@@ -102,23 +107,6 @@ def strings_of(value):
             yield from strings_of(item)
 
 
-def corpus_blocks(expected_outputs):
-    """Every paragraph of every string in the dedup-off outputs.
-
-    Recall is verified against this full corpus, not the
-    paragraph at the same index of the same output: a repeated
-    block may legitimately move position between outputs, and
-    a reference embedded inside a larger paragraph must still
-    be found and checked.
-    """
-    blocks = set()
-    for response in expected_outputs or []:
-        for text in strings_of(response):
-            for part in text.split("\n\n"):
-                blocks.add(part.encode())
-    return blocks
-
-
 def block_hash(data):
     """The dedup store key: two seeded FNV-1a 64 passes (dedup.blood)."""
     def fnv(seed):
@@ -147,8 +135,7 @@ def collect_sequence(payloads, dedup_on, home, expected_outputs):
     notes = []
     outputs = []
     recalled_ok = True
-    corpus = corpus_blocks(expected_outputs)
-    for raw in payloads:
+    for index, raw in enumerate(payloads):
         proc = subprocess.run([BIN, "hook"], input=raw, capture_output=True,
                               text=True, env=env)
         if proc.returncode:
@@ -162,22 +149,52 @@ def collect_sequence(payloads, dedup_on, home, expected_outputs):
         note = hook.get("additionalContext", "")
         visible += len(note.encode())
         notes.append(note)
+        recalled = {}
         for text in strings_of(updated):
             for match in REF.finditer(text):
                 hash_, size = match.groups()
                 refs.append((hash_, size))
                 proc = subprocess.run([BIN, "recall", hash_],
                                       capture_output=True, env=env)
-                # The recalled bytes must be a block from the
-                # full dedup-off corpus, of the size the
-                # reference claims, hashing to the reference
-                # hash. A reference with no corpus to check
+                # The recalled bytes must be of the size the
+                # reference claims and hash to the reference
+                # hash; the reconstruction below then proves
+                # they are the block this response held. A
+                # reference with no dedup-off response to check
                 # against (dedup-off run) never verifies.
                 recalled_ok &= (expected_outputs is not None
                                 and proc.returncode == 0
                                 and len(proc.stdout) == int(size)
-                                and proc.stdout in corpus
                                 and block_hash(proc.stdout) == hash_)
+                if proc.returncode == 0:
+                    try:
+                        recalled[hash_] = proc.stdout.decode()
+                    except UnicodeDecodeError:
+                        recalled_ok = False
+        if recalled or any(REF.search(text) for text in strings_of(updated)):
+            # Substituting each recalled block back at its
+            # reference must reconstruct the corresponding
+            # dedup-off response exactly. This rejects a
+            # substituted block: another corpus block recalled
+            # at this position passes the hash/size
+            # checks above but does not rebuild this response.
+            def reconstruct(value):
+                if isinstance(value, str):
+                    return REF.sub(
+                        lambda m: recalled.get(m.group(1), m.group(0)),
+                        value)
+                if isinstance(value, dict):
+                    return {k: reconstruct(v) for k, v in value.items()}
+                if isinstance(value, list):
+                    return [reconstruct(v) for v in value]
+                return value
+            recalled_ok &= (
+                expected_outputs is not None
+                and index < len(expected_outputs)
+                and all(hash_ in recalled
+                        for text in strings_of(updated)
+                        for hash_, _size in REF.findall(text))
+                and reconstruct(updated) == expected_outputs[index])
     store_dir = os.path.join(home, "dedup")
     store_files = []
     if os.path.isdir(store_dir):

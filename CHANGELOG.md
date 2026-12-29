@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Scan pin migration no longer approves anything silently
+  (CodeRabbit PR31): a binary file pinned by an older version
+  from its lossy text is a high `pin-changed` finding until
+  `--accept-pins` approves upgrading it to an exact-byte pin
+  (its exact bytes were never approved); a conflicting
+  canonical/as-scanned alias pin blocks migration instead of
+  being overwritten by it, so retargeting a pinned symlink
+  still surfaces even when the new target was pinned directly;
+  and a pre-canonical legacy pin is deleted only when its
+  stored source is an absolute path that canonicalizes to the
+  scanned file, never when a relative or foreign source might
+  belong to a same-named file elsewhere.
+
 - Reversible dedup of repeated large tool-output blocks
   (opt-in, `hook.dedup_mode = "on"` in your own
   `~/.bloodwall/config.toml`; default off, and a project

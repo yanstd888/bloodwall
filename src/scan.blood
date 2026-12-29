@@ -1058,6 +1058,104 @@ pub fn pins_remove(move pins: Vec<Pin>, id: str) -> Vec<Pin> {
     out
 }
 
+// What scan may do with one item's pins (CodeRabbit PR31
+// #4-#5). Hashes are "" when that pin id is absent;
+// legacy_format_hash is pin_hash(lossy text) for a binary file
+// ("" otherwise), i.e. how the item was pinned before
+// exact-byte pins existed.
+//
+// - "pin-new": no pin anywhere; first-seen pinning.
+// - "not-pinned-high": no pin anywhere and high findings;
+//   --accept-pins never blesses a first-seen high file.
+// - "migrate": the current exact hash is already approved
+//   under the canonical, as-scanned, or legacy id, and every
+//   other canonical/as-scanned pin is exact, legacy-format, or
+//   absent. Completing a missing alias id, or upgrading a
+//   legacy-format alias whose exact bytes another alias
+//   already proves, needs no approval. A conflicting alias
+//   pin is never overwritten here.
+// - "pin-changed": a canonical/as-scanned alias pin conflicts
+//   with the current content, or the only proof is a legacy
+//   lossy-text pin of a binary file (the exact bytes were
+//   never approved, so upgrading that pin silently would
+//   bless whatever non-text bytes are present now), or a
+//   legacy-only pin changed. Nothing is rewritten.
+// - "accept": as "pin-changed", but --accept-pins was given:
+//   the explicit approval that rewrites the canonical and
+//   as-scanned pins to the current hash.
+//
+// reason is "conflict" | "legacy-binary" | "changed" | "";
+// conflict names the conflicting alias: "canon" | "alt" | "".
+pub struct PinDecision {
+    pub action: str
+    pub reason: str
+    pub conflict: str
+}
+
+pub struct PinDecisionInput {
+    pub canon_hash: str
+    pub alt_hash: str
+    pub legacy_pin_hash: str
+    pub current_hash: str
+    pub legacy_format_hash: str
+    pub accept_pins: bool
+    pub file_has_high: bool
+}
+
+pub fn pin_decision(input: PinDecisionInput) -> PinDecision {
+    let canon_hash = input.canon_hash
+    let alt_hash = input.alt_hash
+    let legacy_pin_hash = input.legacy_pin_hash
+    let current_hash = input.current_hash
+    let legacy_format_hash = input.legacy_format_hash
+    let accept_pins = input.accept_pins
+    let file_has_high = input.file_has_high
+    let canon_present = canon_hash.len() > 0
+    let alt_present = alt_hash.len() > 0
+    let legacy_present = legacy_pin_hash.len() > 0
+    if canon_present == false && alt_present == false && legacy_present == false {
+        if file_has_high {
+            return PinDecision { action: "not-pinned-high", reason: "", conflict: "" }
+        }
+        return PinDecision { action: "pin-new", reason: "", conflict: "" }
+    }
+    let legacy_format = legacy_format_hash.len() > 0 && legacy_format_hash != current_hash
+    let canon_legacy = canon_present && legacy_format && canon_hash == legacy_format_hash
+    let alt_legacy = alt_present && legacy_format && alt_hash == legacy_format_hash
+    let legacy_pin_legacy = legacy_present && legacy_format && legacy_pin_hash == legacy_format_hash
+    let canon_conflict = canon_present && canon_hash != current_hash && canon_legacy == false
+    let alt_conflict = alt_present && alt_hash != current_hash && alt_legacy == false
+    // A legacy-id pin that conflicts is only this item's
+    // problem when no canonical/as-scanned pin exists: the
+    // legacy spelling may belong to a same-named file in
+    // another directory, and an exact canonical pin already
+    // proves the current content.
+    let legacy_only_changed = legacy_present && canon_present == false && alt_present == false &&
+        legacy_pin_hash != current_hash && legacy_pin_legacy == false
+    // Legacy lossy proof with no exact-byte approval under
+    // either current id: upgrading needs --accept-pins (#4).
+    let exact_approved = (canon_present && canon_hash == current_hash) ||
+        (alt_present && alt_hash == current_hash)
+    let legacy_unproven = (canon_legacy || alt_legacy || legacy_pin_legacy) && exact_approved == false
+    let reason = ""
+    let conflict = ""
+    if canon_conflict || alt_conflict {
+        reason = "conflict"
+        conflict = if canon_conflict { "canon" } else { "alt" }
+    } else if legacy_unproven {
+        reason = "legacy-binary"
+    } else if legacy_only_changed {
+        reason = "changed"
+    }
+    if reason.len() > 0 {
+        if accept_pins {
+            return PinDecision { action: "accept", reason: reason, conflict: conflict }
+        }
+        return PinDecision { action: "pin-changed", reason: reason, conflict: conflict }
+    }
+    PinDecision { action: "migrate", reason: "", conflict: "" }
+}
+
 priv fn fx(a: str, b: str) -> str {
     "${a}${b}"
 }
@@ -1337,4 +1435,43 @@ test "item10 canonical many keys sorted" {
             assert pin_hash(left) == pin_hash(right)
         }
     }
+}
+
+test "pr31 pin decision legacy binary alias conflict" {
+    let cur = pin_hash("exact")
+    let leg = pin_hash("lossy")
+    let other = pin_hash("other")
+    // first-seen, with and without high findings
+    assert pin_decision(PinDecisionInput { canon_hash: "", alt_hash: "", legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: "", accept_pins: false, file_has_high: false }).action == "pin-new"
+    assert pin_decision(PinDecisionInput { canon_hash: "", alt_hash: "", legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: "", accept_pins: true, file_has_high: true }).action == "not-pinned-high"
+    // #4: legacy lossy binary pin alone never upgrades silently
+    let d = pin_decision(PinDecisionInput { canon_hash: leg.clone(), alt_hash: "", legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false })
+    assert d.action == "pin-changed" && d.reason == "legacy-binary"
+    assert pin_decision(PinDecisionInput { canon_hash: leg.clone(), alt_hash: leg.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false }).action == "pin-changed"
+    assert pin_decision(PinDecisionInput { canon_hash: "", alt_hash: "", legacy_pin_hash: leg.clone(), current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false }).action == "pin-changed"
+    assert pin_decision(PinDecisionInput { canon_hash: leg.clone(), alt_hash: "", legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: true, file_has_high: false }).action == "accept"
+    // exact approval under one alias proves the bytes, so the
+    // legacy-format other alias may migrate without approval
+    assert pin_decision(PinDecisionInput { canon_hash: cur.clone(), alt_hash: leg.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false }).action == "migrate"
+    assert pin_decision(PinDecisionInput { canon_hash: leg.clone(), alt_hash: cur.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false }).action == "migrate"
+    // #5: a conflicting alias pin blocks migration, whichever
+    // alias carries the exact or legacy-format hash
+    let c1 = pin_decision(PinDecisionInput { canon_hash: leg.clone(), alt_hash: other.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false })
+    assert c1.action == "pin-changed" && c1.reason == "conflict" && c1.conflict == "alt"
+    let c2 = pin_decision(PinDecisionInput { canon_hash: cur.clone(), alt_hash: other.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: false, file_has_high: false })
+    assert c2.action == "pin-changed" && c2.conflict == "alt"
+    let c3 = pin_decision(PinDecisionInput { canon_hash: other.clone(), alt_hash: cur.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: "", accept_pins: false, file_has_high: false })
+    assert c3.action == "pin-changed" && c3.conflict == "canon"
+    assert pin_decision(PinDecisionInput { canon_hash: cur.clone(), alt_hash: other.clone(), legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: leg.clone(), accept_pins: true, file_has_high: false }).action == "accept"
+    // exact pins migrate/complete; legacy-only exact migrates;
+    // legacy-only changed is pin-changed; a conflicting legacy
+    // pin beside an exact canonical pin is not this item's
+    assert pin_decision(PinDecisionInput { canon_hash: cur.clone(), alt_hash: "", legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: "", accept_pins: false, file_has_high: false }).action == "migrate"
+    assert pin_decision(PinDecisionInput { canon_hash: "", alt_hash: "", legacy_pin_hash: cur.clone(), current_hash: cur.clone(), legacy_format_hash: "", accept_pins: false, file_has_high: false }).action == "migrate"
+    let ch = pin_decision(PinDecisionInput { canon_hash: "", alt_hash: "", legacy_pin_hash: other.clone(), current_hash: cur.clone(), legacy_format_hash: "", accept_pins: false, file_has_high: false })
+    assert ch.action == "pin-changed" && ch.reason == "changed"
+    assert pin_decision(PinDecisionInput { canon_hash: cur.clone(), alt_hash: "", legacy_pin_hash: other.clone(), current_hash: cur.clone(), legacy_format_hash: "", accept_pins: false, file_has_high: false }).action == "migrate"
+    // text files have no legacy format: a hash equal to the
+    // lossy input is just a changed pin
+    assert pin_decision(PinDecisionInput { canon_hash: leg.clone(), alt_hash: "", legacy_pin_hash: "", current_hash: cur.clone(), legacy_format_hash: "", accept_pins: false, file_has_high: false }).reason == "conflict"
 }

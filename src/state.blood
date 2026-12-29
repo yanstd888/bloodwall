@@ -1815,7 +1815,20 @@ fn is_dedup_recall(payload: str, tool: str) -> bool {
                 let found = try raw.find(marker)
                 if found is .Ok(at) {
                     let rest_at = at + marker.len()
-                    if rest_at + 32 <= raw.len() &&
+                    // Validate 32 hex bytes before slicing: a
+                    // 31-hex-char prefix plus a multi-byte char
+                    // would otherwise slice inside that char.
+                    let hex_ok = rest_at + 32 <= raw.len()
+                    let hi: u64 = 0
+                    while (hex_ok && hi < 32) {
+                        let b = raw.byte(rest_at + hi)
+                        if (b >= 48 && b <= 57) || (b >= 97 && b <= 102) {
+                            hi += 1
+                        } else {
+                            hex_ok = false
+                        }
+                    }
+                    if hex_ok &&
                         bloodwall.dedup.is_hash(raw[rest_at..rest_at + 32]) {
                         return true
                     }
@@ -2134,4 +2147,7 @@ test "recall invocation excluded from dedup" {
     assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall not-a-hash\"}}", "Bash") == false
     assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall ${hash}\"}}", "Read") == false
     assert is_dedup_recall("{\"tool_input\":{}}", "Bash") == false
+    // 31 hex chars plus a two-byte char: slicing 32 bytes would
+    // split the char; validate hex bytes before any slice.
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé\"}}", "Bash") == false
 }

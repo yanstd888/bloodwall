@@ -205,7 +205,11 @@ exfiltration, download-to-shell, hidden zero-width instructions,
 broad permissions, remote MCP without visible auth. Clean items
 are hash-pinned; a changed description later is a high
 `pin-changed` finding, and `--accept-pins` is the only way to
-approve it. Retargeting a pinned symlink counts too.
+approve it. Retargeting a pinned symlink counts too. A binary
+file pinned by an older version from its lossy text (before
+exact-byte pins) is also a `pin-changed` finding, not a silent
+upgrade: its exact bytes were never approved, so review it and
+re-run with `--accept-pins` to upgrade the pin.
 `bloodwall report` aggregates measured tokens per
 model and cache class from Claude Code transcripts plus
 guard-event counts. Cost appears only from a dated price table
