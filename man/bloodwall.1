@@ -43,7 +43,12 @@ hash-pinned in
 .I ~/.bloodwall/pins.json\fR;
 a changed pin is a high finding until
 .B --accept-pins
-approves it. With no PATH, scans
+approves it. A binary file pinned by an older version from
+its lossy text, before exact-byte pins, is likewise a high
+finding until
+.B --accept-pins
+approves upgrading the pin, because its exact bytes were
+never approved. With no PATH, scans
 .I .mcp.json\fR,
 .I SKILL.md\fR,
 .I AGENTS.md\fR,
