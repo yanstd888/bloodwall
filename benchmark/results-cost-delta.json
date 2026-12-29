@@ -1,0 +1,397 @@
+{
+  "benchmark": "Q3 cost-delta replay (ESTIMATE)",
+  "label": "estimate: synthetic transcripts, chars/token approximation, fixture prices; not a measured real-world saving",
+  "seed": 20261229,
+  "sessions": 80,
+  "binary": "bloodwall",
+  "corpus_sha256": "26dc26584cea7fdb36a9dd5eefe85e2e14a952d108b1272fdb4eb1feddd533fd",
+  "prices_micro_usd_per_1m": {
+    "input": 3000000,
+    "cache_write_5m": 3750000,
+    "cache_write_1h": 6000000,
+    "cache_read": 300000,
+    "output": 15000000
+  },
+  "prices_source": "benchmark/prices.fixture.toml (illustrative)",
+  "token_estimate": "chars/4 central, chars/3 and chars/5 bounds",
+  "assumptions": [
+    "tool output stays in the prefix and is re-billed every later turn (input, or cache_write once + cache_read)",
+    "output tokens unchanged between arms (assumed, not measured)",
+    "additionalContext notes are billed like tool output text",
+    "keys/JSON structure identical across arms, excluded",
+    "no cache invalidation difference between arms",
+    "synthetic mix is deliberately secret/injection-heavy (see items_by_kind) to measure components; a clean-majority real session sits nearer the unchanged end of the distribution"
+  ],
+  "dedup": {
+    "feature_exists": false,
+    "note": "no content-dedup in bloodwall; report-side message.id dedupe only. Delta measured on repeated outputs is zero by construction of the feature set, verified by replay.",
+    "repeat_items": 181,
+    "repeat_raw_chars": 220801,
+    "delta_usd": 0.0
+  },
+  "leaks": 0,
+  "shape_broken": 0,
+  "central_chars_per_token_4": {
+    "baseline_tool_output_usd_total": 8.462048212500003,
+    "flag_arm_delta_usd_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 0.0007290375,
+      "p25": 0.0019219500000000002,
+      "median": 0.00354935625,
+      "p75": 0.005985000000000001,
+      "p90": 0.021159000000000004,
+      "max": 0.03113625,
+      "mean": 0.0066110325,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "wrap_arm_delta_usd_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 0.0012986625,
+      "p25": 0.0030509624999999997,
+      "median": 0.006859968749999999,
+      "p75": 0.012612749999999999,
+      "p90": 0.0407085,
+      "max": 0.062784,
+      "mean": 0.01259351625,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "flag_arm_delta_pct_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 2.8962132702006183,
+      "p25": 4.199705038994713,
+      "median": 6.18125819753709,
+      "p75": 8.419518222714196,
+      "p90": 11.139897709556637,
+      "max": 23.14412027890247,
+      "mean": 6.9429129791857305,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "component_delta_usd_total": {
+      "redaction": -0.054840562500000044,
+      "flag_note": 0.5837231625000001,
+      "wrap": 0.20491109999999996,
+      "wrap_note": 0.2736876000000001,
+      "dedup": 0.0
+    },
+    "flag_arm_class_token_delta_total": {
+      "input": 125740.75,
+      "cache_write_5m": 10293.5,
+      "cache_write_1h": 9117.25,
+      "cache_read": 194520.75,
+      "output": 0.0
+    },
+    "flag_arm_delta_usd_per_session_notes_billed_once": {
+      "n": 80,
+      "min": -0.0031912499999999988,
+      "p10": -0.00027450000000000017,
+      "p25": 0.00034125,
+      "median": 0.001031775,
+      "p75": 0.0017966625,
+      "p90": 0.00234615,
+      "max": 0.004383225,
+      "mean": 0.0010143,
+      "sessions_cost_more": 64,
+      "sessions_cost_less": 13,
+      "sessions_unchanged": 3
+    },
+    "flag_arm_delta_usd_by_profile": {
+      "no-cache": {
+        "n": 27,
+        "min": 0.0,
+        "p10": 0.0020745,
+        "p25": 0.0040845000000000005,
+        "median": 0.011955,
+        "p75": 0.023609250000000002,
+        "p90": 0.027377250000000002,
+        "max": 0.03113625,
+        "mean": 0.013971194444444446,
+        "sessions_cost_more": 26,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 1
+      },
+      "cache-5m": {
+        "n": 27,
+        "min": 0.0006162749999999999,
+        "p10": 0.0009796125,
+        "p25": 0.0013931999999999998,
+        "median": 0.0021138374999999997,
+        "p75": 0.003589125,
+        "p90": 0.004751325000000001,
+        "max": 0.0053184750000000005,
+        "mean": 0.0025074277777777775,
+        "sessions_cost_more": 27,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 0
+      },
+      "cache-1h": {
+        "n": 26,
+        "min": 0.0,
+        "p10": 0.00045555,
+        "p25": 0.0016686000000000003,
+        "median": 0.0031468125,
+        "p75": 0.00450975,
+        "p90": 0.0066083999999999995,
+        "max": 0.008262225,
+        "mean": 0.003229223076923077,
+        "sessions_cost_more": 24,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 2
+      }
+    }
+  },
+  "bound_chars_per_token_3": {
+    "baseline_tool_output_usd_total": 11.282730950000003,
+    "flag_arm_delta_usd_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 0.0009720500000000001,
+      "p25": 0.0025626000000000004,
+      "median": 0.004732475,
+      "p75": 0.00798,
+      "p90": 0.028211999999999997,
+      "max": 0.041514999999999996,
+      "mean": 0.00881471,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "wrap_arm_delta_usd_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 0.00173155,
+      "p25": 0.004067950000000001,
+      "median": 0.009146625,
+      "p75": 0.016817000000000002,
+      "p90": 0.054278,
+      "max": 0.08371200000000002,
+      "mean": 0.016791355,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "flag_arm_delta_pct_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 2.896213270200619,
+      "p25": 4.199705038994712,
+      "median": 6.1812581975370895,
+      "p75": 8.419518222714196,
+      "p90": 11.139897709556633,
+      "max": 23.144120278902466,
+      "mean": 6.9429129791857305,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "component_delta_usd_total": {
+      "redaction": -0.07312075000000003,
+      "flag_note": 0.7782975500000003,
+      "wrap": 0.2732147999999998,
+      "wrap_note": 0.3649168000000001,
+      "dedup": 0.0
+    },
+    "flag_arm_class_token_delta_total": {
+      "input": 167654.33333333334,
+      "cache_write_5m": 13724.666666666644,
+      "cache_write_1h": 12156.333333333325,
+      "cache_read": 259361.00000000003,
+      "output": 0.0
+    },
+    "flag_arm_delta_usd_per_session_notes_billed_once": {
+      "n": 80,
+      "min": -0.004254999999999997,
+      "p10": -0.000366,
+      "p25": 0.0004549999999999999,
+      "median": 0.0013756999999999999,
+      "p75": 0.0023955500000000006,
+      "p90": 0.0031282000000000003,
+      "max": 0.0058443,
+      "mean": 0.0013524,
+      "sessions_cost_more": 64,
+      "sessions_cost_less": 13,
+      "sessions_unchanged": 3
+    },
+    "flag_arm_delta_usd_by_profile": {
+      "no-cache": {
+        "n": 27,
+        "min": 0.0,
+        "p10": 0.002766,
+        "p25": 0.005446,
+        "median": 0.01594,
+        "p75": 0.031479,
+        "p90": 0.036503,
+        "max": 0.041514999999999996,
+        "mean": 0.01862825925925926,
+        "sessions_cost_more": 26,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 1
+      },
+      "cache-5m": {
+        "n": 27,
+        "min": 0.0008216999999999999,
+        "p10": 0.00130615,
+        "p25": 0.0018576,
+        "median": 0.00281845,
+        "p75": 0.004785499999999999,
+        "p90": 0.006335099999999998,
+        "max": 0.007091299999999999,
+        "mean": 0.003343237037037037,
+        "sessions_cost_more": 27,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 0
+      },
+      "cache-1h": {
+        "n": 26,
+        "min": 0.0,
+        "p10": 0.0006074,
+        "p25": 0.0022248,
+        "median": 0.00419575,
+        "p75": 0.006013,
+        "p90": 0.008811200000000002,
+        "max": 0.0110163,
+        "mean": 0.004305630769230769,
+        "sessions_cost_more": 24,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 2
+      }
+    }
+  },
+  "bound_chars_per_token_5": {
+    "baseline_tool_output_usd_total": 6.769638570000002,
+    "flag_arm_delta_usd_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 0.00058323,
+      "p25": 0.00153756,
+      "median": 0.002839485,
+      "p75": 0.004788000000000001,
+      "p90": 0.016927200000000003,
+      "max": 0.024908999999999994,
+      "mean": 0.005288826,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "wrap_arm_delta_usd_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 0.00103893,
+      "p25": 0.0024407699999999992,
+      "median": 0.005487975,
+      "p75": 0.0100902,
+      "p90": 0.03256680000000001,
+      "max": 0.0502272,
+      "mean": 0.010074813,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "flag_arm_delta_pct_per_session": {
+      "n": 80,
+      "min": 0.0,
+      "p10": 2.8962132702006196,
+      "p25": 4.199705038994714,
+      "median": 6.181258197537093,
+      "p75": 8.419518222714197,
+      "p90": 11.139897709556635,
+      "max": 23.144120278902463,
+      "mean": 6.9429129791857305,
+      "sessions_cost_more": 77,
+      "sessions_cost_less": 0,
+      "sessions_unchanged": 3
+    },
+    "component_delta_usd_total": {
+      "redaction": -0.04387244999999999,
+      "flag_note": 0.46697852999999917,
+      "wrap": 0.16392887999999997,
+      "wrap_note": 0.21895008000000005,
+      "dedup": 0.0
+    },
+    "flag_arm_class_token_delta_total": {
+      "input": 100592.59999999995,
+      "cache_write_5m": 8234.8,
+      "cache_write_1h": 7293.799999999993,
+      "cache_read": 155616.60000000003,
+      "output": 0.0
+    },
+    "flag_arm_delta_usd_per_session_notes_billed_once": {
+      "n": 80,
+      "min": -0.0025530000000000006,
+      "p10": -0.00021959999999999992,
+      "p25": 0.00027299999999999997,
+      "median": 0.0008254200000000001,
+      "p75": 0.0014373300000000003,
+      "p90": 0.0018769200000000005,
+      "max": 0.003506579999999999,
+      "mean": 0.0008114399999999999,
+      "sessions_cost_more": 64,
+      "sessions_cost_less": 13,
+      "sessions_unchanged": 3
+    },
+    "flag_arm_delta_usd_by_profile": {
+      "no-cache": {
+        "n": 27,
+        "min": 0.0,
+        "p10": 0.0016596,
+        "p25": 0.0032676000000000003,
+        "median": 0.009564,
+        "p75": 0.018887400000000002,
+        "p90": 0.021901800000000003,
+        "max": 0.024908999999999994,
+        "mean": 0.011176955555555555,
+        "sessions_cost_more": 26,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 1
+      },
+      "cache-5m": {
+        "n": 27,
+        "min": 0.00049302,
+        "p10": 0.00078369,
+        "p25": 0.0011145600000000001,
+        "median": 0.00169107,
+        "p75": 0.0028713,
+        "p90": 0.0038010599999999998,
+        "max": 0.0042547800000000005,
+        "mean": 0.0020059422222222225,
+        "sessions_cost_more": 27,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 0
+      },
+      "cache-1h": {
+        "n": 26,
+        "min": 0.0,
+        "p10": 0.00036443999999999995,
+        "p25": 0.0013348799999999999,
+        "median": 0.00251745,
+        "p75": 0.0036078000000000004,
+        "p90": 0.00528672,
+        "max": 0.006609779999999999,
+        "mean": 0.0025833784615384614,
+        "sessions_cost_more": 24,
+        "sessions_cost_less": 0,
+        "sessions_unchanged": 2
+      }
+    }
+  },
+  "items_by_kind": {
+    "clean": 841,
+    "repeat": 181,
+    "secret+injection": 59,
+    "secret": 308,
+    "injection": 117
+  },
+  "profiles": {
+    "no-cache": 27,
+    "cache-5m": 27,
+    "cache-1h": 26
+  }
+}

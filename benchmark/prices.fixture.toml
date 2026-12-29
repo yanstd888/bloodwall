@@ -1,0 +1,15 @@
+# Fixture prices for benchmark/cost_delta_replay.py -- NOT a vendor
+# price list. This is the user-supplied prices.toml shape bloodwall's
+# report command consumes (spec 25.4): copy it, replace every number
+# with your provider's dated rates, and re-run the replay. The values
+# below are round illustrative numbers chosen so the arithmetic is
+# auditable by hand; no savings claim rests on them being current.
+[[price]]
+model = "fixture-model-a"
+effective_from = "2026-12-29"
+source = "benchmark fixture (illustrative, not a vendor price)"
+input_micro_usd_per_1m = 3000000
+cache_write_5m_micro_usd_per_1m = 3750000
+cache_write_1h_micro_usd_per_1m = 6000000
+cache_read_micro_usd_per_1m = 300000
+output_micro_usd_per_1m = 15000000
