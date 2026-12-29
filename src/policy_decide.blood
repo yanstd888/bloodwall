@@ -438,7 +438,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                                 }
                             }
                         }
-                        if token != ">" && token != "<" && token != "<<<" &&
+                        if is_redirect_token(token) == false &&
                             token != "<(" && token != ">(" && after_herestring == false &&
                             skip_pattern == false {
                             // Explicit file reference via =/@ is a read
@@ -465,16 +465,31 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                             let candidates: Vec<str> = []
                             let decoded_tok = decode_ansi_c(token)
                             if decoded_tok != token {
-                                candidates.push(decoded_tok)
+                                candidates.push(decoded_tok.clone())
                             }
                             let braces = brace_candidates(token)
                             let bi: u64 = 0
                             while (bi < braces.len()) {
                                 let b = braces.get_cloned(bi)
                                 if b is .Some(cand) {
-                                    candidates.push(cand)
+                                    candidates.push(cand.clone())
+                                    let decoded_cand = decode_ansi_c(cand)
+                                    if decoded_cand != cand {
+                                        candidates.push(decoded_cand)
+                                    }
                                 }
                                 bi += 1
+                            }
+                            if decoded_tok != token {
+                                let decoded_braces = brace_candidates(decoded_tok)
+                                let dbi: u64 = 0
+                                while (dbi < decoded_braces.len()) {
+                                    let b = decoded_braces.get_cloned(dbi)
+                                    if b is .Some(cand) {
+                                        candidates.push(cand)
+                                    }
+                                    dbi += 1
+                                }
                             }
                             let attached = flag_attached_ref(token)
                             if attached.len() > 0 {
@@ -547,6 +562,9 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                             while (ci < candidates.len()) {
                                 let c = candidates.get_cloned(ci)
                                 if c is .Some(cand) {
+                                    if cand == brace_limit_marker() && ask_decision.action == ALLOW {
+                                        ask_decision = ask("unparseable", "bloodwall: brace expansion in this command is too large to resolve safely. Confirm before running.")
+                                    }
                                     let normalized = normalize_path(cand, cwd, home)
                                     if path_allowed(normalized, cfg) == false {
                                         let level = classify_path(normalized)
@@ -631,53 +649,55 @@ fn sat_add_u64(a: u64, b: u64) -> u64 {
     a + b
 }
 
-fn int_after(line: str, needle: str) -> u64 {
-    let found = try line.find(needle)
-    if found is .Ok(at) {
-        let i = at + needle.len()
-        while (i < line.len() && (line.byte(i) == 32 || line.byte(i) == 58)) {
-            i += 1
-        }
-        if i < line.len() && line.byte(i) == 45 {
+// One usage field of the usage object: a plain unsigned JSON
+// integer only. Floats, negatives, strings, and missing fields
+// count as 0 for that class, never as a guessed number.
+fn usage_int(usage: str, field: str) -> u64 {
+    let raw_opt = bloodwall.hook.extract_field(usage, field)
+    if raw_opt is .None {
+        return 0
+    }
+    let raw = ""
+    if raw_opt is .Some(r) {
+        raw = r.trim()
+    }
+    if raw.len() == 0 {
+        return 0
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while (i < raw.len()) {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 {
             return 0
         }
-        let value: u64 = 0
-        let digits = false
-        while (i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57) {
-            let digit = (line.byte(i) - 48).to_u64()
-            if value > (std.u64.MAX - digit) / 10 {
-                value = std.u64.MAX
-            } else {
-                value = value * 10 + digit
-            }
-            digits = true
-            i += 1
+        let digit = (b - 48).to_u64()
+        if value > (std.u64.MAX - digit) / 10 {
+            value = std.u64.MAX
+        } else {
+            value = value * 10 + digit
         }
-        if digits && (i >= line.len() || (line.byte(i) != 46 && line.byte(i) != 101 && line.byte(i) != 69)) {
-            return value
-        }
+        i += 1
     }
-    0
+    value
 }
 
-fn string_after(line: str, needle: str) -> str {
-    let found = try line.find(needle)
-    if found is .Ok(at) {
-        let i = at + needle.len()
-        let j = i
-        while (j < line.len() && line.byte(j) != 34) {
-            j += 1
-        }
-        if j > i {
-            return line[i..j].clone()
-        }
+fn message_string(message: str, field: str) -> str {
+    let value = bloodwall.hook.extract_string_field_unescaped(message, field)
+    if value is .Some(v) {
+        return v
     }
     ""
 }
 
 // Total measured tokens in a Claude Code transcript: sum of the
 // four usage classes, deduplicated by message.id, skipping
-// <synthetic> model lines. No prices are invented here; the budget
+// <synthetic> model lines. Fields are read structurally from
+// the message object (item 10): the old text search took the
+// first "input_tokens" anywhere in the line, so a decoy usage
+// object or a quoted mention in content could inflate the cap
+// count, and a "<synthetic>" mention in content could erase a
+// real line from it. No prices are invented here; the budget
 // cap is in tokens until a dated price table lands (step 3).
 pub fn transcript_tokens(text: str) -> u64 {
     let seen: Vec<str> = []
@@ -686,30 +706,39 @@ pub fn transcript_tokens(text: str) -> u64 {
     let i: u64 = 0
     while (i < lines.len()) {
         let line_opt = lines.get_view(i)
-        if line_opt is .Some(line) {
-            if line.contains("\"usage\"") && line.contains("<synthetic>") == false {
-                let id = string_after(line, "\"id\":\"")
-                let duplicate = false
-                if id.len() > 0 {
-                    let j: u64 = 0
-                    while (j < seen.len()) {
-                        let s = seen.get_view(j)
-                        if s is .Some(prev) {
-                            if prev == id {
-                                duplicate = true
+        if line_opt is .Some(raw_line) {
+            let line = raw_line.to_owned()
+            let message = line.clone()
+            let message_opt = bloodwall.hook.extract_field(line, "message")
+            if message_opt is .Some(m) {
+                message = m
+            }
+            let usage_opt = bloodwall.hook.extract_field(message, "usage")
+            if usage_opt is .Some(usage) {
+                if message_string(message, "model") != "<synthetic>" {
+                    let id = message_string(message, "id")
+                    let duplicate = false
+                    if id.len() > 0 {
+                        let j: u64 = 0
+                        while (j < seen.len()) {
+                            let s = seen.get_view(j)
+                            if s is .Some(prev) {
+                                if prev == id {
+                                    duplicate = true
+                                }
                             }
+                            j += 1
                         }
-                        j += 1
+                        if duplicate == false {
+                            seen.push(id)
+                        }
                     }
                     if duplicate == false {
-                        seen.push(id)
+                        total = sat_add_u64(total, usage_int(usage, "input_tokens"))
+                        total = sat_add_u64(total, usage_int(usage, "cache_creation_input_tokens"))
+                        total = sat_add_u64(total, usage_int(usage, "cache_read_input_tokens"))
+                        total = sat_add_u64(total, usage_int(usage, "output_tokens"))
                     }
-                }
-                if duplicate == false {
-                    total = sat_add_u64(total, int_after(line, "\"input_tokens\""))
-                    total = sat_add_u64(total, int_after(line, "\"cache_creation_input_tokens\""))
-                    total = sat_add_u64(total, int_after(line, "\"cache_read_input_tokens\""))
-                    total = sat_add_u64(total, int_after(line, "\"output_tokens\""))
                 }
             }
         }
@@ -717,4 +746,3 @@ pub fn transcript_tokens(text: str) -> u64 {
     }
     total
 }
-

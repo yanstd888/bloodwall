@@ -16,6 +16,11 @@ test "cli parse" {
     assert parse(["report", "--days", "7"]) is .Report(_)
     assert parse(["setup"]) is .Setup(_)
     assert parse(["doctor"]) is .Doctor(_)
+    assert parse(["recall", "0123456789abcdef0123456789abcdef"]) is .Recall(_)
+    assert parse(["recall", "--help"]) is .HelpTopic(_)
+    assert parse(["help", "recall"]) is .HelpTopic(_)
+    assert help_text().contains("recall <hash> [--json]")
+    assert command_help("recall").contains("dedup_mode")
     assert parse(["frobnicate"]) is .Unknown(_)
     // extra arguments get a real diagnosis, not "unknown
     // command" (re-audit 5)
@@ -230,4 +235,12 @@ test "review lossy ancestor invoked doctor setup helpers" {
     // report --tz consumes its value; --help there is not help
     assert parse(["report", "--tz", "--help"]) is .Report(_)
     assert parse(["report", "--help"]) is .HelpTopic(_)
+}
+
+test "dedup recall cli config problems" {
+    assert config_problems("[hook]\ndedup_mode = \"on\"\n").len() == 0
+    assert config_problems("[hook]\ndedup_mode = \"off\"\n").len() == 0
+    assert config_problems("[hook]\ndedup_mode = \"banana\"\n").len() == 1
+    assert config_problems("# dedup_mode = \"banana\"\n").len() == 0
+    assert is_command_name("recall")
 }

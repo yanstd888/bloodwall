@@ -1,0 +1,562 @@
+namespace bloodwall.dedup
+
+// Reversible dedup of repeated large blocks in tool output
+// (opt-in, hook.dedup_mode = "on"; default off). Pure: JSON text
+// in, JSON text plus the blocks the state layer should store out.
+//
+// A "block" is a blank-line-separated paragraph (or a whole
+// string value with no blank line) of at least MIN_BLOCK_BYTES
+// inside a string value of the already-redacted tool_response.
+// The first time a block is seen it passes through in full and
+// is handed to the state layer to store locally by hash; a later
+// identical block (same output or a later one) is replaced with
+// a short hash reference naming the recall command. Only the
+// redacted text is ever stored, so recall can never resurrect a
+// secret redaction removed.
+//
+// The hash is two seeded FNV-1a 64 passes (128 bits, like the
+// scan pins; std.hash BLAKE3 is unaudited pre-alpha). FNV is not
+// collision resistant, so a reference is emitted only when the
+// block text is byte-identical to the known block text for that
+// hash (verified by the state layer against the store, and here
+// against blocks already seen in this output). A same-hash
+// different-text block is always kept in full and never stored
+// over the existing entry: a collision costs the saving, never
+// the content.
+
+pub const MIN_BLOCK_BYTES: u64 = 1024
+
+pub struct Block {
+    pub hash: str
+    pub text: str
+}
+
+pub struct Result {
+    pub text: str
+    pub replaced: u64
+    pub saved_bytes: u64
+    pub blocks_to_store: Vec<Block>
+}
+
+pub fn reference(hash: str, bytes: u64) -> str {
+    "[bloodwall dedup: repeated block ${hash} (${bytes} bytes) omitted; recall: bloodwall recall ${hash}]"
+}
+
+@overflow(wrap)
+fn fnv_seeded(text: str, seed: u64) -> u64 {
+    let hash = seed
+    let i: u64 = 0
+    while (i < text.len()) {
+        hash = hash ^ text.byte(i).to_u64()
+        hash = hash * 1099511628211
+        i += 1
+    }
+    hash
+}
+
+fn hex64(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    let shift: u64 = 60
+    while (true) {
+        let nibble = (value >> shift) & 15
+        out.push_byte(digits.byte(nibble))
+        if shift == 0 {
+            break
+        }
+        shift -= 4
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    ""
+}
+
+pub fn block_hash(text: str) -> str {
+    let first = fnv_seeded(text, 14695981039346656037)
+    let second = fnv_seeded(text, 1099511628211 ^ 14695981039346656037)
+    "${hex64(first)}${hex64(second)}"
+}
+
+// A recall/store key is exactly 32 lowercase hex chars; anything
+// else (path separators included) is not a hash we issued.
+pub fn is_hash(text: str) -> bool {
+    if text.len() != 32 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 97 && b <= 102) {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+// ---- eligible string-value spans ----
+
+@derive(Copy)
+struct Span {
+    start: u64
+    end: u64
+}
+
+fn skip_ws_at(raw: str, at: u64) -> u64 {
+    let i = at
+    while (i < raw.len()) {
+        let b = raw.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+// Keys whose string value is structure or addressing, not prose:
+// replacing it would break the harness or the reference itself,
+// however large it is. A missed dedup is only a missed saving.
+fn skip_key(key: str) -> bool {
+    key == "type" || key == "role" || key == "mode" ||
+        key == "mimeType" || key == "mediaType" ||
+        key == "contentType" || key == "content_type" ||
+        key == "encoding" || key == "status" ||
+        key == "filePath" || key == "filepath" || key == "path" ||
+        key == "url" || key == "uri" || key == "id"
+}
+
+// unescape_json is lossy for \uXXXX (non-ASCII becomes ?) and
+// does not decode \b/\f, so a string carrying those escapes is
+// never rewritten: dedup must not corrupt what it touches. The
+// substring check also skips a literal escaped backslash before
+// u/b/f; that only misses a saving.
+fn lossy_escapes(body: str) -> bool {
+    body.contains("\\u") || body.contains("\\b") || body.contains("\\f")
+}
+
+@derive(Copy)
+struct Walk {
+    next: u64
+    ok: bool
+}
+
+// Collect spans of eligible string values. Mirrors the wrap
+// walk: object keys are never values, the base64 `data` of an
+// image/audio/video block stays verbatim, and any structural
+// surprise makes the whole walk not-ok (no dedup at all).
+fn collect_value(raw: str, at: u64, depth: u64, key: str, binary_data: bool, mut spans: Vec<Span>) -> Walk {
+    if depth > 64 {
+        return Walk { next: at, ok: false }
+    }
+    let i = skip_ws_at(raw, at)
+    if i >= raw.len() {
+        return Walk { next: i, ok: false }
+    }
+    let first = raw.byte(i)
+    if first == 34 {
+        let end_opt = bloodwall.hook.scan_json_value(raw, i)
+        if end_opt is .None {
+            return Walk { next: i, ok: false }
+        }
+        let end: u64 = 0
+        if end_opt is .Some(e) {
+            end = e
+        }
+        if skip_key(key) == false && binary_data == false &&
+            lossy_escapes(raw[i + 1..end - 1]) == false {
+            spans.push(Span { start: i, end: end })
+        }
+        return Walk { next: end, ok: true }
+    }
+    if first == 123 {
+        let keys: Vec<str> = []
+        let starts: Vec<u64> = []
+        let ends: Vec<u64> = []
+        let j = skip_ws_at(raw, i + 1)
+        if j < raw.len() && raw.byte(j) == 125 {
+            return Walk { next: j + 1, ok: true }
+        }
+        while (true) {
+            j = skip_ws_at(raw, j)
+            if j >= raw.len() || raw.byte(j) != 34 {
+                return Walk { next: j, ok: false }
+            }
+            let key_end_opt = bloodwall.hook.scan_json_value(raw, j)
+            if key_end_opt is .None {
+                return Walk { next: j, ok: false }
+            }
+            let key_end: u64 = 0
+            if key_end_opt is .Some(e) {
+                key_end = e
+            }
+            let entry_key = bloodwall.hook.unescape_json(raw[j + 1..key_end - 1].clone())
+            j = skip_ws_at(raw, key_end)
+            if j >= raw.len() || raw.byte(j) != 58 {
+                return Walk { next: j, ok: false }
+            }
+            let value_start = skip_ws_at(raw, j + 1)
+            let value_end_opt = bloodwall.hook.scan_json_value(raw, value_start)
+            if value_end_opt is .None {
+                return Walk { next: value_start, ok: false }
+            }
+            let value_end: u64 = 0
+            if value_end_opt is .Some(e) {
+                value_end = e
+            }
+            keys.push(entry_key)
+            starts.push(value_start)
+            ends.push(value_end)
+            j = skip_ws_at(raw, value_end)
+            if j < raw.len() && raw.byte(j) == 44 {
+                j += 1
+                continue
+            }
+            if j < raw.len() && raw.byte(j) == 125 {
+                j += 1
+                break
+            }
+            return Walk { next: j, ok: false }
+        }
+        let obj_type = ""
+        let t: u64 = 0
+        while (t < keys.len()) {
+            let k = keys.get_view(t)
+            if k is .Some(entry_key) {
+                if entry_key == "type" {
+                    let s = starts.get_view(t)
+                    let e = ends.get_view(t)
+                    if s is .Some(vs) {
+                        if e is .Some(ve) {
+                            if vs < ve && raw.byte(vs) == 34 {
+                                obj_type = bloodwall.hook.unescape_json(raw[vs + 1..ve - 1].clone())
+                            }
+                        }
+                    }
+                }
+            }
+            t += 1
+        }
+        let binary_block = obj_type == "image" || obj_type == "audio" || obj_type == "video"
+        let n: u64 = 0
+        while (n < keys.len()) {
+            let entry_key = ""
+            let k = keys.get_view(n)
+            if k is .Some(v) {
+                entry_key = v.to_owned()
+            }
+            // `v + 0`: see wrap_value in hook.blood (view u64
+            // on Blood 0.0.25, u64 on 0.0.26).
+            let value_start: u64 = 0
+            let s = starts.get_view(n)
+            if s is .Some(v) {
+                value_start = v + 0
+            }
+            let sub = collect_value(raw, value_start, depth + 1, entry_key, binary_block && entry_key == "data", mut spans)
+            if sub.ok == false {
+                return Walk { next: value_start, ok: false }
+            }
+            n += 1
+        }
+        return Walk { next: j, ok: true }
+    }
+    if first == 91 {
+        let j = skip_ws_at(raw, i + 1)
+        if j < raw.len() && raw.byte(j) == 93 {
+            return Walk { next: j + 1, ok: true }
+        }
+        let elem_at = j
+        while (true) {
+            let sub = collect_value(raw, elem_at, depth + 1, "", false, mut spans)
+            if sub.ok == false {
+                return Walk { next: elem_at, ok: false }
+            }
+            elem_at = skip_ws_at(raw, sub.next)
+            if elem_at < raw.len() && raw.byte(elem_at) == 44 {
+                elem_at += 1
+                continue
+            }
+            if elem_at < raw.len() && raw.byte(elem_at) == 93 {
+                return Walk { next: elem_at + 1, ok: true }
+            }
+            return Walk { next: elem_at, ok: false }
+        }
+    }
+    // Literal: number, true, false, null.
+    let end_opt = bloodwall.hook.scan_json_value(raw, i)
+    if end_opt is .None {
+        return Walk { next: i, ok: false }
+    }
+    let end: u64 = 0
+    if end_opt is .Some(e) {
+        end = e
+    }
+    Walk { next: end, ok: true }
+}
+
+fn eligible_spans(raw: str) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    if raw.len() < MIN_BLOCK_BYTES {
+        return spans
+    }
+    let walk = collect_value(raw, 0, 0, "", false, mut spans)
+    if walk.ok == false || skip_ws_at(raw, walk.next) != raw.len() {
+        let none: Vec<Span> = []
+        return none
+    }
+    spans
+}
+
+// Paragraph segments of one string value, split on blank lines.
+// The separator is not part of a segment, so the same paragraph
+// hashes identically in the middle and at the end of a value;
+// joining with "\n\n" reconstructs the value exactly.
+fn segments(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest = text.clone()
+    while (true) {
+        let found = try rest.find("\n\n")
+        if found is .Err(_) {
+            out.push(rest)
+            break
+        }
+        if found is .Ok(at) {
+            out.push(rest[0..at].clone())
+            rest = rest[at + 2..rest.len()].clone()
+        }
+    }
+    out
+}
+
+fn known_text(known: Vec<Block>, hash: str) -> Option<str> {
+    let i: u64 = 0
+    while (i < known.len()) {
+        let item = known.get_view(i)
+        if item is .Some(block) {
+            if block.hash == hash {
+                return .Some(block.text.clone())
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+// Every unique large block in the redacted tool_response JSON,
+// first occurrence per hash. The state layer checks these
+// against the local store to build the verified `known` list.
+pub fn candidates(raw: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let spans = eligible_spans(raw)
+    let i: u64 = 0
+    while (i < spans.len()) {
+        let span_opt = spans.get_view(i)
+        if span_opt is .Some(span) {
+            let body = raw[span.start + 1..span.end - 1].clone()
+            let text = bloodwall.hook.unescape_json(body)
+            let parts = segments(text)
+            let p: u64 = 0
+            while (p < parts.len()) {
+                let part_opt = parts.get_view(p)
+                if part_opt is .Some(part) {
+                    if part.len() >= MIN_BLOCK_BYTES {
+                        let hash = block_hash(part)
+                        if known_text(out, hash) is .None {
+                            out.push(Block { hash: hash, text: part.to_owned() })
+                        }
+                    }
+                }
+                p += 1
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Replace repeated large blocks with hash references. `known`
+// holds blocks verified present in the local store (hash and
+// exact text). A block not in `known` is kept in full the first
+// time it appears here and returned in blocks_to_store; repeats
+// of it later in this same output are replaced. saved_bytes is
+// content bytes replaced minus reference bytes; the caller adds
+// the additionalContext note, so the net model-visible saving
+// is saved_bytes minus that note (counted in the corpus).
+pub fn dedup_json(raw: str, known: Vec<Block>) -> Result {
+    let spans = eligible_spans(raw)
+    let blocks_to_store: Vec<Block> = []
+    if spans.len() == 0 {
+        return Result { text: raw.clone(), replaced: 0, saved_bytes: 0, blocks_to_store: blocks_to_store }
+    }
+    let seen: Vec<Block> = []
+    let k: u64 = 0
+    while (k < known.len()) {
+        let item = known.get_view(k)
+        if item is .Some(block) {
+            seen.push(Block { hash: block.hash.clone(), text: block.text.clone() })
+        }
+        k += 1
+    }
+    let out = std.bytes.Bytes.new()
+    let cursor: u64 = 0
+    let replaced: u64 = 0
+    let saved: u64 = 0
+    let i: u64 = 0
+    while (i < spans.len()) {
+        let span_opt = spans.get_view(i)
+        if span_opt is .Some(span) {
+            let body = raw[span.start + 1..span.end - 1].clone()
+            let text = bloodwall.hook.unescape_json(body)
+            let parts = segments(text)
+            let rebuilt = ""
+            let changed = false
+            let p: u64 = 0
+            while (p < parts.len()) {
+                if p > 0 {
+                    rebuilt = "${rebuilt}\n\n"
+                }
+                let part_opt = parts.get_view(p)
+                if part_opt is .Some(part) {
+                    let piece = ""
+                    let have_piece = false
+                    if part.len() >= MIN_BLOCK_BYTES {
+                        let hash = block_hash(part)
+                        let prior = known_text(seen, hash)
+                        if prior is .Some(prior_text) {
+                            if prior_text == part {
+                                let ref_text = reference(hash, part.len())
+                                if ref_text.len() < part.len() {
+                                    piece = ref_text.clone()
+                                    have_piece = true
+                                    changed = true
+                                    replaced += 1
+                                    saved += part.len() - ref_text.len()
+                                }
+                            }
+                            // Same hash, different text: keep in
+                            // full, never store over the entry.
+                        } else {
+                            let block = Block { hash: hash, text: part.to_owned() }
+                            seen.push(Block { hash: block.hash.clone(), text: block.text.clone() })
+                            blocks_to_store.push(block)
+                        }
+                    }
+                    if have_piece {
+                        rebuilt = "${rebuilt}${piece}"
+                    } else {
+                        rebuilt = "${rebuilt}${part}"
+                    }
+                }
+                p += 1
+            }
+            if changed {
+                out.push_str(raw[cursor..span.start])
+                out.push_str("\"")
+                out.push_str(bloodwall.hook.json_escape(rebuilt))
+                out.push_str("\"")
+                cursor = span.end
+            }
+        }
+        i += 1
+    }
+    if replaced == 0 {
+        return Result { text: raw.clone(), replaced: 0, saved_bytes: 0, blocks_to_store: blocks_to_store }
+    }
+    out.push_str(raw[cursor..raw.len()])
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        // The replacement must stay valid JSON or the harness may
+        // ignore it and pass the original output.
+        if bloodwall.install.parse_json(text) is .Some(_) {
+            return Result { text: text, replaced: replaced, saved_bytes: saved, blocks_to_store: blocks_to_store }
+        }
+    }
+    let none: Vec<Block> = []
+    Result { text: raw.clone(), replaced: 0, saved_bytes: 0, blocks_to_store: none }
+}
+
+priv fn big_block(seed: str) -> str {
+    let text = ""
+    let i: u64 = 0
+    while (text.len() < 1200) {
+        text = "${text}${seed} line ${i} of a repeated listing with enough words to matter.\n"
+        i += 1
+    }
+    text[0..text.len() - 1].clone()
+}
+
+test "dedup first occurrence kept repeat replaced" {
+    let block = big_block("alpha")
+    let raw = "{\"stdout\":\"${bloodwall.hook.json_escape(block)}\",\"stderr\":\"\"}"
+    let cands = candidates(raw)
+    assert cands.len() == 1
+    let first = dedup_json(raw, [])
+    assert first.replaced == 0
+    assert first.text == raw
+    assert first.blocks_to_store.len() == 1
+    // Second sighting, verified known: replaced by reference.
+    let second = dedup_json(raw, first.blocks_to_store)
+    assert second.replaced == 1
+    assert second.saved_bytes > 900
+    assert second.text.contains("[bloodwall dedup: repeated block ")
+    assert second.text.contains("recall: bloodwall recall ")
+    assert second.text.contains("alpha line 3") == false
+    assert bloodwall.install.parse_json(second.text) is .Some(_)
+    // The reference hash is the stored block's hash.
+    let stored = first.blocks_to_store.get_view(0)
+    if stored is .Some(block_item) {
+        assert is_hash(block_item.hash)
+        assert second.text.contains(block_item.hash)
+        assert block_hash(block_item.text) == block_item.hash
+    }
+}
+
+test "dedup within one output and paragraph granularity" {
+    let block = big_block("beta")
+    let other = big_block("gamma")
+    let joined = "${block}\n\n${other}\n\n${block}"
+    let raw = "{\"stdout\":\"${bloodwall.hook.json_escape(joined)}\",\"stderr\":\"\"}"
+    let result = dedup_json(raw, [])
+    // First beta and gamma kept and stored; second beta replaced.
+    assert result.replaced == 1
+    assert result.blocks_to_store.len() == 2
+    assert result.text.contains("beta line 3")
+    assert result.text.contains("gamma line 3")
+    assert bloodwall.install.parse_json(result.text) is .Some(_)
+}
+
+test "dedup small structural binary and lossy strings untouched" {
+    let small = "{\"stdout\":\"short\\n\\nshort\",\"stderr\":\"\"}"
+    assert candidates(small).len() == 0
+    assert dedup_json(small, []).replaced == 0
+    // A large base64 data value of an image block is not prose.
+    let data = big_block("data")
+    let image = "[{\"type\":\"image\",\"data\":\"${bloodwall.hook.json_escape(data)}\",\"mimeType\":\"image/png\"}]"
+    assert candidates(image).len() == 0
+    // A large value under a structural key is not deduped.
+    let path = "{\"filePath\":\"${bloodwall.hook.json_escape(data)}\"}"
+    assert candidates(path).len() == 0
+    // \u escapes would unescape lossily: never rewritten.
+    let escaped = "{\"stdout\":\"caf\\u00e9 ${bloodwall.hook.json_escape(data)}\"}"
+    assert candidates(escaped).len() == 0
+    // Broken JSON: no candidates, no replacement.
+    assert candidates("{\"stdout\":").len() == 0
+    assert is_hash("../etc/passwd") == false
+    assert is_hash("0123456789abcdef0123456789abcdef")
+    assert is_hash("0123456789ABCDEF0123456789abcdef") == false
+}
+
+test "dedup same hash different text kept in full" {
+    let block = big_block("delta")
+    let raw = "{\"stdout\":\"${bloodwall.hook.json_escape(block)}\",\"stderr\":\"\"}"
+    let hash = block_hash(block)
+    let impostor: Vec<Block> = [Block { hash: hash, text: "different content entirely" }]
+    let result = dedup_json(raw, impostor)
+    assert result.replaced == 0
+    assert result.text == raw
+    assert result.blocks_to_store.len() == 0
+}

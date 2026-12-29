@@ -199,6 +199,12 @@ fn seg_has(seg: Segment, needle: str) -> bool {
     false
 }
 
+fn is_redirect_token(token: str) -> bool {
+    token == ">" || token == ">>" || token == ">|" ||
+        token == ">&" || token == "<" || token == "<&" ||
+        token == "<>" || token == "<<<"
+}
+
 // Redirects and their targets are not arguments: `env > /tmp/e`
 // still dumps the environment, and `rm -rf src > log` does not
 // gain a second target (re-audit 3).
@@ -208,7 +214,7 @@ fn strip_redirects(seg: Segment) -> Segment {
     while (i < seg.tokens.len()) {
         let t = seg.tokens.get_cloned(i)
         if t is .Some(token) {
-            if token == ">" || token == "<" || token == "<<<" {
+            if is_redirect_token(token) {
                 i += 2
                 continue
             }
@@ -219,7 +225,7 @@ fn strip_redirects(seg: Segment) -> Segment {
             // fd number before a redirect: rm -rf x 2>/dev/null
             let next_opt = seg.tokens.get_view(i + 1)
             if next_opt is .Some(next_token) {
-                if (next_token == ">" || next_token == "<") && token.len() > 0 && token.len() <= 2 && bloodwall.redact.is_digit(token.byte(0)) {
+                if is_redirect_token(next_token) && token.len() > 0 && token.len() <= 2 && bloodwall.redact.is_digit(token.byte(0)) {
                     i += 1
                     continue
                 }
@@ -433,6 +439,47 @@ fn is_sql_client(program: str) -> bool {
         program == "sqlite3" || program == "sqlcmd" ||
         program == "clickhouse-client" || program == "duckdb" ||
         program == "pgcli" || program == "mycli"
+}
+
+fn seg_has_ci(seg: Segment, needle: str) -> bool {
+    let i: u64 = 0
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(token) {
+            if lower_str(token.to_owned()) == needle {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Non-flag arguments after the program token, in order
+// (-- ends flag parsing; flag arguments are not modelled, so
+// callers that care check their flags separately).
+fn seg_plain_list(seg: Segment) -> Vec<str> {
+    let out: Vec<str> = []
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return out
+    }
+    let options = true
+    let i = pidx + 1
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if options && token == "--" {
+                options = false
+            } else if options && token.starts_with("-") && token.len() > 1 {
+                // flag, not a plain argument
+            } else {
+                out.push(token)
+            }
+        }
+        i += 1
+    }
+    out
 }
 
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
@@ -695,7 +742,8 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
         program != "grep" && program != "egrep" && program != "fgrep" &&
         program != "rg" {
         // The program word itself is not SQL: `truncate -s 0 f`
-        // runs the truncate program, not TRUNCATE TABLE.
+        // runs the truncate program (judged above), not
+        // TRUNCATE TABLE.
         let (sql_pidx, sql_pfound) = program_index(seg)
         let i: u64 = 0
         while (i < seg.tokens.len()) {
@@ -710,6 +758,196 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
         // heredoc/herestring body fed to a SQL client is SQL
         if is_sql_client(program) && seg.heredoc.len() > 0 && sql_destructive_text(seg.heredoc) {
             return ask("destructive", "bloodwall: destructive SQL in heredoc. Confirm before running.")
+        }
+    }
+    // Pure truncation redirect (item 10): > file, : > file,
+    // true > file, empty echo/printf > file, cat /dev/null >
+    // file. A general cmd > file stays allowed: writing command
+    // output to a file is ordinary work, and asking on every
+    // redirect would bury the signal. Append (>>) never asks.
+    {
+        let ri: u64 = 0
+        while (ri + 1 < raw_seg.tokens.len()) {
+            let rt = raw_seg.tokens.get_view(ri)
+            if rt is .Some(op) {
+                if op == ">" || op == ">|" {
+                    let target_opt = raw_seg.tokens.get_view(ri + 1)
+                    if target_opt is .Some(target) {
+                        if target != "/dev/null" && target.starts_with("&") == false {
+                            let pure = program.len() == 0 || program == ":" ||
+                                program == "true" || program == "false" ||
+                                program == "exec" || program == "command"
+                            if pure == false && (program == "echo" || program == "printf") {
+                                let args = seg_plain_list(seg)
+                                pure = true
+                                let ai: u64 = 0
+                                while (ai < args.len()) {
+                                    let a = args.get_view(ai)
+                                    if a is .Some(arg) {
+                                        if arg.len() > 0 && arg != "%s" && arg != "%b" {
+                                            pure = false
+                                        }
+                                    }
+                                    ai += 1
+                                }
+                            }
+                            if pure == false && program == "cat" {
+                                let args = seg_plain_list(seg)
+                                pure = args.len() > 0
+                                let ai: u64 = 0
+                                while (ai < args.len()) {
+                                    let a = args.get_view(ai)
+                                    if a is .Some(arg) {
+                                        if arg != "/dev/null" {
+                                            pure = false
+                                        }
+                                    }
+                                    ai += 1
+                                }
+                            }
+                            if pure {
+                                return ask("destructive", "bloodwall: this redirect truncates ${target} to empty. Confirm before running.")
+                            }
+                        }
+                    }
+                }
+            }
+            ri += 1
+        }
+    }
+    // truncate shrinks a file in place (item 10): any size spec
+    // that is not grow-only (+N, >N, %N round-up) can destroy
+    // the tail, and -r copies another file's size over it.
+    // truncate -s +10M (grow) and --help stay allowed. This is
+    // the truncate program, not SQL TRUNCATE TABLE.
+    if program == "truncate" && seg_has(seg, "--help") == false &&
+        seg_has(seg, "--version") == false {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_cloned(i)
+            if t is .Some(token) {
+                let size_spec = ""
+                let have_size = false
+                if token == "-s" || token == "--size" {
+                    if i + 1 < seg.tokens.len() {
+                        let v = seg.tokens.get_cloned(i + 1)
+                        if v is .Some(spec) {
+                            size_spec = spec
+                            have_size = true
+                        }
+                    }
+                } else if token.starts_with("--size=") {
+                    size_spec = token[7..token.len()].clone()
+                    have_size = true
+                } else if token.starts_with("-s") && token.len() > 2 {
+                    size_spec = token[2..token.len()].clone()
+                    if size_spec.starts_with("=") {
+                        size_spec = size_spec[1..size_spec.len()].clone()
+                    }
+                    have_size = true
+                }
+                if have_size {
+                    let grow_only = size_spec.starts_with("+") ||
+                        size_spec.starts_with(">") || size_spec.starts_with("%")
+                    if grow_only == false {
+                        return ask("destructive", "bloodwall: truncate to size ${size_spec} destroys the rest of the file. Confirm before running.")
+                    }
+                }
+                if token == "-r" || token == "--reference" ||
+                    token.starts_with("--reference=") ||
+                    (token.starts_with("-r") && token.len() > 2) {
+                    return ask("destructive", "bloodwall: truncate --reference resizes the file to another file's size, destroying any tail. Confirm before running.")
+                }
+            }
+            i += 1
+        }
+    }
+    // Cloud/object and worktree deletion (item 10). A single
+    // object rm stays allowed, like a single local rm; removing
+    // the bucket, a recursive prefix, or a forced worktree asks.
+    if program == "aws" && seg_has(seg, "s3") && seg_has(seg, "rb") {
+        return ask("destructive", "bloodwall: aws s3 rb deletes a bucket. Confirm before running.")
+    }
+    if program == "aws" && seg_has(seg, "s3") && seg_has(seg, "rm") &&
+        seg_has(seg, "--recursive") {
+        return ask("destructive", "bloodwall: aws s3 rm --recursive deletes every object under the prefix. Confirm before running.")
+    }
+    if program == "aws" && seg_has(seg, "s3api") &&
+        (seg_has(seg, "delete-bucket") || seg_has(seg, "delete-objects")) {
+        return ask("destructive", "bloodwall: this aws s3api call deletes a bucket or a batch of objects. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "worktree") && seg_has(seg, "remove") &&
+        (seg_has(seg, "--force") || seg_has(seg, "-f")) {
+        return ask("destructive", "bloodwall: git worktree remove --force deletes the worktree even with uncommitted changes. Confirm before running.")
+    }
+    // rsync --delete mirrors deletions into the destination;
+    // a dry run (-n/--dry-run) deletes nothing and stays allowed.
+    if program == "rsync" && seg_has_prefix(seg, "--delete") {
+        let dry_run = seg_has(seg, "--dry-run") || seg_has(seg, "--dry-run=true")
+        if dry_run == false {
+            let i: u64 = 0
+            while (i < seg.tokens.len() && dry_run == false) {
+                let t = seg.tokens.get_view(i)
+                if t is .Some(token) {
+                    if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 &&
+                        token.contains("n") {
+                        dry_run = true
+                    }
+                }
+                i += 1
+            }
+        }
+        if dry_run == false {
+            return ask("destructive", "bloodwall: rsync --delete deletes destination files that are absent from the source. Confirm before running.")
+        }
+    }
+    // cp /dev/null file truncates file (item 10); copying to
+    // /dev/null or with --no-clobber destroys nothing.
+    if program == "cp" && seg_has(seg, "-n") == false &&
+        seg_has(seg, "--no-clobber") == false {
+        let args = seg_plain_list(seg)
+        let first = args.get_view(0)
+        if first is .Some(source) {
+            if source == "/dev/null" {
+                let destroys = seg_has(seg, "-t") ||
+                    seg_has_prefix(seg, "--target-directory")
+                let ai: u64 = 1
+                while (ai < args.len()) {
+                    let a = args.get_view(ai)
+                    if a is .Some(dest) {
+                        if dest != "/dev/null" {
+                            destroys = true
+                        }
+                    }
+                    ai += 1
+                }
+                if destroys {
+                    return ask("destructive", "bloodwall: cp /dev/null over a file truncates it to empty. Confirm before running.")
+                }
+            }
+        }
+    }
+    // Whole-database flush/drop in a database CLI (item 10).
+    if (program == "redis-cli" || program == "valkey-cli" ||
+        program == "keydb-cli") &&
+        (seg_has_ci(seg, "flushall") || seg_has_ci(seg, "flushdb")) {
+        return ask("destructive", "bloodwall: FLUSHALL/FLUSHDB deletes every key in the database. Confirm before running.")
+    }
+    if program == "mongosh" || program == "mongo" {
+        let i: u64 = 0
+        while (i < seg.tokens.len()) {
+            let t = seg.tokens.get_view(i)
+            if t is .Some(token) {
+                let lowered = lower_str(token.to_owned())
+                if lowered.contains("dropdatabase") || lowered.contains(".drop(") {
+                    return ask("destructive", "bloodwall: this mongo command drops a database or collection. Confirm before running.")
+                }
+            }
+            i += 1
+        }
+        let heredoc_lower = lower_str(seg.heredoc)
+        if heredoc_lower.contains("dropdatabase") || heredoc_lower.contains(".drop(") {
+            return ask("destructive", "bloodwall: this mongo command drops a database or collection. Confirm before running.")
         }
     }
     if program == "find" && (seg_has(seg, "-delete") || seg_has(seg, "-exec") || seg_has(seg, "-execdir")) {

@@ -105,7 +105,7 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
                     } else if ref_path.len() > 0 && token.contains("=") && (token.starts_with("-") || token.contains("=@") || program == "dd" || program == "curl" || program == "wget") {
                         out.push(ref_path)
                     } else if reader && after_herestring == false && (options == false || token.starts_with("-") == false) &&
-                        token != ">" && token != "<" && token != "<<<" &&
+                        is_redirect_token(token) == false &&
                         token != "<(" && token != ">(" && (pfound == false || j > pidx) {
                         // expand a variable path so symlink
                         // resolution sees the real target
@@ -127,35 +127,137 @@ fn bash_reader_paths_depth(command: str, depth: u64) -> Vec<str> {
 // glob patterns that can match credential files, and flag-attached
 // file references. Each resolves to candidate paths that classify
 // like literal ones.
+fn push_codepoint(mut out: std.bytes.Bytes, code: u64) {
+    if code == 0 || code > 1114111 || (code >= 55296 && code <= 57343) {
+        return
+    }
+    if code < 128 {
+        out.push_byte(code.to_u8())
+    } else if code < 2048 {
+        out.push_byte((192 + code / 64).to_u8())
+        out.push_byte((128 + code % 64).to_u8())
+    } else if code < 65536 {
+        out.push_byte((224 + code / 4096).to_u8())
+        out.push_byte((128 + (code / 64) % 64).to_u8())
+        out.push_byte((128 + code % 64).to_u8())
+    } else {
+        out.push_byte((240 + code / 262144).to_u8())
+        out.push_byte((128 + (code / 4096) % 64).to_u8())
+        out.push_byte((128 + (code / 64) % 64).to_u8())
+        out.push_byte((128 + code % 64).to_u8())
+    }
+}
+
+// ANSI-C $'...' escapes (item 10): \xHH and \0NN were decoded,
+// but \uXXXX / \UXXXXXXXX were not, so cat $'\u002eenv' read
+// .env unseen. Decode the full bash set: simple escapes,
+// \xH[H], \uXXXX, \UXXXXXXXX, octal \NNN, and \cX control.
+// An unrecognized escape stays literal, as in bash.
 fn decode_ansi_c(token: str) -> str {
-    if token.contains("\\x") == false && token.contains("\\0") == false {
+    if token.contains("\\") == false {
         return token.clone()
     }
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while (i < token.len()) {
-        if token.byte(i) == 92 && i + 3 < token.len() && token.byte(i + 1) == 120 {
-            let hi = bloodwall.redact.hex_value_pub(token.byte(i + 2))
-            let lo = bloodwall.redact.hex_value_pub(token.byte(i + 3))
-            if hi is .Some(h) {
-                if lo is .Some(l) {
-                    out.push_byte((h * 16 + l).to_u8())
-                    i += 4
+        if token.byte(i) != 92 || i + 1 >= token.len() {
+            out.push_byte(token.byte(i))
+            i += 1
+            continue
+        }
+        let e = token.byte(i + 1)
+        let simple: u64 = 256
+        if e == 97 { simple = 7 }
+        if e == 98 { simple = 8 }
+        if e == 101 || e == 69 { simple = 27 }
+        if e == 102 { simple = 12 }
+        if e == 110 { simple = 10 }
+        if e == 114 { simple = 13 }
+        if e == 116 { simple = 9 }
+        if e == 118 { simple = 11 }
+        if e == 92 { simple = 92 }
+        if e == 39 { simple = 39 }
+        if e == 34 { simple = 34 }
+        if e == 63 { simple = 63 }
+        if simple != 256 {
+            out.push_byte(simple.to_u8())
+            i += 2
+            continue
+        }
+        if e == 120 {
+            // \xH or \xHH
+            let value: u64 = 0
+            let digits: u64 = 0
+            while (digits < 2 && i + 2 + digits < token.len()) {
+                let hv = bloodwall.redact.hex_value_pub(token.byte(i + 2 + digits))
+                if hv is .Some(h) {
+                    value = value * 16 + h
+                    digits += 1
+                } else {
+                    break
+                }
+            }
+            if digits > 0 {
+                push_codepoint(mut out, value)
+                i += 2 + digits
+                continue
+            }
+        }
+        if e == 117 || e == 85 {
+            // \uXXXX / \UXXXXXXXX, exact digit count in bash
+            let want: u64 = if e == 117 { 4 } else { 8 }
+            if i + 2 + want <= token.len() {
+                let value: u64 = 0
+                let ok = true
+                let k: u64 = 0
+                while (k < want) {
+                    let hv = bloodwall.redact.hex_value_pub(token.byte(i + 2 + k))
+                    if hv is .Some(h) {
+                        value = value * 16 + h
+                    } else {
+                        ok = false
+                    }
+                    k += 1
+                }
+                if ok && value <= 1114111 && (value < 55296 || value > 57343) {
+                    push_codepoint(mut out, value)
+                    i += 2 + want
                     continue
                 }
             }
         }
-        if token.byte(i) == 92 && i + 3 < token.len() && token.byte(i + 1) == 48 {
-            let d1 = token.byte(i + 2)
-            let d2 = token.byte(i + 3)
-            if d1 >= 48 && d1 <= 55 && d2 >= 48 && d2 <= 55 {
-                out.push_byte(((d1.to_u64() - 48) * 8 + (d2.to_u64() - 48)).to_u8())
-                i += 4
-                continue
+        if e >= 48 && e <= 55 {
+            // Octal \NNN, one to three digits
+            let value: u64 = 0
+            let digits: u64 = 0
+            while (digits < 3 && i + 1 + digits < token.len()) {
+                let d = token.byte(i + 1 + digits)
+                if d >= 48 && d <= 55 {
+                    value = value * 8 + (d - 48).to_u64()
+                    digits += 1
+                } else {
+                    break
+                }
             }
+            push_codepoint(mut out, value % 256)
+            i += 1 + digits
+            continue
         }
-        out.push_byte(token.byte(i))
-        i += 1
+        if e == 99 && i + 2 < token.len() {
+            // \cX control character
+            let c = token.byte(i + 2)
+            if c == 63 {
+                out.push_byte(127)
+            } else {
+                out.push_byte(c % 32)
+            }
+            i += 3
+            continue
+        }
+        // Unknown escape: bash keeps both bytes.
+        out.push_byte(92)
+        out.push_byte(e)
+        i += 2
     }
     let result = try out.to_str()
     if result is .Ok(text) {
@@ -164,27 +266,251 @@ fn decode_ansi_c(token: str) -> str {
     token.clone()
 }
 
-fn brace_candidates(token: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let open = try token.find("{")
-    if open is .Ok(o) {
-        let close = try token.find("}")
-        if close is .Ok(c) {
-            if c > o {
-                let prefix = token[0..o].clone()
-                let suffix = token[c + 1..token.len()].clone()
-                let inner = token[o + 1..c].clone()
-                let parts = inner.split(",")
-                let i: u64 = 0
-                while (i < parts.len()) {
-                    let part = parts.get_view(i)
-                    if part is .Some(p) {
-                        out.push("${prefix}${p}${suffix}")
-                    }
-                    i += 1
-                }
+fn brace_limit_marker() -> str {
+    "\u{1}bloodwall-brace-limit"
+}
+
+// Matching close brace for the group opening at `open`, or
+// token.len() when unbalanced. Nesting counts.
+fn brace_close(token: str, open: u64) -> u64 {
+    let depth: u64 = 0
+    let i = open
+    while (i < token.len()) {
+        if token.byte(i) == 123 {
+            depth += 1
+        } else if token.byte(i) == 125 {
+            depth -= 1
+            if depth == 0 {
+                return i
             }
         }
+        i += 1
+    }
+    token.len()
+}
+
+// Top-level comma parts of a brace group body, or [] when the
+// body has no top-level comma (then it is not a list expansion:
+// {.env} and the outer group of {.e{nv,x}} stay literal in bash).
+fn brace_list_parts(inner: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth: u64 = 0
+    let start: u64 = 0
+    let commas: u64 = 0
+    let i: u64 = 0
+    while (i < inner.len()) {
+        let b = inner.byte(i)
+        if b == 123 {
+            depth += 1
+        } else if b == 125 && depth > 0 {
+            depth -= 1
+        } else if b == 44 && depth == 0 {
+            parts.push(inner[start..i].clone())
+            start = i + 1
+            commas += 1
+        }
+        i += 1
+    }
+    if commas == 0 {
+        let none: Vec<str> = []
+        return none
+    }
+    parts.push(inner[start..inner.len()].clone())
+    parts
+}
+
+fn brace_int(text: str) -> (i64, bool) {
+    if text.len() == 0 || text.len() > 10 {
+        return (0, false)
+    }
+    let i: u64 = 0
+    let neg = false
+    if text.byte(0) == 45 {
+        neg = true
+        i = 1
+    }
+    if i >= text.len() {
+        return (0, false)
+    }
+    let value: i64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return (0, false)
+        }
+        value = value * 10 + (b - 48).to_i64()
+        i += 1
+    }
+    if neg {
+        return (0 - value, true)
+    }
+    (value, true)
+}
+
+// Range expansion {a..c}, {1..9}, {01..09..2}: the values, []
+// when the body is not a range, or [marker] when the range is
+// too large to enumerate (unresolved, caller asks).
+fn brace_range_parts(inner: str) -> Vec<str> {
+    let none: Vec<str> = []
+    let fields = inner.split("..")
+    if fields.len() < 2 || fields.len() > 3 {
+        return none
+    }
+    let first = ""
+    let last = ""
+    let step_text = ""
+    let f0 = fields.get_cloned(0)
+    if f0 is .Some(v) { first = v }
+    let f1 = fields.get_cloned(1)
+    if f1 is .Some(v) { last = v }
+    if fields.len() == 3 {
+        let f2 = fields.get_cloned(2)
+        if f2 is .Some(v) { step_text = v }
+    }
+    if first.len() == 0 || last.len() == 0 {
+        return none
+    }
+    let step: i64 = 1
+    if step_text.len() > 0 {
+        let (parsed_step, step_ok) = brace_int(step_text)
+        if step_ok == false || parsed_step == 0 {
+            return none
+        }
+        step = parsed_step
+        if step < 0 {
+            step = 0 - step
+        }
+    }
+    let out: Vec<str> = []
+    if first.len() == 1 && last.len() == 1 &&
+        bloodwall.redact.is_alpha(first.byte(0)) &&
+        bloodwall.redact.is_alpha(last.byte(0)) {
+        let a = first.byte(0).to_i64()
+        let z = last.byte(0).to_i64()
+        let count = ((if z >= a { z - a } else { a - z }) / step) + 1
+        if count > 128 {
+            out.push(brace_limit_marker())
+            return out
+        }
+        let cur = a
+        let n: u64 = 0
+        while (n < count.to_u64()) {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_byte(cur.to_u8())
+            let rendered = try bytes.to_str()
+            if rendered is .Ok(text) {
+                out.push(text)
+            }
+            if z >= a { cur += step } else { cur -= step }
+            n += 1
+        }
+        return out
+    }
+    let (a, a_ok) = brace_int(first)
+    let (z, z_ok) = brace_int(last)
+    if a_ok == false || z_ok == false {
+        return none
+    }
+    let count = ((if z >= a { z - a } else { a - z }) / step) + 1
+    if count > 128 {
+        out.push(brace_limit_marker())
+        return out
+    }
+    // Zero padding: {01..09} keeps the wider spelling's width.
+    let width: u64 = 0
+    if (first.len() > 1 && first.byte(0) == 48) ||
+        (last.len() > 1 && last.byte(0) == 48) {
+        width = if first.len() > last.len() { first.len() } else { last.len() }
+    }
+    let cur = a
+    let n: u64 = 0
+    while (n < count.to_u64()) {
+        let text = "${cur}"
+        while (text.len() < width) {
+            text = "0${text}"
+        }
+        out.push(text)
+        if z >= a { cur += step } else { cur -= step }
+        n += 1
+    }
+    out
+}
+
+// Brace expansion candidates, recursively (item 10): the old
+// first-{ to first-} split missed nested groups, so
+// cat {.e{nv,x},README} (which bash expands to .env .ex README)
+// and cat {{.env,README},LICENSE} allowed. A group with no
+// top-level comma or range is literal, but a nested group
+// inside it still expands: {.e{nv,x}} -> {.env} {.ex}, which
+// names no credential file and stays allowed. Work is bounded;
+// past the budget the single marker candidate makes callers ask
+// instead of allowing unseen. [] when nothing expands.
+fn brace_candidates(token: str) -> Vec<str> {
+    let queue: Vec<str> = [token.clone()]
+    let out: Vec<str> = []
+    let expanded_any = false
+    let head: u64 = 0
+    while (head < queue.len()) {
+        if queue.len() > 256 || out.len() > 256 {
+            let limited: Vec<str> = [brace_limit_marker()]
+            return limited
+        }
+        let word_opt = queue.get_cloned(head)
+        head += 1
+        if word_opt is .None {
+            continue
+        }
+        let word = ""
+        if word_opt is .Some(w) {
+            word = w
+        }
+        // Leftmost expandable group; a literal outer group does
+        // not hide an expandable inner one.
+        let group_open: u64 = 0
+        let group_close: u64 = 0
+        let group_parts: Vec<str> = []
+        let i: u64 = 0
+        while (i < word.len() && group_parts.len() == 0) {
+            if word.byte(i) == 123 {
+                let close = brace_close(word, i)
+                if close < word.len() {
+                    let inner = word[i + 1..close].clone()
+                    let parts = brace_list_parts(inner)
+                    if parts.len() == 0 {
+                        parts = brace_range_parts(inner)
+                    }
+                    if parts.len() > 0 {
+                        group_open = i
+                        group_close = close
+                        group_parts = parts
+                    }
+                }
+            }
+            i += 1
+        }
+        if group_parts.len() == 0 {
+            out.push(word)
+            continue
+        }
+        expanded_any = true
+        let prefix = word[0..group_open].clone()
+        let suffix = word[group_close + 1..word.len()].clone()
+        let p: u64 = 0
+        while (p < group_parts.len()) {
+            let part_opt = group_parts.get_view(p)
+            if part_opt is .Some(part) {
+                if part == brace_limit_marker() {
+                    let limited: Vec<str> = [brace_limit_marker()]
+                    return limited
+                }
+                queue.push("${prefix}${part}${suffix}")
+            }
+            p += 1
+        }
+    }
+    if expanded_any == false {
+        let none: Vec<str> = []
+        return none
     }
     out
 }
@@ -440,6 +766,189 @@ fn record_assign(assigns: Vec<str>, token: str) -> Vec<str> {
 // (F=.env cat $F); a later reassignment must not rewrite an
 // earlier use: f=.env; cat $f; f=foo still reads .env, and
 // x=rm; $x -rf src; x=echo still runs rm.
+fn is_var_name(token: str) -> bool {
+    if token.len() == 0 || token.len() > 64 {
+        return false
+    }
+    let first = token.byte(0)
+    if bloodwall.redact.is_alpha(first) == false && first != 95 {
+        return false
+    }
+    let i: u64 = 1
+    while (i < token.len()) {
+        let c = token.byte(i)
+        if bloodwall.redact.is_alnum(c) == false && c != 95 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// Split a `read` input line into fields on IFS (default
+// space/tab/newline; an IFS assignment in effect supplies its
+// own delimiter set, empty IFS means no splitting).
+fn read_fields(value: str, assigns: Vec<str>) -> Vec<str> {
+    let (ifs, ifs_found) = lookup_assign(assigns, "IFS")
+    if ifs_found && ifs.len() == 0 {
+        let whole: Vec<str> = [value.clone()]
+        return whole
+    }
+    let delims = if ifs_found { ifs } else { " \t\n" }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i < value.len()) {
+        while (i < value.len() && delims.contains(value[i..i + 1].clone())) {
+            i += 1
+        }
+        if i >= value.len() {
+            break
+        }
+        let start = i
+        while (i < value.len() && delims.contains(value[i..i + 1].clone()) == false) {
+            i += 1
+        }
+        out.push(value[start..i].clone())
+    }
+    out
+}
+
+// Assignments a `read` segment makes from a herestring or
+// heredoc line (item 10): read f <<< .env; cat $f allowed
+// because read never recorded f. Flags (-r, -p prompt, -a
+// array, -d/-n/-N/-t/-u with arguments) are skipped, fields
+// split on IFS, the last variable takes the remainder, an
+// array variable takes the first field (what $arr expands
+// to), and no variable means REPLY. A loop redirection
+// (while read f; do ...; done <<< .env) arrives as the
+// fallback value. Reading from a terminal or file stays
+// unknown and records nothing.
+fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: str) -> Vec<str> {
+    let entries: Vec<str> = []
+    if program_name(seg) != "read" {
+        return entries
+    }
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return entries
+    }
+    let vars: Vec<str> = []
+    let array_var = ""
+    let value = ""
+    let have_value = false
+    let options = true
+    let i = pidx + 1
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_cloned(i)
+        if t is .Some(token) {
+            if token == "<<<" {
+                if i + 1 < seg.tokens.len() {
+                    let v = seg.tokens.get_cloned(i + 1)
+                    if v is .Some(raw_value) {
+                        value = expand_vars(decode_ansi_c(raw_value), assigns)
+                        have_value = true
+                    }
+                    i += 1
+                }
+            } else if is_redirect_token(token) {
+                // Redirect target is not a variable.
+                i += 1
+            } else if options && token == "--" {
+                options = false
+            } else if options && token.starts_with("-") && token.len() > 1 {
+                let j: u64 = 1
+                while (j < token.len()) {
+                    let flag = token.byte(j)
+                    if flag == 97 {
+                        // -a array: rest of token or next token
+                        if j + 1 < token.len() {
+                            array_var = token[j + 1..token.len()].clone()
+                        } else if i + 1 < seg.tokens.len() {
+                            let v = seg.tokens.get_cloned(i + 1)
+                            if v is .Some(name) {
+                                array_var = name
+                            }
+                            i += 1
+                        }
+                        j = token.len()
+                    } else if flag == 112 || flag == 100 || flag == 110 ||
+                        flag == 78 || flag == 116 || flag == 117 {
+                        // -p/-d/-n/-N/-t/-u take an argument
+                        if j + 1 >= token.len() && i + 1 < seg.tokens.len() {
+                            i += 1
+                        }
+                        j = token.len()
+                    } else {
+                        j += 1
+                    }
+                }
+            } else if is_var_name(token) {
+                vars.push(token)
+            }
+        }
+        i += 1
+    }
+    if have_value == false && seg.heredoc.len() > 0 {
+        let first_line = seg.heredoc.clone()
+        let nl = try first_line.find("\n")
+        if nl is .Ok(at) {
+            first_line = first_line[0..at].clone()
+        }
+        value = if seg.heredoc_quoted { first_line } else { expand_vars(first_line, assigns) }
+        have_value = true
+    }
+    if have_value == false && fallback.len() > 0 {
+        value = expand_vars(decode_ansi_c(fallback), assigns)
+        have_value = true
+    }
+    if have_value == false {
+        return entries
+    }
+    let fields = read_fields(value, assigns)
+    if array_var.len() > 0 && is_var_name(array_var) {
+        let first_field = ""
+        let f0 = fields.get_cloned(0)
+        if f0 is .Some(field) {
+            first_field = field
+        }
+        entries.push("${array_var}=${first_field}")
+        return entries
+    }
+    if vars.len() == 0 {
+        entries.push("REPLY=${value.trim()}")
+        return entries
+    }
+    let v: u64 = 0
+    while (v < vars.len()) {
+        let name_opt = vars.get_view(v)
+        if name_opt is .Some(name) {
+            let field = ""
+            if v + 1 < vars.len() {
+                let f = fields.get_cloned(v)
+                if f is .Some(part) {
+                    field = part
+                }
+            } else {
+                let k = v
+                while (k < fields.len()) {
+                    let f = fields.get_cloned(k)
+                    if f is .Some(part) {
+                        if field.len() > 0 {
+                            field = "${field} ${part}"
+                        } else {
+                            field = part
+                        }
+                    }
+                    k += 1
+                }
+            }
+            entries.push("${name}=${field}")
+        }
+        v += 1
+    }
+    entries
+}
+
 fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
     let (snapshots, _) = collect_snapshots(segments, [], 0)
     snapshots
@@ -448,6 +957,37 @@ fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
 fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (Vec<Vec<str>>, Vec<str>) {
     let snapshots: Vec<Vec<str>> = []
     let evolving = initial.clone()
+    // Loop redirection: while read f; do cat $f; done <<< .env
+    // attaches the herestring/heredoc to the done segment, not
+    // to the read segment inside the loop.
+    let loop_value = ""
+    let li: u64 = 0
+    while (li < segments.len() && loop_value.len() == 0) {
+        let lseg_opt = segments.get_view(li)
+        if lseg_opt is .Some(lseg) {
+            let is_done = false
+            let lt: u64 = 0
+            while (lt < lseg.tokens.len()) {
+                let tok = lseg.tokens.get_view(lt)
+                if tok is .Some(word) {
+                    if word == "done" {
+                        is_done = true
+                    }
+                    if is_done && word == "<<<" && lt + 1 < lseg.tokens.len() {
+                        let v = lseg.tokens.get_cloned(lt + 1)
+                        if v is .Some(raw_value) {
+                            loop_value = raw_value
+                        }
+                    }
+                }
+                lt += 1
+            }
+            if is_done && loop_value.len() == 0 && lseg.heredoc.len() > 0 {
+                loop_value = lseg.heredoc.clone()
+            }
+        }
+        li += 1
+    }
     let i: u64 = 0
     while (i < segments.len()) {
         let seg_opt = segments.get_view(i)
@@ -502,7 +1042,17 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                 let resolved = resolve_segment(seg, use_assigns)
                 let program = program_name(resolved)
                 let (arg_idx, _) = program_index(resolved)
-                if program == "eval" && depth < 4 {
+                if program == "read" {
+                    let entries = read_assignments(seg, use_assigns, loop_value)
+                    let e: u64 = 0
+                    while (e < entries.len()) {
+                        let entry_opt = entries.get_cloned(e)
+                        if entry_opt is .Some(entry) {
+                            evolving = record_assign(evolving, entry)
+                        }
+                        e += 1
+                    }
+                } else if program == "eval" && depth < 4 {
                     let code = expand_vars(join_raw_from(resolved, arg_idx + 1), use_assigns)
                     if code.len() > 0 && code.contains("$") == false {
                         let inner = tokenize(code)
@@ -1110,7 +1660,7 @@ fn download_targets(segments: Vec<Segment>) -> Vec<str> {
                     let t = seg.tokens.get_cloned(j)
                     if t is .Some(token) {
                         let target = ""
-                        if token == "-o" || token == "--output" || token == "--output-document" || (program == "wget" && token == "-O") || token == ">" {
+                        if token == "-o" || token == "--output" || token == "--output-document" || (program == "wget" && token == "-O") || token == ">" || token == ">>" {
                             if j + 1 < seg.tokens.len() {
                                 let next_opt = seg.tokens.get_cloned(j + 1)
                                 if next_opt is .Some(next_token) {

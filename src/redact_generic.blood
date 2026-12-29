@@ -162,15 +162,28 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, r
         return .None
     }
     let vend = value_run_end(s, vstart)
+    // An explicit password name is credential context by
+    // declaration (item 10): password=hunter2 is a leak even
+    // though it fails the generic length/entropy gates. Status
+    // words, type names, placeholders, and masks stay readable.
+    let explicit_password =
+        contains_ci(s, at, ident_end, "password") ||
+        contains_ci(s, at, ident_end, "passwd") ||
+        contains_ci(s, at, ident_end, "passphrase") ||
+        contains_ci(s, at, ident_end, "pass_phrase") ||
+        (name_len == 3 && starts_with_ci_at(s, at, "pwd")) ||
+        (name_len == 4 && starts_with_ci_at(s, at, "pass"))
     // A quoted value may continue past the first space
-    // (passphrase-style); extend to the closing quote only when
-    // the first run already looks like a secret, so quoted prose
-    // after a keyword stays readable. Unquoted values stop at
-    // the space: following words are never swallowed (RA3).
+    // (passphrase-style); extend to the closing quote when the
+    // first run already looks like a secret or the name is an
+    // explicit password name, so quoted prose after a generic
+    // keyword stays readable. Unquoted values stop at the
+    // space: following words are never swallowed (RA3).
     let extended = false
-    if vend - vstart >= 12 && vstart > 0 &&
+    if vstart > 0 &&
         (s.byte(vstart - 1) == 34 || s.byte(vstart - 1) == 39) &&
-        entropy(s, vstart, vend) >= 3.5 {
+        (explicit_password && vend > vstart && (s.byte(j) == 61 || at > 0 && (s.byte(at - 1) == 34 || s.byte(at - 1) == 39)) ||
+         vend - vstart >= 12 && entropy(s, vstart, vend) >= 3.5) {
         let quote = s.byte(vstart - 1)
         let j = vend
         while (j < s.len() && j - vstart <= 4096 && s.byte(j) != quote &&
@@ -182,14 +195,30 @@ pub fn match_env_assignment(s: str, at: u64, table: Vec<bloodwall.rules.Rule>, r
             extended = true
         }
     }
-    if vend - vstart < 12 {
-        return .None
-    }
     if is_placeholder(s, vstart, vend) {
         return .None
     }
     let specific = match_catalog(s, vstart, table)
     if specific is .Some(_) {
+        return .None
+    }
+    if explicit_password {
+        // Passphrase names keep a higher floor: passphrase=short
+        // is a documented clean fixture, while a quoted
+        // multi-word passphrase still redacts whole above.
+        let passphrase_only =
+            (contains_ci(s, at, ident_end, "passphrase") ||
+             contains_ci(s, at, ident_end, "pass_phrase")) &&
+            contains_ci(s, at, ident_end, "password") == false &&
+            contains_ci(s, at, ident_end, "passwd") == false
+        let min_len: u64 = if passphrase_only { 8 } else { 6 }
+        if vend - vstart < min_len || is_nonsecret_word(s, vstart, vend) ||
+            is_filler_value(s, vstart, vend) {
+            return .None
+        }
+        return .Some(Hit { kind: "generic-secret", start: vstart, end: vend })
+    }
+    if vend - vstart < 12 {
         return .None
     }
     if extended == false && entropy(s, vstart, vend) < 3.5 {

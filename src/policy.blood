@@ -16,6 +16,13 @@ pub const INJECTION_OFF: u64 = 0
 pub const INJECTION_FLAG: u64 = 1
 pub const INJECTION_WRAP: u64 = 2
 
+// Reversible dedup of repeated large tool-output blocks.
+// Off by default: it persists redacted output locally and
+// replaces repeats with hash references, which is a trade the
+// user opts into (hook.dedup_mode = "on"), never a default.
+pub const DEDUP_OFF: u64 = 0
+pub const DEDUP_ON: u64 = 1
+
 pub fn injection_mode_name(mode: u64) -> str {
     if mode == INJECTION_OFF {
         return "off"
@@ -41,6 +48,7 @@ pub struct Config {
     pub warn_at_percent: u64
     pub fail_closed: bool
     pub injection_mode: u64
+    pub dedup_mode: u64
     pub retention_days: u64
     pub allow_paths: Vec<str>
 }
@@ -65,6 +73,7 @@ pub fn default_config() -> Config {
         warn_at_percent: 80,
         fail_closed: false,
         injection_mode: INJECTION_FLAG,
+        dedup_mode: DEDUP_OFF,
         retention_days: DEFAULT_RETENTION_DAYS,
         allow_paths: [],
     }
@@ -280,6 +289,15 @@ pub fn parse_config(text: str, move base: Config) -> Config {
                         } else if value == "\"wrap\"" || value == "'wrap'" {
                             cfg.injection_mode = INJECTION_WRAP
                         }
+                    } else if key == "dedup_mode" {
+                        // "on" | "off" (default), exact quoted
+                        // value only; unknown keeps the mode
+                        // already in force (doctor names it).
+                        if value == "\"on\"" || value == "'on'" {
+                            cfg.dedup_mode = DEDUP_ON
+                        } else if value == "\"off\"" || value == "'off'" {
+                            cfg.dedup_mode = DEDUP_OFF
+                        }
                     } else if key == "retention_days" {
                         // 0 disables pruning; junk keeps the value
                         // already in force (doctor names it), and
@@ -357,6 +375,11 @@ pub fn merge_project_config(move base: Config, project_text: str) -> Config {
     if project.injection_mode <= INJECTION_WRAP && project.injection_mode > cfg.injection_mode {
         cfg.injection_mode = project.injection_mode
     }
+    // dedup_mode is deliberately not merged in either direction:
+    // a shipped repo file must not turn on local persistence of
+    // tool output and replacement of repeats with references,
+    // and must not turn off the dedup the user opted into.
+    // Only the user's own ~/.bloodwall/config.toml controls it.
     cfg
 }
 
@@ -565,6 +588,89 @@ fn canon_number(raw: str) -> str {
     raw.clone()
 }
 
+// Stable merge sort of key/value pairs by key (item 10): the
+// bubble sort was quadratic, so a call input or config object
+// with thousands of keys stalled the hook/scan. O(n log n),
+// duplicate keys keep their original order.
+fn sort_pairs(move keys: Vec<str>, move values: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let n = keys.len()
+    if n <= 1 {
+        return (keys, values)
+    }
+    let mid = n / 2
+    let left_keys: Vec<str> = []
+    let left_values: Vec<str> = []
+    let right_keys: Vec<str> = []
+    let right_values: Vec<str> = []
+    let i: u64 = 0
+    while (i < n) {
+        let k = keys.get_cloned(i)
+        let v = values.get_cloned(i)
+        if k is .Some(key) {
+            if v is .Some(value) {
+                if i < mid {
+                    left_keys.push(key)
+                    left_values.push(value)
+                } else {
+                    right_keys.push(key)
+                    right_values.push(value)
+                }
+            }
+        }
+        i += 1
+    }
+    let (sorted_left_keys, sorted_left_values) = sort_pairs(move left_keys, move left_values)
+    let (sorted_right_keys, sorted_right_values) = sort_pairs(move right_keys, move right_values)
+    let out_keys: Vec<str> = []
+    let out_values: Vec<str> = []
+    let a: u64 = 0
+    let b: u64 = 0
+    while (a < sorted_left_keys.len() && b < sorted_right_keys.len()) {
+        let lk = sorted_left_keys.get_cloned(a)
+        let rk = sorted_right_keys.get_cloned(b)
+        let take_left = true
+        if lk is .Some(left_key) {
+            if rk is .Some(right_key) {
+                take_left = left_key <= right_key
+            }
+        }
+        if take_left {
+            let v = sorted_left_values.get_cloned(a)
+            if lk is .Some(key) {
+                out_keys.push(key)
+            }
+            if v is .Some(value) {
+                out_values.push(value)
+            }
+            a += 1
+        } else {
+            let v = sorted_right_values.get_cloned(b)
+            if rk is .Some(key) {
+                out_keys.push(key)
+            }
+            if v is .Some(value) {
+                out_values.push(value)
+            }
+            b += 1
+        }
+    }
+    while (a < sorted_left_keys.len()) {
+        let k = sorted_left_keys.get_cloned(a)
+        let v = sorted_left_values.get_cloned(a)
+        if k is .Some(key) { out_keys.push(key) }
+        if v is .Some(value) { out_values.push(value) }
+        a += 1
+    }
+    while (b < sorted_right_keys.len()) {
+        let k = sorted_right_keys.get_cloned(b)
+        let v = sorted_right_values.get_cloned(b)
+        if k is .Some(key) { out_keys.push(key) }
+        if v is .Some(value) { out_values.push(value) }
+        b += 1
+    }
+    (out_keys, out_values)
+}
+
 fn canon_value(s: str, at: u64, depth: u64) -> (str, u64, bool) {
     if depth > 32 {
         return ("", at, false)
@@ -613,39 +719,7 @@ fn canon_value(s: str, at: u64, depth: u64) -> (str, u64, bool) {
         if j >= s.len() || s.byte(j) != 125 {
             return ("", j, false)
         }
-        let n = keys.len()
-        let a: u64 = 0
-        while (a < n) {
-            let bidx: u64 = 0
-            while (bidx + 1 < n - a) {
-                let left = keys.get_view(bidx)
-                let right = keys.get_view(bidx + 1)
-                if left is .Some(l) {
-                    if right is .Some(r) {
-                        if l > r {
-                            let tk = keys.get_cloned(bidx)
-                            let tv = values.get_cloned(bidx)
-                            let nk = keys.get_cloned(bidx + 1)
-                            let nv = values.get_cloned(bidx + 1)
-                            if tk is .Some(x) {
-                                if nk is .Some(y) {
-                                    keys[bidx] = y
-                                    keys[bidx + 1] = x
-                                }
-                            }
-                            if tv is .Some(x) {
-                                if nv is .Some(y) {
-                                    values[bidx] = y
-                                    values[bidx + 1] = x
-                                }
-                            }
-                        }
-                    }
-                }
-                bidx += 1
-            }
-            a += 1
-        }
+        let (keys, values) = sort_pairs(move keys, move values)
         let out = "{"
         let k: u64 = 0
         while (k < keys.len()) {
