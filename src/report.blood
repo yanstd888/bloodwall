@@ -1372,7 +1372,7 @@ fn toml_is_datetime_token(token: str) -> bool {
     if token.len() == 10 {
         return valid_date(token)
     }
-    if token.len() > 19 && valid_date(token[0..10].clone()) {
+    if token.len() >= 19 && valid_date(token[0..10].clone()) {
         let sep = token.byte(10)
         if sep != 84 && sep != 116 && sep != 32 {
             return false
@@ -1910,7 +1910,7 @@ fn toml_date_value(token: str) -> str {
     if token.len() == 10 {
         return token.clone()
     }
-    if token.len() > 19 {
+    if token.len() >= 19 {
         let normalized = "${token[0..10].clone()}T${token[11..token.len()].clone()}"
         if normalized.ends_with("z") {
             normalized = "${normalized[0..normalized.len() - 1].clone()}Z"
@@ -2713,6 +2713,21 @@ test "item4 prices toml common syntax" {
     if row7 is .Some(p) {
         assert p.effective_from == "2025-12-31"
     }
+}
+
+test "price effective_from accepts local datetimes without fractional seconds" {
+    let fields = "input_micro_usd_per_1m = 1\ncache_write_5m_micro_usd_per_1m = 1\ncache_write_1h_micro_usd_per_1m = 1\ncache_read_micro_usd_per_1m = 1\noutput_micro_usd_per_1m = 1\n"
+    let checked = parse_prices_checked("[[price]]\nmodel = \"m\"\neffective_from = 2026-01-01T00:00:00\n${fields}[[price]]\nmodel = \"m\"\neffective_from = 2026-01-02 23:59:59\n${fields}")
+    assert checked.prices.len() == 2
+    assert checked.warnings.len() == 0
+    if checked.prices.get_view(0) is .Some(p) {
+        assert p.effective_from == "2026-01-01"
+    }
+    if checked.prices.get_view(1) is .Some(p) {
+        assert p.effective_from == "2026-01-02"
+    }
+    assert toml_is_datetime_token("2026-02-30T00:00:00") == false
+    assert toml_is_datetime_token("2026-01-01 24:00:00") == false
 }
 
 test "item4 prices toml errors are honest" {

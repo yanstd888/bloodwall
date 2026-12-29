@@ -259,8 +259,7 @@ def main():
                     out = run_hook(homes[mode], td, f"q3-{mode}-{si}",
                                    tool, response)
                     if out is None:
-                        arms[mode] = (raw_chars, 0)
-                        continue
+                        out = {}
                     updated = out.get("updatedToolOutput", response)
                     if shape_of(updated) != shape_of(response):
                         shape_broken += 1
@@ -296,8 +295,7 @@ def main():
         "seed": SEED, "sessions": SESSIONS,
         "binary": os.path.basename(BIN),
         "corpus_sha256": hashlib.sha256(json.dumps(
-            [[s["profile"], [i["kind"] for i in s["items"]]]
-             for s in sessions], sort_keys=True).encode()).hexdigest(),
+            sessions, sort_keys=True).encode()).hexdigest(),
         "prices_micro_usd_per_1m": prices,
         "prices_source": "benchmark/prices.fixture.toml (illustrative)",
         "token_estimate": "chars/4 central, chars/3 and chars/5 bounds",
