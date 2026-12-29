@@ -1,6 +1,6 @@
 # Benchmark — bloodwall
 
-Latest run: v0.3.3 release binary (see below);
+Latest run: v0.3.4 release binary (see below);
 earlier release runs are kept as their own sections. Earlier tables
 are historical, including the v0.1.0 loss.
 
@@ -242,6 +242,17 @@ under the v0.3.0 number after the latency work; PreToolUse
 reported as measured). PostToolUse 16 KiB p50
 2.4 ms. Scan 50 files p50 8.44 ms.
 
+## v0.3.4 run (2026-12-29)
+
+`benchmark/results.json` / `results-v2.json` record a binary
+reporting version 0.3.4 (1,601,152 bytes, Blood 0.0.26,
+`BLOOD_CPU=generic`), one run on a shared VM. Corpus-v1
+35/35, corpus-v2 18/18, no false positives. PostToolUse
+256 KiB p50 14.99 ms / p95 24.93 ms; PreToolUse 256 KiB
+p50 17.13 ms / p95 57.97 ms (noisy tail, reported as
+measured). PostToolUse 16 KiB p50 2.63 ms. Scan 50 files
+p50 8.25 ms.
+
 ## Q3 — What does bloodwall do to token cost? (synthetic replay, ESTIMATE)
 
 `benchmark/cost_delta_replay.py` replays 80 seeded synthetic
@@ -301,7 +312,7 @@ report-side, by message.id). The 181 repeated outputs
 (220,801 raw chars) replayed identically to their first
 appearance; measured dedup delta is exactly zero, and the
 repeated share is published so the unaddressed cost is visible
-rather than implied away. (Update, unreleased: reversible dedup
+rather than implied away. (Update, v0.3.4: reversible dedup
 now exists as opt-in `hook.dedup_mode = "on"`, default off; it
 was not part of this replay, whose dedup delta remains zero.
 Its separate synthetic corpus is `benchmark/dedup_corpus.py`:

@@ -1,6 +1,33 @@
 # Changelog
 
-## Unreleased
+## v0.3.4 — 2026-12-29
+
+Third agent and reversible dedup: a Codex adapter verified
+against a real Codex runtime with a local mock provider,
+opt-in reversible dedup of repeated large tool-output
+blocks, real-session measurement tools (0 eligible sessions
+on the maintainer machine, so those rates stay unmeasured,
+not 0), installer staging fixes, and three rounds of
+CodeRabbit hardening on shell stdin scope, scan pin
+migration, and the adapters. Tests grew 135 to 162.
+
+- Codex adapter (`adapters/codex/`): a thin command-hook
+  adapter forwarding Codex `PreToolUse`/`PostToolUse` to
+  the same `bloodwall hook` engine. Credential reads are
+  denied before the tool runs; Codex has no
+  `updatedToolOutput`, so redacted output reaches the model
+  as a `decision: "block"` reason carrying exactly the
+  redacted text, never the original. The ask tier blocks
+  instead of prompting (no prompt decision in Codex hooks),
+  which is stricter than Claude Code, never looser.
+  Verified 2026-12-29 against codex-cli 0.164.0-alpha.9
+  with a local mock Responses provider: `cat .env` denied,
+  an echoed synthetic secret reached the mock only
+  redacted, and the capture-only baseline leaked, proving
+  the harness can see the difference. `apply_patch` and MCP
+  paths are unit-proven against documented payload shapes,
+  not yet runtime-proven; that limit is stated in the
+  adapter README.
 
 - Shell stdin scope fixes (CodeRabbit PR32): a sibling
   group's closing redirect no longer shadows the pipe

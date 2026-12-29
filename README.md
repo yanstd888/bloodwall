@@ -21,16 +21,16 @@ session token spend get a brake, and MCP servers and skills are
 scanned and hash-pinned before you install them. No account, no
 telemetry, and this build makes no network calls at all.
 
-**Claude Code first, OpenCode via adapter.** The hook contract is
-proven on Claude Code; OpenCode is covered by the plugin in
-`adapters/opencode/` (same engine, verified against a mock
-provider), plus config generation. Other agents are not supported
-yet (see FAQ).
+**Claude Code first, OpenCode and Codex via adapters.** The hook
+contract is proven on Claude Code; OpenCode (`adapters/opencode/`)
+and Codex (`adapters/codex/`) run the same engine, each verified
+against its real runtime with a local mock provider. Other agents
+are not supported yet (see FAQ).
 
-> Status: **v0.3.3.** Injection spotlight wrap (opt-in),
-> OpenCode adapter, report repricing, state retention
-> pruning, and hook latency back down, on top of v0.3.2.
-> `bloodwall version` reports `0.3.3`.
+> Status: **v0.3.4.** Codex adapter, reversible dedup
+> (opt-in, off by default), and shell/scan hardening, on
+> top of v0.3.3. Covered by 162 package tests.
+> `bloodwall version` reports `0.3.4`.
 > Building from source needs Blood 0.0.26 and Clang 16+.
 
 | Platform | Verification |
@@ -84,7 +84,7 @@ binary for your platform, verifies it against the release
 in `~/.local/bin/bloodwall`. Read it before piping it into a
 shell; that advice applies to every installer, this one
 included. It lives in this repo as `install.sh`, and the
-pinned-version form is `sh install.sh v0.3.3`. To upgrade,
+pinned-version form is `sh install.sh v0.3.4`. To upgrade,
 re-run the installer; it replaces the binary in place and
 leaves your hooks and config alone. Add `--init`
 if you also want it to merge the hooks and run `doctor`.
@@ -109,7 +109,7 @@ CLI installed, check where the file was built before running
 it:
 
 ```sh
-gh attestation verify bloodwall-v0.3.3-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Then move it onto your `PATH` under the plain name
@@ -120,10 +120,10 @@ the hook.
 Linux:
 
 ```sh
-grep 'bloodwall-v0.3.3-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.3-linux-x86_64
+grep 'bloodwall-v0.3.4-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.4-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.3-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.4-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init    # merges hooks into Claude Code settings, with backup
 bloodwall doctor  # check everything is wired up (also prunes expired state)
 ```
@@ -131,21 +131,21 @@ bloodwall doctor  # check everything is wired up (also prunes expired state)
 macOS (same flow, `shasum` instead of `sha256sum`):
 
 ```sh
-grep 'bloodwall-v0.3.3-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.3-macos-arm64
+grep 'bloodwall-v0.3.4-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.3.4-macos-arm64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.3-macos-arm64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.4-macos-arm64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
 Windows (PowerShell; compare the printed hash with the
-`bloodwall-v0.3.3-windows-x86_64.exe` line in `SHA256SUMS.txt`,
+`bloodwall-v0.3.4-windows-x86_64.exe` line in `SHA256SUMS.txt`,
 then rename the file to `bloodwall.exe` in a folder on your
 `PATH`):
 
 ```powershell
-(Get-FileHash .\bloodwall-v0.3.3-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.3-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+(Get-FileHash .\bloodwall-v0.3.4-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.3.4-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
 bloodwall init; bloodwall doctor
 ```
 
@@ -364,9 +364,11 @@ not.
   target is claimed. Numbers and method in
   [BENCHMARK.md](BENCHMARK.md). Those numbers were measured
   on the v0.3.0 binary. v0.3.2 slowed to p50 31.02 ms
-  (variant detection always running); v0.3.3 brings it back
-  to p50 14.02 ms / p95 24.99 ms at 256 KiB. All
-  numbers stay published in BENCHMARK.md.
+  (variant detection always running); v0.3.3 brought it back
+  to p50 14.02 ms / p95 24.99 ms at 256 KiB, and the v0.3.4
+  binary re-ran the same corpus at p50 14.99 ms / p95
+  24.93 ms (one run, shared VM). All numbers stay published
+  in BENCHMARK.md.
 
 ## Configuration
 
@@ -424,7 +426,7 @@ What success looks like:
 
 ```text
 $ bloodwall doctor
-bloodwall 0.3.3 (ruleset 1)
+bloodwall 0.3.4 (ruleset 1)
 [ok] global hooks installed once each in ~/.claude/settings.json
 [ok] hook binary exists and is executable: ~/.local/bin/bloodwall
 [ok] state dir ~/.bloodwall
@@ -496,7 +498,7 @@ file. Provider-key (Tier A) redaction cannot be turned off; a
 config line that tries is flagged by `doctor` as a problem
 and has no effect.
 
-**Supported agents.** Claude Code hooks first, because that is where the hook contract is proven in CI. OpenCode runs the same engine through the plugin in `adapters/opencode/`: credential reads are denied and tool output is redacted before the model sees it, verified 2026-12-29 against OpenCode 1.19.6 with a local mock provider (not yet in CI, and the ask tier blocks instead of prompting there -- see the adapter README for the exact limits). Other agents are not supported yet.
+**Supported agents.** Claude Code hooks first, because that is where the hook contract is proven in CI. OpenCode runs the same engine through the plugin in `adapters/opencode/`, verified 2026-12-29 against OpenCode 1.19.6 with a local mock provider. Codex runs it through the command-hook adapter in `adapters/codex/`, verified 2026-12-29 against codex-cli 0.164.0-alpha.9 with a local mock Responses provider: credential reads are denied before the tool runs, and redacted output reaches the model as block feedback because Codex has no `updatedToolOutput`. In both adapters the ask tier blocks instead of prompting, and neither is wired into CI yet -- see each adapter README for the exact limits. Other agents are not supported yet.
 
 ## Contributing
 

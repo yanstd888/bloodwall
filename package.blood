@@ -1,6 +1,6 @@
 Package {
     name: "bloodwall"
-    version: "0.3.3"
+    version: "0.3.4"
     entry: "bloodwall.main"
     caps: [.Stdio, .Env, .Fs, .Clock]
 }
