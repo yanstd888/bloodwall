@@ -27,12 +27,9 @@ pub fn config_problems(text: str) -> Vec<str> {
                     } else if eq is .Ok(at) {
                         let key = line[0..at].trim()
                         let value = line[at + 1..line.len()].trim()
-                        // Strip a trailing comment for value checks.
-                        let bare = value.clone()
-                        let hash = try value.find(" #")
-                        if hash is .Ok(h) {
-                            bare = value[0..h].trim()
-                        }
+                        // Same quote-aware comment stripping as
+                        // runtime parse_config: any unquoted #.
+                        let bare = policy.strip_toml_comment(value).trim()
                         if key == "max_identical_calls" || key == "session_cap_tokens" || key == "warn_at_percent" {
                             let parsed: Option<u64> = try std.num.parse_u64(bare)
                             if parsed is .None {

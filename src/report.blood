@@ -1881,8 +1881,32 @@ fn toml_parse_document(text: str) -> TomlDoc {
             }
             if ok == false {
                 warnings.push(p.error.clone())
-                if context_bad == false && context.len() > 0 {
-                    toml_mark_bad(mut root, context, 0)
+                if context_bad == false {
+                    if path.len() > 1 {
+                        // Dotted key: invalidate its table even at
+                        // root (empty header context), e.g.
+                        // price.output_... = 01 excludes the row.
+                        let mark: Vec<str> = []
+                        let mi: u64 = 0
+                        while (mi < context.len()) {
+                            let mk = context.get_view(mi)
+                            if mk is .Some(k) {
+                                mark.push(k.to_owned())
+                            }
+                            mi += 1
+                        }
+                        let pi: u64 = 0
+                        while (pi + 1 < path.len()) {
+                            let pk = path.get_view(pi)
+                            if pk is .Some(k) {
+                                mark.push(k.to_owned())
+                            }
+                            pi += 1
+                        }
+                        toml_mark_bad(mut root, mark, 0)
+                    } else if context.len() > 0 {
+                        toml_mark_bad(mut root, context, 0)
+                    }
                 }
                 toml_recover_line(mut p)
             } else if context_bad == false {
@@ -2728,6 +2752,13 @@ test "price effective_from accepts local datetimes without fractional seconds" {
     }
     assert toml_is_datetime_token("2026-02-30T00:00:00") == false
     assert toml_is_datetime_token("2026-01-01 24:00:00") == false
+}
+
+test "root dotted-key malformed price row excluded" {
+    let dotted = "price.model = \"m\"\nprice.effective_from = \"2026-01-01\"\nprice.input_micro_usd_per_1m = 1000000\nprice.output_micro_usd_per_1m = 01\n"
+    assert parse_prices_checked(dotted).prices.len() == 0
+    let good_dotted = "price.model = \"m\"\nprice.effective_from = \"2026-01-01\"\nprice.input_micro_usd_per_1m = 1\nprice.cache_write_5m_micro_usd_per_1m = 1\nprice.cache_write_1h_micro_usd_per_1m = 1\nprice.cache_read_micro_usd_per_1m = 1\nprice.output_micro_usd_per_1m = 1\n"
+    assert parse_prices_checked(good_dotted).prices.len() == 1
 }
 
 test "item4 prices toml errors are honest" {

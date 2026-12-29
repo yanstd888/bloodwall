@@ -62,7 +62,9 @@ export const BloodwallPlugin = async ({ directory }) => ({
       cwd: directory,
       tool_name: tool,
       tool_input: mapArgs(input.tool, input.args),
-      tool_response: { stdout: original, stderr: "" },
+      tool_response: tool === "Read"
+        ? { type: "text", file: { filePath: mapArgs(input.tool, input.args).file_path || "", content: original } }
+        : { stdout: original, stderr: "" },
     });
     const h = res?.hookSpecificOutput;
     if (!h) return;
@@ -70,6 +72,7 @@ export const BloodwallPlugin = async ({ directory }) => ({
     let text = null;
     if (typeof updated === "string") text = updated;
     else if (updated && typeof updated.stdout === "string") text = updated.stdout;
+    else if (updated?.file && typeof updated.file.content === "string") text = updated.file.content;
     if (text !== null) output.output = text;
     if (h.additionalContext) {
       output.output = `${output.output}\n[bloodwall] ${h.additionalContext}`;

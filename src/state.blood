@@ -741,7 +741,13 @@ pub fn filter_events(text: str, cutoff_ns: i64) -> FilteredEvents {
                 let ts = event_ts_ns(line.to_owned())
                 let expired = false
                 if ts is .Some(ns) {
-                    expired = ns < cutoff_ns
+                    // Complete JSON object required: a truncated
+                    // line with an old ts prefix is corrupt data
+                    // and is kept, never pruned.
+                    let trimmed = line.trim()
+                    expired = ns < cutoff_ns &&
+                        trimmed.byte(trimmed.len() - 1) == 125 &&
+                        bloodwall.install.parse_json(trimmed) is .Some(_)
                 }
                 if expired {
                     pruned += 1
@@ -938,7 +944,12 @@ fn events_snapshot_current(fd: std.os.Fd, path: str, len: u64, mtime_ns: i64) ->
     }
     let mine = fd_identity(fd)
     let named = file_identity(path)
-    if identity_known(mine) && identity_known(named) && named != mine {
+    // Missing pathname (rotated away) must reject: committing
+    // would overwrite a recreated live file and lose events.
+    if identity_known(named) == false {
+        return false
+    }
+    if identity_known(mine) && named != mine {
         return false
     }
     true
@@ -1784,6 +1795,10 @@ test "retention event filter keeps undatable and fresh lines" {
     assert filtered.text.contains(corrupt)
     assert filtered.text.contains(no_ts)
     assert filtered.text.contains(bad_date)
+    let truncated = "{\"ts\":\"2026-10-01T00:00:00Z\",\"event\":"
+    let trunc_filtered = filter_events("${truncated}\n", cutoff_ns)
+    assert trunc_filtered.pruned == 0
+    assert trunc_filtered.text.contains(truncated)
     // All expired filters to empty (the .1 generation is then
     // removed); nothing expired keeps every line.
     assert filter_events("${old}\n", cutoff_ns).text == ""
