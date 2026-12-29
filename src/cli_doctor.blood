@@ -79,10 +79,10 @@ pub fn config_problems(text: str) -> Vec<str> {
                             // blessing it as a preference. "wrap"
                             // (spotlight markers) tightens flag and
                             // is not a problem.
-                            if bare == "\"off\"" || bare == "'off'" || bare == "off" {
+                            if bare == "\"off\"" || bare == "'off'" {
                                 problems.push("config line ${i + 1}: injection_mode = \"off\" disables injection flagging of tool output (weakening)")
-                            } else if bare != "\"flag\"" && bare != "'flag'" && bare != "flag" &&
-                                bare != "\"wrap\"" && bare != "'wrap'" && bare != "wrap" {
+                            } else if bare != "\"flag\"" && bare != "'flag'" &&
+                                bare != "\"wrap\"" && bare != "'wrap'" {
                                 problems.push("config line ${i + 1}: injection_mode must be \"flag\", \"wrap\", or \"off\"")
                             }
                         } else if key == "disable_tier_a" {
@@ -522,7 +522,10 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     if session_listing is .Some(entries) {
         session_count = entries.len()
     }
-    if retention.ran {
+    if retention.ran && retention.reason.len() > 0 {
+        problems += 1
+        lines.push("[problem] retention pruning incomplete (${retention.reason}); pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s); ${session_count} session log(s) remain")
+    } else if retention.ran {
         lines.push("[ok] retention ${retention.retention_days} day(s): pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s); ${session_count} session log(s) remain")
     } else if retention.reason == "off" {
         lines.push("[warn] retention is off (state.retention_days = 0 in ${home}/config.toml); events and session logs accumulate without bound (${session_count} session log(s) present)")
@@ -589,3 +592,8 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     2
 }
 
+test "doctor requires a quoted injection mode" {
+    assert config_problems("[hook]\ninjection_mode = \"wrap\"\n").len() == 0
+    assert config_problems("[hook]\ninjection_mode = 'wrap'\n").len() == 0
+    assert config_problems("[hook]\ninjection_mode = wrap\n").len() == 1
+}

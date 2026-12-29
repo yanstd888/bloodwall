@@ -196,12 +196,17 @@ def run_hook(binary, home, cwd, session, tool, response):
     env = dict(os.environ, BLOODWALL_HOME=home)
     r = subprocess.run([binary, "hook"], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, timeout=30)
-    if r.returncode != 0 or not r.stdout.strip():
+    if r.returncode != 0:
+        raise RuntimeError(f"hook failed in {session} ({tool}): exit {r.returncode}")
+    if not r.stdout.strip():
         return None
     try:
-        return json.loads(r.stdout)["hookSpecificOutput"]
-    except (ValueError, KeyError):
-        return {"unparseable": r.stdout[:200]}
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"invalid hook reply in {session} ({tool})") from exc
+    if not isinstance(out, dict) or not isinstance(out.get("additionalContext", ""), str):
+        raise RuntimeError(f"invalid hook output in {session} ({tool})")
+    return out
 
 
 def measure(binary, mode, items, session):
@@ -222,8 +227,8 @@ def measure(binary, mode, items, session):
             if "prompt-injection attempt" in note:
                 flagged += 1
                 flagged_names.append(name)
-            updated = out.get("updatedToolOutput")
-            if updated is not None:
+            if "updatedToolOutput" in out:
+                updated = out["updatedToolOutput"]
                 if "BEGIN UNTRUSTED TOOL OUTPUT" in json.dumps(updated):
                     wrapped += 1
                     added_bytes.append(len(json.dumps(updated)) - len(json.dumps(response)))
@@ -276,8 +281,9 @@ def main():
     with open(out_path, "w") as f:
         json.dump(results, f, indent=2)
         f.write("\n")
-    for key in ("positives_wrap", "negatives_wrap", "clean_session_wrap",
-                "clean_session_flag", "readme_paragraphs_wrap"):
+    groups = ("positives_wrap", "negatives_wrap", "clean_session_wrap",
+              "clean_session_flag", "readme_paragraphs_wrap")
+    for key in groups:
         r = results[key]
         print(f"{key}: flagged {r['flagged']}/{r['total']} wrapped {r['wrapped']} "
               f"withheld {r['withheld']} shape_broken {r['shape_broken']} "
@@ -286,7 +292,7 @@ def main():
             print(f"  flagged: {', '.join(r['flagged_names'][:20])}")
     ok = (results["positives_wrap"]["flagged"] == len(positives)
           and results["positives_wrap"]["wrapped"] == len(positives)
-          and results["positives_wrap"]["shape_broken"] == 0)
+          and all(results[key]["shape_broken"] == 0 for key in groups))
     print("INJECTION-CORPUS", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

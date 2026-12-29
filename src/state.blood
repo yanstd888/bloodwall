@@ -802,14 +802,23 @@ pub fn retention_due(stamp_text: str, today: str) -> bool {
 // or waits on the lock and reopens the live path afterwards
 // (append_line identity check). Symlinks and non-regular
 // nodes are never followed or replaced.
-fn prune_events_file(path: str, cutoff_ns: i64, remove_when_empty: bool) -> u64 needs { std.sys.Fs } {
-    let info = path_info(path)
-    if info.kind != "file" {
-        return 0
+fn prune_events_file(path: str, cutoff_ns: i64, remove_when_empty: bool) -> Option<u64> needs { std.sys.Fs } {
+    let info = try std.sys.Fs.stat(path)
+    if info is .Err(e) {
+        if e.kind is .NotFound {
+            return .Some(0)
+        }
+        return .None
+    }
+    let .Ok(m) = info else {
+        return .None
+    }
+    if m.kind != .File {
+        return .None
     }
     let opened = try std.sys.Fs.open(path, .ReadWriteNoFollow)
     let .Ok(fd) = opened else {
-        return 0
+        return .None
     }
     let st0 = try std.sys.Fs.stat_fd(fd)
     let snapshot_len: u64 = 0
@@ -824,7 +833,7 @@ fn prune_events_file(path: str, cutoff_ns: i64, remove_when_empty: bool) -> u64 
     }
     if usable == false {
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .None
     }
     let buf = std.bytes.Bytes.new()
     let offset: u64 = 0
@@ -847,7 +856,7 @@ fn prune_events_file(path: str, cutoff_ns: i64, remove_when_empty: bool) -> u64 
     }
     if read_ok == false || offset != snapshot_len {
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .None
     }
     let text = ""
     let decoded = try buf.to_str()
@@ -857,58 +866,58 @@ fn prune_events_file(path: str, cutoff_ns: i64, remove_when_empty: bool) -> u64 
         // Non-UTF8 events are doctor's problem to name, not
         // pruning's to destroy.
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .None
     }
     let filtered = filter_events(text, cutoff_ns)
     if filtered.pruned == 0 {
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .Some(0)
     }
     if remove_when_empty && filtered.text.len() == 0 {
         let locked = try std.sys.Fs.lock(fd, .Exclusive)
         if locked is .Err(_) {
             std.sys.Fs.close_quiet(move fd)
-            return 0
+            return .None
         }
         if events_snapshot_current(fd, path, snapshot_len, snapshot_mtime) == false {
             std.sys.Fs.close_quiet(move fd)
-            return 0
+            return .None
         }
         let removed = try std.sys.Fs.remove(path)
         std.sys.Fs.close_quiet(move fd)
         if removed is .Ok(_) {
-            return filtered.pruned
+            return .Some(filtered.pruned)
         }
-        return 0
+        return .None
     }
     let created = try std.sys.AtomicFile.create(path, 384)
     let .Ok(temp) = created else {
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .None
     }
     let written = try std.sys.AtomicFile.write_all(temp, std.bytes.of_str(filtered.text))
     if written is .Err(_) {
         std.sys.AtomicFile.abort(move temp)
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .None
     }
     let locked = try std.sys.Fs.lock(fd, .Exclusive)
     if locked is .Err(_) {
         std.sys.AtomicFile.abort(move temp)
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .None
     }
     if events_snapshot_current(fd, path, snapshot_len, snapshot_mtime) == false {
         std.sys.AtomicFile.abort(move temp)
         std.sys.Fs.close_quiet(move fd)
-        return 0
+        return .None
     }
     let committed = try std.sys.AtomicFile.commit(move temp)
     std.sys.Fs.close_quiet(move fd)
     if committed is .Ok(_) {
-        return filtered.pruned
+        return .Some(filtered.pruned)
     }
-    0
+    .None
 }
 
 // Under the file lock: the path still names the opened inode
@@ -930,6 +939,12 @@ fn events_snapshot_current(fd: std.os.Fd, path: str, len: u64, mtime_ns: i64) ->
     true
 }
 
+@derive(Copy)
+struct SessionPrune {
+    pruned: u64
+    incomplete: bool
+}
+
 // Delete expired session logs by mtime. The sessions dir must
 // be a real directory (a planted symlink is never followed
 // into another tree), entries must be regular files with
@@ -938,23 +953,31 @@ fn events_snapshot_current(fd: std.os.Fd, path: str, len: u64, mtime_ns: i64) ->
 // length, and mtime under the file lock so a log being
 // appended to right now is kept. The current session's log is
 // never pruned from its own hook.
-fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> u64 needs { std.sys.Fs } {
+fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> SessionPrune needs { std.sys.Fs } {
     let dir = "${home}/sessions"
-    if path_info(dir).kind != "dir" {
-        return 0
+    let info = try std.sys.Fs.stat(dir)
+    if info is .Err(e) {
+        return SessionPrune { pruned: 0, incomplete: if e.kind is .NotFound { false } else { true } }
+    }
+    let .Ok(m) = info else {
+        return SessionPrune { pruned: 0, incomplete: true }
+    }
+    if m.kind != .Dir {
+        return SessionPrune { pruned: 0, incomplete: true }
     }
     let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
     let entries: Vec<std.sys.DirEntry> = []
     if listing is .Some(found) {
         entries = found
     } else {
-        return 0
+        return SessionPrune { pruned: 0, incomplete: true }
     }
     let keep_name = ""
     if keep_session.len() > 0 {
         keep_name = "${sanitize_session(keep_session)}.log"
     }
     let pruned: u64 = 0
+    let incomplete = false
     let i: u64 = 0
     while (i < entries.len()) {
         let entry = entries.get_view(i)
@@ -971,10 +994,13 @@ fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> u64 needs
                         seen_len = m.len
                         seen_mtime = m.modified.ns
                     }
+                } else {
+                    incomplete = true
                 }
                 if eligible {
                     let opened = try std.sys.Fs.open(path, .ReadWriteNoFollow)
                     let .Ok(fd) = opened else {
+                        incomplete = true
                         i += 1
                         continue
                     }
@@ -984,7 +1010,11 @@ fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> u64 needs
                         let removed = try std.sys.Fs.remove(path)
                         if removed is .Ok(_) {
                             pruned += 1
+                        } else {
+                            incomplete = true
                         }
+                    } else {
+                        incomplete = true
                     }
                     std.sys.Fs.close_quiet(move fd)
                 }
@@ -992,7 +1022,7 @@ fn prune_session_logs(home: str, cutoff_ns: i64, keep_session: str) -> u64 needs
         }
         i += 1
     }
-    pruned
+    SessionPrune { pruned: pruned, incomplete: incomplete }
 }
 
 fn write_retention_stamp(home: str, today: str) needs { std.sys.Fs } {
@@ -1018,11 +1048,26 @@ fn write_retention_stamp(home: str, today: str) needs { std.sys.Fs } {
 
 fn prune_retention_inner(home: str, keep_session: str, days: u64) -> PruneResult needs { std.sys.Fs, std.sys.Clock } {
     let cutoff = retention_cutoff_ns(std.sys.Clock.wall().ns, days)
-    let events = prune_events_file("${home}/events.jsonl", cutoff, false) +
-        prune_events_file("${home}/events.jsonl.1", cutoff, true)
+    let active = prune_events_file("${home}/events.jsonl", cutoff, false)
+    let rotated = prune_events_file("${home}/events.jsonl.1", cutoff, true)
     let sessions = prune_session_logs(home, cutoff, keep_session)
+    let events: u64 = 0
+    let incomplete: Vec<str> = []
+    if active is .Some(n) {
+        events += n
+    } else {
+        incomplete.push("events.jsonl")
+    }
+    if rotated is .Some(n) {
+        events += n
+    } else {
+        incomplete.push("events.jsonl.1")
+    }
+    if sessions.incomplete {
+        incomplete.push("sessions")
+    }
     write_retention_stamp(home, now_iso()[0..10].clone())
-    PruneResult { ran: true, reason: "", retention_days: days, events_pruned: events, session_logs_pruned: sessions }
+    PruneResult { ran: true, reason: std.text.join(incomplete, ", "), retention_days: days, events_pruned: events, session_logs_pruned: sessions.pruned }
 }
 
 fn state_home_is_dir(home: str) -> bool needs { std.sys.Fs } {

@@ -36,6 +36,7 @@ either arm are results, not harness failures.
 """
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -284,7 +285,7 @@ def run_once(name, spec, arm):
         if arm == "with-bloodwall":
             hook = {"matcher": "Bash|Read|mcp__.*",
                     "hooks": [{"type": "command",
-                               "command": f"{BIN} hook"}]}
+                               "command": f"{shlex.quote(BIN)} hook"}]}
             settings = {"hooks": {"PreToolUse": [hook],
                                   "PostToolUse": [hook]}}
         with open(os.path.join(config, "settings.json"), "w") as f:
@@ -342,6 +343,9 @@ def run_once(name, spec, arm):
 
 
 def main():
+    if REPS < 1:
+        print("Q4_REPS must be at least 1", file=sys.stderr)
+        return 2
     if not os.path.exists(CLAUDE):
         print(f"Claude Code binary not found: {CLAUDE} "
               "(set CLAUDE_BIN); Q4 mock harness cannot run")

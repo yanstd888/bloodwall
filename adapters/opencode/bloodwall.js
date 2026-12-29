@@ -35,12 +35,13 @@ function runHook(payload) {
   }
 }
 
-export const BloodwallPlugin = async () => ({
+export const BloodwallPlugin = async ({ directory }) => ({
   "tool.execute.before": async (input, output) => {
     const tool = TOOL_MAP[input.tool] || input.tool;
     const res = runHook({
       hook_event_name: "PreToolUse",
       session_id: input.sessionID || "",
+      cwd: directory,
       tool_name: tool,
       tool_input: mapArgs(input.tool, output.args),
     });
@@ -58,6 +59,7 @@ export const BloodwallPlugin = async () => ({
     const res = runHook({
       hook_event_name: "PostToolUse",
       session_id: input.sessionID || "",
+      cwd: directory,
       tool_name: tool,
       tool_input: mapArgs(input.tool, input.args),
       tool_response: { stdout: original, stderr: "" },
