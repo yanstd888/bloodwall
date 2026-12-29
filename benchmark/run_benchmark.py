@@ -262,7 +262,7 @@ def main():
     results["not_measured"] = {
         "cost_delta": "see benchmark/cost_delta_replay.py + results-cost-delta.json (synthetic estimate); consented real sessions still unmeasured",
         "task_success": "see benchmark/task_success_mock.py + results-task-success.json (mock model); real-model runs still unmeasured",
-        "injection_recall": "hook quarantine not built yet; scan findings are heuristic",
+        "injection_recall": "see benchmark/injection_corpus.py + results-injection.json (synthetic); real-session FP unmeasured",
         "competitors": "RTK/Headroom/agent-warden not run on this corpus",
     }
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results.json")
