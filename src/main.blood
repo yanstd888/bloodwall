@@ -3,7 +3,7 @@ namespace bloodwall
 // CLI shell. Steps 1-4 ship the full v0.1 command surface:
 // version, help, hook, scan, report, init/remove, setup, doctor.
 
-pub const VERSION: str = "0.3.2"
+pub const VERSION: str = "0.3.3"
 
 pub fn help_text() -> str {
     "bloodwall ${VERSION} - the firewall between your coding agent and the model\n\nUsage: bloodwall <command>\n\nCommands:\n  hook       hook mode: reads a Claude Code PreToolUse/PostToolUse\n             payload on stdin. PreToolUse denies credential reads and\n             runaway loops, asks on destructive commands; PostToolUse\n             redacts secrets from tool output. Fail-open otherwise;\n             with [hook] fail_closed = true in ~/.bloodwall/config.toml\n             a malformed or unclassifiable payload blocks instead\n             (exit 2, PreToolUse deny, or withheld PostToolUse output).\n             State/events: ~/.bloodwall (BLOODWALL_HOME overrides)\n  scan [PATH...] [--json] [--accept-pins]\n             check MCP configs / SKILL.md / AGENTS.md / agent settings\n             before install: embedded secrets, instruction override,\n             exfiltration, broad permissions. Clean items are\n             hash-pinned in ~/.bloodwall/pins.json; a changed pin is\n             a high finding until --accept-pins approves it.\n             No PATH: scans .mcp.json, SKILL.md, AGENTS.md,\n             .claude/settings.json, ~/.claude/settings.json.\n             Exit 1 on high/medium findings or when nothing was
