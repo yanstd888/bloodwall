@@ -831,18 +831,32 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     }
     // Pure truncation redirect (item 10): > file, : > file,
     // true > file, empty echo/printf > file, cat /dev/null >
-    // file. A general cmd > file stays allowed: writing command
-    // output to a file is ordinary work, and asking on every
-    // redirect would bury the signal. Append (>>) never asks.
+    // file. >& file truncates too (stdout+stderr to the file);
+    // >&2 / >&- only duplicate or close a descriptor. A general
+    // cmd > file stays allowed: writing command output to a
+    // file is ordinary work, and asking on every redirect would
+    // bury the signal. Append (>>) never asks.
     {
         let ri: u64 = 0
         while (ri + 1 < raw_seg.tokens.len()) {
             let rt = raw_seg.tokens.get_view(ri)
             if rt is .Some(op) {
-                if op == ">" || op == ">|" {
+                if op == ">" || op == ">|" || op == ">&" {
                     let target_opt = raw_seg.tokens.get_view(ri + 1)
                     if target_opt is .Some(target) {
-                        if target != "/dev/null" && target.starts_with("&") == false {
+                        let fd_target = target == "-"
+                        if target.len() > 0 {
+                            fd_target = true
+                            let ti: u64 = 0
+                            while (ti < target.len()) {
+                                if bloodwall.redact.is_digit(target.byte(ti)) == false {
+                                    fd_target = false
+                                }
+                                ti += 1
+                            }
+                        }
+                        if target != "/dev/null" && target.starts_with("&") == false &&
+                            (op != ">&" || fd_target == false) {
                             let pure = program.len() == 0 || program == ":" ||
                                 program == "true" || program == "false" ||
                                 program == "exec" || program == "command"

@@ -414,7 +414,21 @@ warning — none of that is measured here.
   real sessions, 0 tool outputs, candidate and FP rates both
   null -- unmeasured, not 0** (`real_session_fp` block in
   [`benchmark/results-injection.json`](benchmark/results-injection.json),
-  preserved across synthetic-corpus regeneration).
+  preserved across synthetic-corpus regeneration). The full
+  recorded coverage of that block, so nothing in it is implied
+  away: replay source `claude-code-store` on binary 0.3.3;
+  inventory across the 10 stores above (only the OpenCode
+  store directory present, 0 session files everywhere, 0
+  projects in the Claude Code store); 0 mock files excluded;
+  0 eligible sessions, 0 sessions with tool outputs, 0 tool
+  outputs, 0 tool-output chars, 0 injection-flagged outputs,
+  0 sessions with a flagged output; per-tool buckets
+  (bash/read/grep/webfetch/mcp/other) all 0 outputs / 0
+  flagged; candidate flag rate and its Wilson 95% interval
+  null; ground truth `unlabelled`; false-positive outputs,
+  rate, and Wilson interval null; per-session distribution
+  not publishable and null. Every rate in the block is
+  unmeasured, none is 0.
 - **Competitors** — RTK, Headroom, and agent-warden were not run
   on this corpus. No comparative claim is made.
 - **macOS arm64 latency** — not benchmarked; the numbers above

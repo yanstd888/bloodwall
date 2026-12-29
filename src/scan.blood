@@ -1040,6 +1040,24 @@ pub fn pins_upsert(move pins: Vec<Pin>, move pin: Pin) -> Vec<Pin> {
     pins
 }
 
+// Drop one pin id (legacy-id migration: once the canonical and
+// as-scanned ids carry the pin, the pre-canonical spelling must
+// not linger and resurrect its old hash on a later scan).
+pub fn pins_remove(move pins: Vec<Pin>, id: str) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    let i: u64 = 0
+    while (i < pins.len()) {
+        let existing = pins.get_view(i)
+        if existing is .Some(old) {
+            if old.id != id {
+                out.push(Pin { id: old.id.clone(), hash: old.hash.clone(), source: old.source.clone(), pinned_at: old.pinned_at.clone() })
+            }
+        }
+        i += 1
+    }
+    out
+}
+
 priv fn fx(a: str, b: str) -> str {
     "${a}${b}"
 }
@@ -1129,6 +1147,14 @@ test "mcp servers extracted and pins roundtrip" {
     }
     // upsert replaces, never duplicates
     pins = pins_upsert(pins, Pin { id: "mcp:docs", hash: "00", source: ".mcp.json", pinned_at: "2026-12-29T00:00:00Z" })
+    assert pins.len() == 1
+    // remove drops exactly the named id (legacy migration)
+    pins = pins_upsert(pins, Pin { id: "file:notes.txt", hash: pin_hash("x"), source: "notes.txt", pinned_at: "2026-12-28T00:00:00Z" })
+    pins = pins_remove(pins, "file:notes.txt")
+    assert pins.len() == 1
+    assert pin_lookup(pins, "file:notes.txt") is .None
+    assert pin_lookup(pins, "mcp:docs") is .Some(_)
+    pins = pins_remove(pins, "file:absent")
     assert pins.len() == 1
 }
 

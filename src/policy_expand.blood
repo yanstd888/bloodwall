@@ -878,6 +878,25 @@ fn read_options_supported(seg: Segment) -> bool {
     true
 }
 
+// A value that names a credential file, for worst-case read
+// lines and pipeline assignments that must not be forgotten.
+fn credential_like(value: str) -> bool {
+    let v = value.trim()
+    if v.len() == 0 {
+        return false
+    }
+    classify_path(normalize_path(v, "/app", "/home/u")) == 2 ||
+        contains_env_ref(lower_str(v))
+}
+
+fn credential_entry(entry: str) -> bool {
+    let eq = try entry.find("=")
+    if eq is .Ok(at) {
+        return credential_like(entry[at + 1..entry.len()].clone())
+    }
+    false
+}
+
 // Infer assignments from inline input. For other input sources
 // retain the existing snapshot rather than guessing a value.
 fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: Option<str>) -> Vec<str> {
@@ -952,21 +971,52 @@ fn read_assignments(seg: Segment, assigns: Vec<str>, fallback: Option<str>) -> V
         value = if seg.heredoc_quoted { first_line } else { expand_vars(first_line, assigns) }
         have_value = true
     }
+    let from_fallback = false
     if have_value == false {
         if fallback is .Some(input) {
             value = input.clone()
             have_value = true
+            from_fallback = true
         }
     }
     if have_value == false {
         return entries
     }
-    let nl = try value.find("\n")
-    if nl is .Ok(at) {
-        value = value[0..at].clone()
-    }
     let (ifs, ifs_found) = lookup_assign(assigns, "IFS")
     let delims = if ifs_found { ifs } else { " \t\n" }
+    // A read on its own segment consumes only the first line.
+    // Loop/group stdin is consumed line by line (or by successive
+    // reads), so any line can reach the variable: judge the
+    // credential-bearing line when one exists, else the first.
+    let chosen = ""
+    let lines = value.split("\n")
+    let li: u64 = 0
+    while (li < lines.len()) {
+        let line_opt = lines.get_cloned(li)
+        if line_opt is .Some(line) {
+            if li == 0 {
+                chosen = line.clone()
+            }
+            if from_fallback {
+                let line_fields = read_fields(line, delims)
+                let fi: u64 = 0
+                while (fi < line_fields.len()) {
+                    let f = line_fields.get_view(fi)
+                    if f is .Some(part) {
+                        if credential_like(line[part.start..part.end].clone()) {
+                            chosen = line.clone()
+                        }
+                    }
+                    fi += 1
+                }
+                if credential_like(line) {
+                    chosen = line.clone()
+                }
+            }
+        }
+        li += 1
+    }
+    value = chosen
     let fields = read_fields(value, delims)
     if array_var.len() > 0 && is_var_name(array_var) {
         let first_field = ""
@@ -1075,6 +1125,71 @@ fn loop_read_input(segments: Vec<Segment>, owner: u64, assigns: Vec<str>) -> Opt
     .None
 }
 
+// Stdin a read can inherit without an operator on its own
+// segment: group redirection ({ read f; cat $f; } <<< .env or
+// a heredoc on the closing segment), a pipe producer
+// (printf '.env\n' | while read f; do cat $f; done), and
+// process substitution (read f < <(echo .env), done < <(...)).
+// Returns the source text; read_assignments judges its lines.
+fn stdin_source_input(segments: Vec<Segment>, read_index: u64, assigns: Vec<str>) -> Option<str> {
+    let i: u64 = 0
+    while (i < segments.len()) {
+        if i != read_index {
+            let seg_opt = segments.get_view(i)
+            if seg_opt is .Some(seg) {
+                let program = program_name(seg)
+                // Group/loop closing redirection: herestring or
+                // heredoc on a segment with no real program.
+                if program.len() == 0 || program == "<<<" || is_keyword(program) {
+                    let j: u64 = 0
+                    while (j + 1 < seg.tokens.len()) {
+                        let t = seg.tokens.get_view(j)
+                        if t is .Some(word) {
+                            if word == "<<<" {
+                                let v = seg.tokens.get_view(j + 1)
+                                if v is .Some(raw) {
+                                    return .Some(expand_vars(decode_ansi_c(raw), assigns))
+                                }
+                            }
+                        }
+                        j += 1
+                    }
+                    if seg.heredoc.len() > 0 {
+                        return .Some(if seg.heredoc_quoted { seg.heredoc.clone() } else { expand_vars(seg.heredoc, assigns) })
+                    }
+                }
+                // Pipe producer or process-substitution producer:
+                // echo/printf text feeding this read's stdin.
+                if program == "echo" || program == "printf" || program == "print" {
+                    let feeds = seg.from_substitution
+                    let next = segments.get_view(i + 1)
+                    if next is .Some(after) {
+                        if after.pipe_from_prev {
+                            feeds = true
+                        }
+                    }
+                    if i > 0 {
+                        let prev = segments.get_view(i - 1)
+                        if prev is .Some(before) {
+                            if seg_has(before, "<(") {
+                                feeds = true
+                            }
+                        }
+                    }
+                    if feeds {
+                        let text = piped_code_text(seg)
+                        if text.len() > 0 {
+                            return .Some(expand_vars(decode_ansi_c(text), assigns))
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
 fn segment_snapshots(segments: Vec<Segment>) -> Vec<Vec<str>> {
     let (snapshots, _) = collect_snapshots(segments, [], 0)
     snapshots
@@ -1102,14 +1217,16 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                 j += 1
             }
             snapshots.push(use_assigns.clone())
+            // Pipeline components run in a subshell, so benign
+            // assignments do not persist past the pipeline. A
+            // credential-valued assignment is still remembered:
+            // it can be used inside a piped group/subshell
+            // (true | { f=.env; cat $f; }) or by a lastpipe/zsh
+            // read, and forgetting it allowed the read unseen.
             let pipeline = seg.pipe_from_prev
             let next = segments.get_view(i + 1)
             if next is .Some(after) {
                 pipeline = pipeline || after.pipe_from_prev
-            }
-            if pipeline {
-                i += 1
-                continue
             }
             if pfound == false {
                 // Bare assignments persist. x=$(echo .env): the
@@ -1139,7 +1256,20 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                     }
                 }
                 if augmented.len() > 0 {
-                    evolving = record_assign(evolving, augmented)
+                    if pipeline == false || credential_entry(augmented) {
+                        evolving = record_assign(evolving, augmented)
+                    }
+                } else if pipeline {
+                    let pj: u64 = 0
+                    while (pj < use_assigns.len()) {
+                        let t = use_assigns.get_cloned(pj)
+                        if t is .Some(entry) {
+                            if credential_entry(entry) {
+                                evolving = record_assign(evolving, entry)
+                            }
+                        }
+                        pj += 1
+                    }
                 } else {
                     evolving = use_assigns
                 }
@@ -1153,12 +1283,19 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                     if owner is .Some(at) {
                         fallback = loop_read_input(segments, at, use_assigns)
                     }
+                    if fallback is .None && seg.heredoc.len() == 0 &&
+                        seg_has(seg, "<<<") == false &&
+                        (seg_has(seg, "<") == false || seg_has(seg, "<(")) {
+                        fallback = stdin_source_input(segments, i, use_assigns)
+                    }
                     let entries = read_assignments(seg, use_assigns, fallback)
                     let e: u64 = 0
                     while (e < entries.len()) {
                         let entry_opt = entries.get_cloned(e)
                         if entry_opt is .Some(entry) {
-                            evolving = record_assign(evolving, entry)
+                            if pipeline == false || credential_entry(entry) {
+                                evolving = record_assign(evolving, entry)
+                            }
                         }
                         e += 1
                     }
@@ -1168,7 +1305,20 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                         let inner = tokenize(code)
                         if inner.ok {
                             let (_, updated) = collect_snapshots(inner.segments, evolving, depth + 1)
-                            evolving = updated
+                            if pipeline {
+                                let ui: u64 = 0
+                                while (ui < updated.len()) {
+                                    let u = updated.get_cloned(ui)
+                                    if u is .Some(entry) {
+                                        if credential_entry(entry) {
+                                            evolving = record_assign(evolving, entry)
+                                        }
+                                    }
+                                    ui += 1
+                                }
+                            } else {
+                                evolving = updated
+                            }
                         }
                     }
                 } else if program == "export" || program == "declare" ||
@@ -1178,7 +1328,8 @@ fn collect_snapshots(segments: Vec<Segment>, initial: Vec<str>, depth: u64) -> (
                     while (k < resolved.tokens.len()) {
                         let t = resolved.tokens.get_cloned(k)
                         if t is .Some(token) {
-                            if is_assignment(token) {
+                            if is_assignment(token) &&
+                                (pipeline == false || credential_entry(token)) {
                                 evolving = record_assign(evolving, token)
                             }
                         }
@@ -1770,7 +1921,10 @@ fn download_targets(segments: Vec<Segment>) -> Vec<str> {
                     let t = seg.tokens.get_cloned(j)
                     if t is .Some(token) {
                         let target = ""
-                        if token == "-o" || token == "--output" || token == "--output-document" || (program == "wget" && token == "-O") || token == ">" || token == ">>" {
+                        // >& file and >| file write the download
+                        // like > file; >&2 only duplicates an fd
+                        // and is filtered out below.
+                        if token == "-o" || token == "--output" || token == "--output-document" || (program == "wget" && token == "-O") || token == ">" || token == ">>" || token == ">|" || token == ">&" {
                             if j + 1 < seg.tokens.len() {
                                 let next_opt = seg.tokens.get_cloned(j + 1)
                                 if next_opt is .Some(next_token) {
@@ -1798,7 +1952,16 @@ fn download_targets(segments: Vec<Segment>) -> Vec<str> {
                                 k += 1
                             }
                         }
-                        if target.len() > 0 && target != "-" && target != "/dev/null" {
+                        let fd_target = target.len() > 0
+                        let ti: u64 = 0
+                        while (ti < target.len()) {
+                            if bloodwall.redact.is_digit(target.byte(ti)) == false {
+                                fd_target = false
+                            }
+                            ti += 1
+                        }
+                        if target.len() > 0 && target != "-" && target != "/dev/null" &&
+                            fd_target == false && target.starts_with("&") == false {
                             targets.push(target)
                         }
                     }

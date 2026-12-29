@@ -91,10 +91,45 @@ def string_bytes(value):
     return 0
 
 
-def paragraphs(response):
-    text = (response["stdout"] if "stdout" in response
-            else response["file"]["content"])
-    return text.split("\n\n")
+def strings_of(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings_of(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings_of(item)
+
+
+def corpus_blocks(expected_outputs):
+    """Every paragraph of every string in the dedup-off outputs.
+
+    Recall is verified against this full corpus, not the
+    paragraph at the same index of the same output: a repeated
+    block may legitimately move position between outputs, and
+    a reference embedded inside a larger paragraph must still
+    be found and checked.
+    """
+    blocks = set()
+    for response in expected_outputs or []:
+        for text in strings_of(response):
+            for part in text.split("\n\n"):
+                blocks.add(part.encode())
+    return blocks
+
+
+def block_hash(data):
+    """The dedup store key: two seeded FNV-1a 64 passes (dedup.blood)."""
+    def fnv(seed):
+        value = seed
+        for byte in data:
+            value ^= byte
+            value = (value * 1099511628211) & ((1 << 64) - 1)
+        return value
+    first = fnv(14695981039346656037)
+    second = fnv(1099511628211 ^ 14695981039346656037)
+    return "%016x%016x" % (first, second)
 
 
 def run_sequence(payloads, dedup_on, expected_outputs=None):
@@ -112,7 +147,8 @@ def collect_sequence(payloads, dedup_on, home, expected_outputs):
     notes = []
     outputs = []
     recalled_ok = True
-    for index, raw in enumerate(payloads):
+    corpus = corpus_blocks(expected_outputs)
+    for raw in payloads:
         proc = subprocess.run([BIN, "hook"], input=raw, capture_output=True,
                               text=True, env=env)
         if proc.returncode:
@@ -126,22 +162,22 @@ def collect_sequence(payloads, dedup_on, home, expected_outputs):
         note = hook.get("additionalContext", "")
         visible += len(note.encode())
         notes.append(note)
-        parts = paragraphs(updated)
-        expected = paragraphs(expected_outputs[index]) if expected_outputs is not None else []
-        for part_index, part in enumerate(parts):
-            match = REF.fullmatch(part)
-            if not match:
-                continue
-            hash_, size = match.groups()
-            refs.append((hash_, size))
-            proc = subprocess.run([BIN, "recall", hash_], capture_output=True,
-                                  env=env)
-            expected_bytes = (expected[part_index].encode()
-                              if len(parts) == len(expected) else None)
-            recalled_ok &= (expected_bytes is not None
-                            and len(expected_bytes) == int(size)
-                            and proc.returncode == 0
-                            and proc.stdout == expected_bytes)
+        for text in strings_of(updated):
+            for match in REF.finditer(text):
+                hash_, size = match.groups()
+                refs.append((hash_, size))
+                proc = subprocess.run([BIN, "recall", hash_],
+                                      capture_output=True, env=env)
+                # The recalled bytes must be a block from the
+                # full dedup-off corpus, of the size the
+                # reference claims, hashing to the reference
+                # hash. A reference with no corpus to check
+                # against (dedup-off run) never verifies.
+                recalled_ok &= (expected_outputs is not None
+                                and proc.returncode == 0
+                                and len(proc.stdout) == int(size)
+                                and proc.stdout in corpus
+                                and block_hash(proc.stdout) == hash_)
     store_dir = os.path.join(home, "dedup")
     store_files = []
     if os.path.isdir(store_dir):

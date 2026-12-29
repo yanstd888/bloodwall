@@ -73,10 +73,13 @@ though the model-facing tool is `exec_command`.
 - **String output is wrapped** as `{ stdout, stderr: "" }` for the
   engine and the redacted `updatedToolOutput.stdout` is unwrapped
   into the block reason. MCP tools (`mcp__*`) are the one
-  exception: their output goes to the engine as the bare string,
-  because that is the MCP shape the engine redacts — wrapping it
-  as `{ stdout }` under an `mcp__` name is a shape the engine
-  deliberately leaves alone, which would silently skip redaction.
+  exception: their string output goes to the engine as the bare
+  string, because that is the MCP shape the engine redacts —
+  wrapping it as `{ stdout }` under an `mcp__` name is a shape the
+  engine deliberately leaves alone, which would silently skip
+  redaction. Object/array MCP results (`{ content: [...blocks] }`)
+  pass through as-is and the redacted blocks are unwrapped into
+  the block reason.
 - **`apply_patch`** sends the original patch as `tool_input.command`.
   The engine checks each target path (`*** Add/Update/Delete File:`,
   `*** Move to:`) against the credential policy and uses the whole
@@ -104,9 +107,11 @@ though the model-facing tool is `exec_command`.
   no separate stderr channel to preserve.
 - **Fail-open.** If the binary is missing or errors, the adapter
   lets the tool call proceed, matching bloodwall's Claude Code
-  default. The exception is bloodwall's own exit 2 under
-  `fail_closed = true`, which the adapter passes through as
-  exit 2 with bloodwall's stderr.
+  default. The exception is `fail_closed = true`: bloodwall's
+  exit 2 is passed through as exit 2 with bloodwall's stderr,
+  and its deny/withheld verdict on a malformed or unknown-event
+  payload is translated into a deny/block instead of passing
+  the call or its output through unchecked.
 - The matcher covers `Bash`, `apply_patch`, and `mcp__*`. Other
   Codex tools are not hooked; widen the matcher in your
   `hooks.json` if you want unknown tools redacted too (the

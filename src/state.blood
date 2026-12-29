@@ -1791,19 +1791,37 @@ pub fn dedup_recall(home: str, hash: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-// The exact command printed in a dedup reference is a request
-// to see the block again. Do not apply this exemption to shell
-// pipelines, command lists, or arbitrary commands mentioning recall.
+// True when this PostToolUse output is the result of running
+// `bloodwall recall <hash>` itself (any binary path, optional
+// --json or pipeline after the hash). That output must never
+// be deduped: the block is by construction already in the
+// store, so dedup would replace the recalled content with the
+// very reference the model just resolved, and recall could
+// never deliver the block. A lookalike command mentioning a
+// recall with a valid hash is exempted too; that only misses
+// a saving, and the output still passes redaction and
+// injection assessment.
 fn is_dedup_recall(payload: str, tool: str) -> bool {
     if tool != "Bash" {
         return false
     }
     let command = bloodwall.hook.extract_input_string(payload, "command")
     if command is .Some(raw) {
-        let text = raw.trim()
-        let prefix = "bloodwall recall "
-        if text.starts_with(prefix) {
-            return bloodwall.dedup.is_hash(text[prefix.len()..text.len()])
+        let markers: Vec<str> = ["bloodwall recall ", "bloodwall.exe recall "]
+        let m: u64 = 0
+        while (m < markers.len()) {
+            let marker_opt = markers.get_view(m)
+            if marker_opt is .Some(marker) {
+                let found = try raw.find(marker)
+                if found is .Ok(at) {
+                    let rest_at = at + marker.len()
+                    if rest_at + 32 <= raw.len() &&
+                        bloodwall.dedup.is_hash(raw[rest_at..rest_at + 32]) {
+                        return true
+                    }
+                }
+            }
+            m += 1
         }
     }
     false
@@ -1840,7 +1858,8 @@ fn handle_post(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.C
     // storing fails and the output carries references, fall
     // back to the plain processed output so no reference points
     // at a block that is not recallable.
-    let dedup_on = cfg_post.dedup_mode == bloodwall.policy.DEDUP_ON && home.len() > 0 && is_dedup_recall(payload, tool) == false
+    let dedup_on = cfg_post.dedup_mode == bloodwall.policy.DEDUP_ON && home.len() > 0 &&
+        is_dedup_recall(payload, tool) == false
     let plan = bloodwall.hook.plan_post(payload, cfg_post.injection_mode, dedup_on)
     let known: Vec<bloodwall.dedup.Block> = []
     if dedup_on && plan.candidates.len() > 0 {
@@ -2102,4 +2121,17 @@ test "item10 exact hash distinguishes binary bytes" {
     assert exact_hash_bytes(ff) != exact_hash_bytes(space)
     assert exact_hash_bytes(nul) == exact_hash_bytes(nul)
     assert exact_hash_bytes(nul).len() == 32
+}
+
+test "recall invocation excluded from dedup" {
+    let hash = "0123456789abcdef0123456789abcdef"
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall ${hash}\"}}", "Bash")
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"/home/u/.local/bin/bloodwall recall ${hash} --json\"}}", "Bash")
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"./bloodwall recall ${hash} | head -20\"}}", "Bash")
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall.exe recall ${hash}\"}}", "Bash")
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"cat notes.md\"}}", "Bash") == false
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall doctor\"}}", "Bash") == false
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall not-a-hash\"}}", "Bash") == false
+    assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall ${hash}\"}}", "Read") == false
+    assert is_dedup_recall("{\"tool_input\":{}}", "Bash") == false
 }
