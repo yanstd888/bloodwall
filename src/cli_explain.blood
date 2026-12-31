@@ -103,9 +103,9 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
                     "bloodwall: writing to a credential file (${policy.basename(path)}). Confirm before modifying it.")
             } else {
                 decision = read_decision
-                let content = hook.extract_input_string(input, "content")
+                let content = hook.extract_input_string(input, "content").unwrap_or("")
                 if content.len() == 0 {
-                content = hook.extract_input_string(input, "new_string")
+                content = hook.extract_input_string(input, "new_string").unwrap_or("")
             }
             let embed_decision = egress.decide_embed(content, false)
             if embed_decision.action == policy.DENY {
