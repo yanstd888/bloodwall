@@ -442,7 +442,7 @@ pub fn toolchain_pin(text: str) -> str {
         let item = lines.get_view(i)
         if item is .Some(line) {
             let low = lower(line.to_owned())
-            if low.contains("toolchain") {
+            if low.contains("toolchain:") {
                 let q = try line.find("\"")
                 if q is .Ok(at) {
                     let rest = line[at + 1..line.len()].clone()
@@ -605,8 +605,8 @@ fn field_string(text: str, field: str) -> str {
 }
 
 fn field_bool(text: str, field: str) -> bool {
-    let low = lower(text)
-    low.contains("${field}: true") || low.contains("${field}:true")
+    let low = lower(nospace_of(blood_code_view(text)))
+    low.contains("${field}:true")
 }
 
 fn callbacks_allowed(text: str) -> bool {
@@ -1014,112 +1014,82 @@ test "guard2 manifest caps statement parse" {
 
 
 
+
 // Code view: comments stripped, literal string text blanked (quotes
 // and newlines preserved), ${...} interpolation code retained.
 pub fn blood_code_view(text: str) -> str {
-    let bytes = std.bytes.of_str(text)
     let out = std.bytes.Bytes.new()
-    let n = bytes.len()
     let i: u64 = 0
     let in_str = false
     let interp: u64 = 0
-    while (i < n) {
+    while (i < text.len()) {
         let b = text.byte(i)
-        if b is .Some(byte) {
-            if in_str {
-                if byte == 36 {
-                    let nb = text.byte(i + 1)
-                    if nb is .Some(next) {
-                        if next == 123 {
-                            out.push_byte(36)
-                            out.push_byte(123)
-                            in_str = false
-                            interp = 1
-                            i += 2
-                            continue
-                        }
-                    }
-                }
-                if byte == 92 {
-                    out.push_byte(32)
-                    let nb = text.byte(i + 1)
-                    if nb is .Some(next) {
-                        if next == 10 { out.push_byte(10) } else { out.push_byte(32) }
-                        i += 2
-                        continue
-                    }
-                    i += 1
-                    continue
-                }
-                if byte == 34 {
-                    out.push_byte(34)
-                    in_str = false
-                    i += 1
-                    continue
-                }
-                if byte == 10 { out.push_byte(10) } else { out.push_byte(32) }
-                i += 1
+        if in_str {
+            if b == 36 && i + 1 < text.len() && text.byte(i + 1) == 123 {
+                out.push_byte(36)
+                out.push_byte(123)
+                in_str = false
+                interp = 1
+                i += 2
                 continue
             }
-            if interp > 0 {
-                out.push_byte(byte)
-                if byte == 34 {
-                    in_str = true
-                }
-                if byte == 123 { interp += 1 }
-                if byte == 125 {
-                    interp -= 1
-                    if interp == 0 { in_str = true }
-                }
-                i += 1
+            if b == 92 && i + 1 < text.len() {
+                out.push_byte(32)
+                if text.byte(i + 1) == 10 { out.push_byte(10) } else { out.push_byte(32) }
+                i += 2
                 continue
             }
-            if byte == 34 {
+            if b == 34 {
                 out.push_byte(34)
-                in_str = true
+                in_str = false
                 i += 1
                 continue
             }
-            if byte == 47 {
-                let nb = text.byte(i + 1)
-                if nb is .Some(next) {
-                    if next == 47 {
-                        i += 2
-                        while (i < n) {
-                            let cb = text.byte(i)
-                            if cb is .Some(c) {
-                                if c == 10 { break }
-                            }
-                            i += 1
-                        }
-                        continue
-                    }
-                    if next == 42 {
-                        i += 2
-                        while (i + 1 < n) {
-                            let cb = text.byte(i)
-                            let nb2 = text.byte(i + 1)
-                            if cb is .Some(c) && nb2 is .Some(d) {
-                                if c == 42 && d == 47 {
-                                    i += 2
-                                    break
-                                }
-                                if c == 10 { out.push_byte(10) }
-                            }
-                            i += 1
-                        }
-                        continue
-                    }
-                }
-            }
-            out.push_byte(byte)
+            if b == 10 { out.push_byte(10) } else { out.push_byte(32) }
+            i += 1
+            continue
         }
+        if interp > 0 {
+            out.push_byte(b)
+            if b == 34 { in_str = true }
+            if b == 123 { interp += 1 }
+            if b == 125 {
+                interp -= 1
+                if interp == 0 { in_str = true }
+            }
+            i += 1
+            continue
+        }
+        if b == 34 {
+            out.push_byte(34)
+            in_str = true
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 47 {
+            i += 2
+            while (i < text.len() && text.byte(i) != 10) {
+                i += 1
+            }
+            continue
+        }
+        if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 42 {
+            i += 2
+            while (i + 1 < text.len() && (text.byte(i) != 42 || text.byte(i + 1) != 47)) {
+                if text.byte(i) == 10 { out.push_byte(10) }
+                i += 1
+            }
+            i += 2
+            continue
+        }
+        out.push_byte(b)
         i += 1
     }
-    match out.to_str() {
-        .Ok(s) => s,
-        .Err(_) => text,
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
     }
+    text.clone()
 }
 
 fn source_kind_of(block: str) -> str {
@@ -1134,4 +1104,21 @@ fn source_kind_of(block: str) -> str {
         return "blood"
     }
     ""
+}
+
+fn nospace_of(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if b != 32 && b != 9 && b != 10 && b != 13 {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
 }
