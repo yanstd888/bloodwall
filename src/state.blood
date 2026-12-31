@@ -2306,3 +2306,40 @@ test "recall invocation excluded from dedup" {
     // split the char; validate hex bytes before any slice.
     assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé\"}}", "Bash") == false
 }
+// Restored for cli_explain: pure write decision over egress write changes.
+pub struct WriteInput {
+pub tool: str
+pub input: str
+}
+pub fn decide_write(write: WriteInput, cwd: str, home: str, cfg: bloodwall.policy.Config, resolve: bool) -> (bloodwall.policy.Decision, bool) {
+let changes = bloodwall.egress.write_changes(write.tool, write.input)
+let decision = bloodwall.policy.allow()
+let target_found = false
+let i: u64 = 0
+while (i < changes.len()) {
+let item = changes.get_view(i)
+if item is .Some(change) {
+let source = if resolve { bloodwall.policy.decide_read_path(change.path, cwd, home, cfg) } else { bloodwall.policy.decide_read_path(change.path, cwd, home, cfg) }
+let target = source.clone()
+if change.destination.len() > 0 {
+target = if resolve { bloodwall.policy.decide_read_path(change.destination, cwd, home, cfg) } else { bloodwall.policy.decide_read_path(change.destination, cwd, home, cfg) }
+}
+target_found = target_found || change.path.len() > 0 || change.destination.len() > 0
+let embed = bloodwall.egress.decide_embed(change.content, target.action == bloodwall.policy.ASK)
+if embed.action == bloodwall.policy.DENY {
+return (embed, target_found)
+}
+if embed.action == bloodwall.policy.ASK {
+decision = bloodwall.policy.ask("credential-path", "${target.reason} ${embed.reason}")
+} else if decision.action == bloodwall.policy.ALLOW {
+if target.action == bloodwall.policy.ASK {
+decision = target
+} else if source.action == bloodwall.policy.ASK {
+decision = source
+}
+}
+}
+i += 1
+}
+(decision, target_found)
+}
