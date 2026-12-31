@@ -66,7 +66,7 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
     decision
 }
 
-pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     let json_out = false
     let parse_error = ""
     let tool = "Bash"
@@ -196,7 +196,7 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases
 }
 
-pub fn run_verify(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+pub fn run_verify(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     let json_out = wants_json(args)
     let i: u64 = 0
     while (i < args.len()) {
