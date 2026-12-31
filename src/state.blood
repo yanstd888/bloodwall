@@ -1643,8 +1643,6 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     // web/MCP argument. A credential-file write already asks
     // above; embedding there is the file's purpose.
     if decision.action != bloodwall.policy.DENY && input_raw.len() > 0 {
-        let allow_embed = decision.action == bloodwall.policy.ASK &&
-            decision.kind == "credential-path"
         let outbound = bloodwall.egress.decide_outbound(tool, input_raw)
         if outbound.action == bloodwall.policy.DENY ||
             (outbound.action == bloodwall.policy.ASK &&
