@@ -852,10 +852,10 @@ fn add_blood_findings(move findings: Vec<Finding>, source: str, text: str) -> Ve
                 findings.push(finding(HIGH, "blood-git-dep-local-file", source, "Git dependency uses a file:// URL; fetched packages must not depend on local paths"))
             }
         }
-        if has(low, "allow_ffi") {
+        if has(low, "allow_ffi: true") || has(low, "allow_ffi:true") || has(low, "allow_ffi: 1") || has(low, "allow_ffi = true") || has(low, "allow_ffi: [") || has(low, "allow_ffi=[") {
             findings.push(finding(HIGH, "blood-allow-ffi", source, "allow_ffi grants native C code access, bypassing Blood capability checks; review the FFI surface"))
         }
-        if has(low, "allow_callbacks") {
+        if has(low, "allow_callbacks: true") || has(low, "allow_callbacks:true") || has(low, "allow_callbacks: 1") || has(low, "allow_callbacks = true") || has(low, "allow_callbacks: [") || has(low, "allow_callbacks=[") {
             findings.push(finding(MEDIUM, "blood-allow-callbacks", source, "allow_callbacks grants native callback access; review which callbacks cross the boundary"))
         }
         if has(low, "grant") && (has(low, ".net") || has(low, ".process")) {
@@ -888,7 +888,7 @@ fn add_blood_findings(move findings: Vec<Finding>, source: str, text: str) -> Ve
     if has(low, "std.unsafe") {
         findings.push(finding(HIGH, "blood-source-unsafe", source, "source provides std.Unsafe, escaping Blood ownership/capability checks; review every unsafe block"))
     }
-    if has(low, "extern ") || has(low, "std.os.") {
+    if has(low, "extern ") || has(low, "std.os.") || has(low, "@export") || has(low, "@c_fn") {
         findings.push(finding(MEDIUM, "blood-source-ffi", source, "source uses extern/std.os FFI, which can bypass declared caps; confirm it is granted and reviewed"))
     }
     findings
