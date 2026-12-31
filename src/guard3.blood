@@ -1300,7 +1300,7 @@ pub fn consumer_report(manifest_path: str, manifest_text: str,
         needs: needs,
         declared: manifest.caps,
         caps_declared: manifest.caps_declared,
-        allow_ffi: manifest.allow_ffi || dep_ffi || nested_ffi,
+        allow_ffi: manifest.allow_ffi || manifest.allow_callbacks || dep_ffi || nested_ffi,
     }
 }
 
