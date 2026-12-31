@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- New-dependency install guard + PR42 minor fixes (190
+  tests, verify corpus 54 cases): installing a registry or
+  URL/git package an agent named (npm/pnpm/yarn/bun/npx,
+  pip/uv/poetry/pdm/pipx, cargo, go, gem, composer) asks
+  first, as does editing dependency declarations in a
+  manifest, because hallucinated package names are
+  registered by attackers (slopsquatting; USENIX Security
+  2025 measured 19.7% of recommended packages nonexistent).
+  Frozen/lockfile installs, local paths, and packages
+  already present in a local lockfile pass without asking;
+  bloodwall has no network, so it never claims a package
+  exists or is safe. `[guard] install = "off"` (user config
+  only) disables the ask. Explicit `git add`/`commit` of a
+  credential file is denied. PR42 minors: unreadable skill
+  bundle files/directories are findings, git config reads
+  no longer ask/deny as writes, Edit persistence judges
+  only `new_string`, explicit `--as-consumer` sources that
+  cannot be read error instead of silently scanning zero,
+  false-green sibling-package lookup stops at the scan
+  root, and skill-bundle discovery falls back per explicit
+  path.
+
 - Skill-bundle pin, persistence-write guard, and Blood
   as-consumer audit (190 tests, verify corpus 48 cases):
   `scan --skills [PATH...]` heuristically audits whole skill

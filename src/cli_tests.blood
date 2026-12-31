@@ -85,6 +85,7 @@ test "reaudit3 command absolutize config weakening backup name" {
     // config weakening is a doctor problem; comments are not
     assert config_problems("[loop]\nmax_identical_calls = 0\n").len() == 1
     assert config_problems("[budget]\nwarn_at_percent = 250\n").len() == 1
+    assert config_problems("allow_paths = [\"*\", \"/**\", \"~/*\"]\n").len() == 0
     assert config_problems("allow_paths = [\"/\"]\n").len() == 1
     assert config_problems("allow_paths = [\"~\"]\n").len() == 1
     assert config_problems("allow_paths = [\".env.local\", \"fixtures/\"]\n").len() == 0
@@ -279,16 +280,30 @@ test "doctor unknown key project config scan audit flags" {
 }
 
 test "pr41 sibling package ancestor dirs" {
-    let nested = ancestor_package_dirs("proto/tests/x.blood")
+    let nested = ancestor_package_dirs_bounded("proto/tests/x.blood", "")
     assert nested.len() == 2
     assert nested.get_view(0) is .Some(d) && d == "proto/tests"
     assert nested.get_view(1) is .Some(d) && d == "proto"
+    let file = "/repo/proto/tests/x.blood"
+    assert audit_package_dirs(file, ["/repo/proto/tests", "/repo/proto"], []).len() == 2
+    assert audit_package_dirs(file, ["/repo/proto", "/repo/proto/tests"], []).len() == 2
+    assert audit_package_dirs(file, ["/repo/proto"], []).len() == 2
+    assert audit_package_dirs(file, ["/repo"], ["/repo"]).len() == 2
+    assert audit_package_dirs(file, ["/repo-other"], []).len() == 1
     // Root package never exempts its own fixtures/.
-    assert ancestor_package_dirs("fixtures/x.blood").len() == 1
-    assert ancestor_package_dirs("x.blood").len() == 0
-    let absolute = ancestor_package_dirs("/repo/proto/tests/x.blood")
+    assert ancestor_package_dirs_bounded("fixtures/x.blood", "").len() == 1
+    assert ancestor_package_dirs_bounded("x.blood", "").len() == 0
+    let absolute = ancestor_package_dirs_bounded("/repo/proto/tests/x.blood", "")
     assert absolute.len() == 3
     assert absolute.get_view(2) is .Some(d) && d == "/repo"
+    // Bounded at the scan root: nothing above it exempts.
+    let bounded = ancestor_package_dirs_bounded(
+        "proto/tests/x.blood", "proto")
+    assert bounded.len() == 2
+    assert bounded.get_view(1) is .Some(d) && d == "proto"
+    let bounded_root = ancestor_package_dirs_bounded(
+        "repo/proto/tests/x.blood", "repo/proto")
+    assert bounded_root.len() == 2
 }
 
 test "pr41 doctor config duplicates comments and broad allow paths" {

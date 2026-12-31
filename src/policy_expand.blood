@@ -2255,6 +2255,13 @@ fn glob_program_matches(token: str) -> Vec<str> {
 // node --eval=..., ruby -e'...', perl -E ..., php -r, lua -e,
 // deno eval). Benign inline code stays allowed; the content
 // is what gets judged.
+pub fn shell_command_args(seg: Segment, program: str) -> Vec<str> {
+    if is_shell(program) {
+        return inline_codes(seg, program)
+    }
+    []
+}
+
 fn inline_codes(seg: Segment, program: str) -> Vec<str> {
     let codes: Vec<str> = []
     let (idx, found) = program_index(seg)

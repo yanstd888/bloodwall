@@ -157,7 +157,7 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   pengulangan identik.
 - `bloodwall explain -- rm -rf src` mencetak keputusan, jenis
   rule, dan alternatif yang lebih aman tanpa mengeksekusi apa pun.
-- `bloodwall verify` menjalankan corpus guard bawaan (48 kasus, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable dan persistence-write;
+- `bloodwall verify` menjalankan corpus guard bawaan (54 kasus, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable dan persistence-write;
   serangan + bersih) lewat keputusan yang sama.
 - Audit scan paket Blood (`package.blood` / `workspace.blood` /
   source `.blood`: `caps` hilang, caps Net/Process/Db dan Grants
@@ -227,9 +227,20 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   `needs` pub fn terhadap caps manifest per cap (needs
   melebihi caps, needs luas, caps tak terpakai) dan
   menyebutkan edge `allow_ffi`/`allow_callbacks`; tanpa
-  pin/state. Ketiganya berlabel heuristik, tidak
-  mengeksekusi apa pun, exit 1 pada temuan medium ke atas
-  atau bila tidak ada yang terpindai.
+  pin/state. Scan ini berlabel heuristik, tidak mengeksekusi
+  apa pun, dan keluar dengan status 1 pada temuan medium ke
+  atas atau bila tidak ada yang terpindai.
+- Guard install dependency baru: install paket registry/
+  URL yang disebut agen (npm/pip/cargo/go/gem/composer dll)
+  dan edit deklarasi dependency di manifest bertanya dulu,
+  karena nama paket halusinasi didaftarkan penyerang
+  (slopsquatting); install frozen/lockfile, path lokal, dan
+  paket yang sudah ada di lockfile lokal lolos. Bloodwall
+  tanpa network, jadi tidak mengklaim paket ada/aman.
+  `[guard] install = "off"` (config user) menonaktifkan.
+  `git add`/`commit` eksplisit file kredensial ditolak.
+  Hook menulis keputusan dalam JSON dan biasanya keluar
+  dengan status 0.
 
 Perbandingan dengan destructive_command_guard, Guardrails AI,
 caveman, dan headroom — termasuk di mana mereka lebih kuat — ada

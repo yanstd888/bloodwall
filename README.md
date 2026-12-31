@@ -35,7 +35,8 @@ yet (see FAQ).
 > **Unreleased on main** (not in v0.3.4): outbound secret guard,
 > loop-cycle detection, `explain`/`verify`, Blood-manifest scan,
 > the seven session guards below, skill-bundle pinning,
-> persistence-write guard, and `scan --as-consumer`.
+> persistence-write guard, `scan --as-consumer`, and
+> the new-dependency install guard.
 > `bloodwall version` reports `0.3.4`.
 > Building from source needs Blood 0.0.28 and Clang 16+.
 
@@ -215,7 +216,7 @@ Loop detection also catches A-B-A-B oscillation, not just
 identical repeats. `bloodwall explain -- rm -rf src` prints
 the decision, rule kind, and a safer alternative without
 executing anything; `bloodwall verify` runs the built-in
-guard corpus (48 attack + clean cases, including
+guard corpus (54 attack + clean cases, including
 apply_patch/WebFetch/NotebookEdit/unparseable-command and
 persistence-write cases) through the same
 decisions. How this compares with destructive_command_guard,
@@ -274,8 +275,18 @@ base-URL, or sandbox/approval-off content in them is denied,
 as is any persistence write while the lethal trifecta is
 armed. `scan --as-consumer [PATH...]` heuristically compares
 `pub fn` needs against manifest caps per cap and names the
-`allow_ffi` edge. All heuristic, nothing executed.
-Unreleased suite: 190 tests.
+`allow_ffi` edge. A new-dependency install guard asks
+before an agent installs a registry/URL package it named
+(npm/pnpm/yarn/bun/npx, pip/uv/poetry/pdm/pipx, cargo, go,
+gem, composer) or edits dependency declarations in a
+manifest, because hallucinated package names get registered
+by attackers (slopsquatting); frozen/lockfile installs,
+local paths, and packages already in a local lockfile pass,
+and bloodwall has no network to verify existence, so the
+ask is the check. Explicit `git add`/`commit` of a
+credential file is denied. `[guard] install = "off"` in
+user config disables the install ask. All heuristic,
+nothing executed. Unreleased suite: 190 tests.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, agent settings, and Blood packages
