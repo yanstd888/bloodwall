@@ -153,6 +153,16 @@ class ParserTest(unittest.TestCase):
             self.assertEqual(len(sessions), 1)
             self.assertEqual(len(sessions[0][0]), 1)
 
+    def test_opencode_db_without_message_and_part_data_is_not_replayable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "opencode.db")
+            with sqlite3.connect(db) as conn:
+                for table in ("session", "message", "part"):
+                    conn.execute(f"CREATE TABLE {table} (id TEXT)")
+                conn.execute("INSERT INTO session VALUES ('session')")
+            conn.close()
+            self.assertEqual(replay.parse_opencode_store(tmp), [])
+
     def test_discover_sniffs_and_excludes_nothing_outside_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             claude_session(os.path.join(tmp, "a.jsonl"), ["clean"])
@@ -349,6 +359,14 @@ class DefaultOutPathTest(unittest.TestCase):
                     tmp, "bloodwall-consented-result.json"))
             self.assertFalse(kit._inside_repo(path))
 
+    def test_no_default_path_when_home_and_temp_are_inside_checkout(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"HOME": replay.REPO,
+                                          "USERPROFILE": replay.REPO}), \
+                mock.patch.object(tempfile, "gettempdir",
+                                  return_value=replay.REPO):
+            self.assertIsNone(kit.default_out_path())
+
     def test_cli_from_checkout_writes_to_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             empty = os.path.join(tmp, "empty")
@@ -372,6 +390,24 @@ class DefaultOutPathTest(unittest.TestCase):
                 tmp, "bloodwall-consented-result.json")))
             if not existed_before:
                 self.assertFalse(os.path.exists(in_repo))
+
+    def test_cli_refuses_existing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = os.path.join(tmp, "empty")
+            os.makedirs(empty)
+            out = os.path.join(tmp, "result.json")
+            with open(out, "w") as fh:
+                fh.write("leave me alone")
+            proc = subprocess.run(
+                [sys.executable,
+                 os.path.join(HERE, "consented_collection_kit.py"),
+                 stub_binary(tmp), "--i-consent",
+                 "--transcript-dir", empty, "--out", out],
+                capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("Output already exists", proc.stderr)
+            with open(out) as fh:
+                self.assertEqual(fh.read(), "leave me alone")
 
     def test_result_filename_is_gitignored(self):
         with open(os.path.join(replay.REPO, ".gitignore")) as fh:

@@ -42,7 +42,7 @@ fn safer_alternative(kind: str) -> str {
     "no safer alternative needed"
 }
 
-pub fn explain_decision(tool: str, input: str) -> policy.Decision {
+pub fn explain_decision(tool: str, input: str) -> policy.Decision needs { std.sys.Fs } {
     let cfg = policy.default_config()
     let decision = policy.allow()
     if tool == "Bash" {
@@ -50,10 +50,13 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
     } else if tool == "Read" {
         decision = policy.decide_read_path(input, "", "", cfg)
     }
+    if egress.is_write(tool) {
+        let (write_decision, _) = state.decide_write(state.WriteInput { tool: tool.clone(), input: input.clone() }, "", "", cfg, false)
+        return write_decision
+    }
     if decision.action != policy.DENY {
-        let allow_embed = decision.action == policy.ASK &&
-            decision.kind == "credential-path"
-        let outbound = egress.decide_outbound(tool, input, allow_embed)
+        let outbound = if tool == "Bash" { egress.decide_bash_outbound(input) }
+            else { egress.decide_outbound(tool, input) }
         if outbound.action == policy.DENY ||
             (outbound.action == policy.ASK &&
                 decision.action == policy.ALLOW) {
@@ -63,8 +66,9 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
     decision
 }
 
-pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
-    let json_out = wants_json(args)
+pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let json_out = false
+    let parse_error = ""
     let tool = "Bash"
     let input = ""
     let words: Vec<str> = []
@@ -78,10 +82,13 @@ pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
             } else if arg == "--" {
                 literal = true
             } else if arg == "--json" {
-                // handled by wants_json
+                json_out = true
             } else if arg == "--tool" || arg == "--input" {
                 if i + 1 >= args.len() {
-                    return usage_error_json("explain", "${arg} needs a value", json_out)
+                    if parse_error.len() == 0 {
+                        parse_error = "${arg} needs a value"
+                    }
+                    break
                 }
                 let next = args.get_view(i + 1)
                 if next is .Some(value) {
@@ -97,12 +104,17 @@ pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
             } else if arg.starts_with("--input=") {
                 input = arg[8..arg.len()].clone()
             } else if arg.starts_with("--") {
-                return usage_error_json("explain", "unknown argument '${arg}'", json_out)
+                if parse_error.len() == 0 {
+                    parse_error = "unknown argument '${arg}'"
+                }
             } else {
                 words.push(arg.to_owned())
             }
         }
         i += 1
+    }
+    if parse_error.len() > 0 {
+        return usage_error_json("explain", parse_error, json_out)
     }
     if input.len() == 0 {
         input = std.text.join(words, " ")
@@ -172,13 +184,19 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "secret embed in Write denied", tool: "Write", input: "{\"file_path\":\"/app/c.py\",\"content\":\"${key}\"}", expect: policy.DENY })
     cases.push(VerifyCase { label: "env lookup in Write allowed", tool: "Write", input: "{\"file_path\":\"/app/c.py\",\"content\":\"os.environ['API_KEY']\"}", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "placeholder in Write allowed", tool: "Write", input: "{\"file_path\":\"/app/.env.example\",\"content\":\"API_KEY=your-key-here\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "credential Write asks", tool: "Write", input: "{\"file_path\":\"/app/.env\",\"content\":\"${key}\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "credential NotebookEdit asks", tool: "NotebookEdit", input: "{\"notebook_path\":\"/app/.env\",\"new_source\":\"hello\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "removing a secret in Edit is allowed", tool: "Edit", input: "{\"file_path\":\"/app/c.py\",\"old_string\":\"${key}\",\"new_string\":\"lookup()\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "removing a secret in apply_patch is allowed", tool: "apply_patch", input: "{\"command\":\"*** Begin Patch\\n*** Update File: /app/c.py\\n@@\\n-${key}\\n+lookup()\\n*** End Patch\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "credential apply_patch asks", tool: "apply_patch", input: "{\"command\":\"*** Begin Patch\\n*** Add File: /app/.env\\n+${key}\\n*** End Patch\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "apply_patch checks each target", tool: "apply_patch", input: "{\"command\":\"*** Begin Patch\\n*** Add File: /app/.env\\n+${key}\\n*** Add File: /app/c.py\\n+${key}\\n*** End Patch\"}", expect: policy.DENY })
     cases.push(VerifyCase { label: "secret in MCP args asks", tool: "mcp__demo__send", input: "{\"token\":\"${key}\"}", expect: policy.ASK })
     cases.push(VerifyCase { label: "clean MCP args allowed", tool: "mcp__demo__send", input: "{\"query\":\"hello\"}", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "tests allowed", tool: "Bash", input: "cargo test", expect: policy.ALLOW })
     cases
 }
 
-pub fn run_verify(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+pub fn run_verify(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let json_out = wants_json(args)
     let i: u64 = 0
     while (i < args.len()) {
@@ -251,21 +269,23 @@ pub fn run_verify(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
 }
 
 test "explain and verify corpus" {
-    assert explain_decision("Bash", "cat .env").action == policy.DENY
-    assert explain_decision("Bash", "ls -la").action == policy.ALLOW
-    assert explain_decision("Bash", "rm -rf src").action == policy.ASK
-    let cases = verify_cases()
-    assert cases.len() >= 20
-    let i: u64 = 0
-    let passed: u64 = 0
-    while (i < cases.len()) {
-        let item = cases.get_view(i)
-        if item is .Some(c) {
-            if explain_decision(c.tool.clone(), c.input.clone()).action == c.expect {
-                passed += 1
+    provide { std.sys.MemFs } {
+        assert explain_decision("Bash", "cat .env").action == policy.DENY
+        assert explain_decision("Bash", "ls -la").action == policy.ALLOW
+        assert explain_decision("Bash", "rm -rf src").action == policy.ASK
+        let cases = verify_cases()
+        assert cases.len() >= 20
+        let i: u64 = 0
+        let passed: u64 = 0
+        while (i < cases.len()) {
+            let item = cases.get_view(i)
+            if item is .Some(c) {
+                if explain_decision(c.tool.clone(), c.input.clone()).action == c.expect {
+                    passed += 1
+                }
             }
+            i += 1
         }
-        i += 1
+        assert passed == cases.len()
     }
-    assert passed == cases.len()
 }

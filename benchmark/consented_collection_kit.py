@@ -291,14 +291,20 @@ def default_out_path():
             home, "bloodwall-consented-result.json")
         if not _inside_repo(candidate):
             return os.path.abspath(candidate)
-    return os.path.abspath(os.path.join(
-        tempfile.gettempdir(), "bloodwall-consented-result.json"))
+    try:
+        temp = tempfile.gettempdir()
+    except OSError:
+        return None
+    candidate = os.path.join(temp, "bloodwall-consented-result.json")
+    if not _inside_repo(candidate):
+        return os.path.abspath(candidate)
+    return None
 
 
 def main(argv):
     binary = os.path.abspath("./bloodwall")
     transcript_dir = None
-    out_path = default_out_path()
+    out_path = None
     consent = False
     assume_clean = False
     args = list(argv[1:])
@@ -342,6 +348,12 @@ def main(argv):
         print("Re-run with --i-consent to replay locally and "
               "produce the aggregates-only JSON.")
         return 0
+    if out_path is None:
+        out_path = default_out_path()
+        if out_path is None:
+            print("No default output path outside the checkout; "
+                  "specify --out FILE.", file=sys.stderr)
+            return 2
     try:
         result = collect(binary, transcript_dir, assume_clean)
     except ValueError as exc:
@@ -363,8 +375,19 @@ def main(argv):
                 "the check labels only, not the output.",
               file=sys.stderr)
         return 3
-    with open(out_path, "w") as fh:
-        fh.write(serialised)
+    try:
+        # Exclusive creation rejects existing files and symlinks, even
+        # in a shared directory. Use owner-only permissions on POSIX.
+        with open(out_path, "x", encoding="utf-8",
+                  opener=lambda path, flags: os.open(path, flags, 0o600)) as fh:
+            fh.write(serialised)
+    except FileExistsError:
+        print("Output already exists; specify a new --out FILE.",
+              file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"Could not write result: {exc}", file=sys.stderr)
+        return 2
     fp = result["injection_fp"]
     print(json.dumps({
         "eligible_sessions": result["eligible_sessions"],

@@ -450,6 +450,12 @@ def _opencode_sessions_from_db(db):
             if not {"session", "message", "part"} <= tables:
                 return {}
 
+            for table in ("message", "part"):
+                columns = {row[1] for row in conn.execute(
+                    f"PRAGMA table_info({table})")}
+                if "data" not in columns:
+                    return {}
+
             def rows(table, query):
                 records = {}
                 cursor = conn.execute(query)

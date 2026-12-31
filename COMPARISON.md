@@ -9,7 +9,7 @@ projects' own README/docs unless marked otherwise.
 |---|---|---|---|---|---|
 | Layer | Agent hook (Pre/PostToolUse) | Agent hook (PreToolUse) | Python app framework wrapping LLM calls | Skill + local proxy | Library / proxy / MCP server |
 | Main job | Secret redaction, credential guard, destructive ask, MCP/skill scan + hash-pin, loop/budget brake | Block destructive shell/git/filesystem commands | Validate LLM input/output with installable validators; structured generation | Shorter agent replies + trimmed input | Compress tool output/logs/files before the model |
-| Secret handling | Redacts tool output before the model reads it; denies credential reads; denies literal-secret embed in writes and egress via network commands; asks on secret in web/MCP args | Not its stated job (command danger, not secret flow) | Detect-secrets/PII validators exist for app text; no agent tool-output redaction | No | No (compression only) |
+| Secret handling | Redacts tool output before the model reads it where the host allows replacement. On Cursor, only MCP output is replaced; shell and Read/Grep output can only be flagged, and file reads containing secrets are denied. Denies credential reads and literal secrets in ordinary file tool writes and recognized network commands; asks on credential file writes, shell redirection or `tee` writes carrying secrets, and secrets in web/MCP arguments | Not its stated job (command danger, not secret flow) | Detect-secrets/PII validators exist for app text; no agent tool-output redaction | No | No (compression only) |
 | Destructive commands | Ask tier: recursive delete, force-push, kubectl delete, terraform destroy, cloud deletes, SQL drops, download-to-shell | **Stronger**: 50+ security packs (DB, k8s, Docker, cloud, Terraform), heredoc/inline-script scanning, explain + test modes, CI scan | No | No | No |
 | Agents covered | Claude Code native; OpenCode + Codex adapters runtime-verified; Cursor prototype mock-verified | **Broader**: Claude Code, Codex, Gemini, Copilot, Cursor, Hermes, Grok, others per its README | Any Python app; not an agent hook | 30+ agents per its README | wrap: claude/codex/cursor/aider/opencode and more |
 | Token saving | No compression claim. Opt-in reversible dedup of exact-repeat blocks, measured on synthetic corpus, off by default; honest cost report from your dated prices | No | No (reask can cost more) | **Real but smaller than headline**: own eval 3% median vs "answer concisely" control; 65% is output-only vs verbose default | **Real compression**: own benchmarks 60–95% on JSON, ~20% coding-agent claim; median production compression 4.8% in its telemetry write-up |
@@ -29,8 +29,13 @@ GitHub snapshots cited in BENCHMARK-adjacent research,
 ## Where bloodwall is actually ahead
 
 - **Secret flow, both directions.** None of the four redacts
-  tool output before the model reads it *and* blocks the
-  agent writing/sending a literal secret back out. dcg guards
+  tool output before the model reads it *and* guards against the
+  agent writing or sending a literal secret back out. Bloodwall
+  denies literal secrets in ordinary file tool writes and recognized
+  network commands. It asks before credential file writes, Bash
+  redirection or `tee` writes carrying a secret, and WebFetch or MCP
+  calls that carry a secret. Network recognition uses a fixed program
+  list and a `://` heuristic. dcg guards
   command danger; Guardrails validates app text; caveman and
   headroom shrink tokens.
 - **No-network as a capability fact**, not a setting: the

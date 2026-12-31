@@ -100,8 +100,11 @@ The default output is `~/bloodwall-consented-result.json` in
 your home directory — deliberately outside the checkout (the
 commands above run from the repo root), so it cannot be
 committed by accident; if home itself is inside the checkout,
-the system temp directory is used instead. The filename is
-also gitignored as a backstop. `--out FILE` overrides it.
+the system temp directory is used if the result path resolves outside
+the checkout. If neither location qualifies, specify `--out FILE`.
+The kit creates a new file and refuses to overwrite existing files or
+follow a symlink at the output filename. The default filename is
+also gitignored as a backstop.
 
 ## Privacy self-check and review checklist
 
