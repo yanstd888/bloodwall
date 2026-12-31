@@ -45,6 +45,16 @@ fn safer_alternative(kind: str) -> str {
     if kind == "loop" {
         return "change the approach; identical or oscillating calls without a changed result are stopped"
     }
+    if kind == "unparseable" {
+        return "simplify the command (close quotes, split it into plain steps) so it can be checked, or confirm it interactively"
+    }
+    if kind == "lethal-trifecta" || kind == "trifecta" {
+        return "start a fresh session for the outbound call, or send only data that did not come from private reads in this session"
+    }
+    if kind == "budget" || kind == "budget-stop" || kind == "budget-warn" ||
+        kind == "session-budget" {
+        return "raise budget.session_cap_tokens/session_cap_usd in your own ~/.bloodwall/config.toml, or start a new session"
+    }
     "no safer alternative needed"
 }
 
@@ -103,10 +113,9 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
                     "bloodwall: writing to a credential file (${policy.basename(path)}). Confirm before modifying it.")
             } else {
                 decision = read_decision
-                
-    
-    }
-    }} else if tool == "Grep" || tool == "Glob" {
+            }
+        }
+    } else if tool == "Grep" || tool == "Glob" {
         let candidates = guard2.search_path_candidates(tool, input)
         let i: u64 = 0
         while (i < candidates.len()) {
@@ -156,10 +165,10 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
         decision = guard2.prompt_decision(input)
     }
     if decision.action != policy.DENY {
-        let _allow_embed = decision.action == policy.ASK &&
+        let allow_embed = decision.action == policy.ASK &&
             decision.kind == "credential-path"
         let outbound = egress.decide_outbound(tool, input)
-        if outbound.action == policy.DENY ||
+        if (outbound.action == policy.DENY && allow_embed == false) ||
             (outbound.action == policy.ASK &&
                 decision.action == policy.ALLOW) {
             decision = outbound
@@ -168,6 +177,19 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
     decision
 }
 
+// explain is pure-policy only: stateful guards and the user's
+// config are NOT evaluated, and the output must say so instead
+// of implying the hook would decide identically in session.
+pub fn explain_disclosure() -> str {
+    "stateful guards not evaluated (loop, budget, lethal-trifecta, snapshot) and config not read (~/.bloodwall/config.toml, .bloodwall.toml allow_paths/valves); decision uses default config pure policy only"
+}
+
+pub fn explain_known_tool(tool: str) -> bool {
+    tool == "Bash" || tool == "Read" || tool == "Write" ||
+        tool == "Edit" || tool == "NotebookEdit" || tool == "Grep" ||
+        tool == "Glob" || tool == "WebFetch" || tool == "apply_patch" ||
+        tool == "UserPromptSubmit" || tool.starts_with("mcp__")
+}
 
 pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     let json_out = wants_json(args)
@@ -225,8 +247,12 @@ pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
         "no bloodwall rule matched; the normal agent permission flow still applies"
     }
     let safer = safer_alternative(decision.kind)
+    let warning = ""
+    if explain_known_tool(tool) == false {
+        warning = "unknown tool '${tool}': no tool-specific rule applied, only the outbound literal-secret check ran"
+    }
     if json_out {
-        let out = "{\"ok\":true,\"command\":\"explain\",\"tool\":\"${hook.json_escape(tool)}\",\"decision\":\"${verdict}\",\"kind\":\"${hook.json_escape(kind)}\",\"reason\":\"${hook.json_escape(reason)}\",\"safer_alternative\":\"${hook.json_escape(safer)}\"}\n"
+        let out = "{\"ok\":true,\"command\":\"explain\",\"tool\":\"${hook.json_escape(tool)}\",\"decision\":\"${verdict}\",\"kind\":\"${hook.json_escape(kind)}\",\"reason\":\"${hook.json_escape(reason)}\",\"safer_alternative\":\"${hook.json_escape(safer)}\",\"warning\":\"${hook.json_escape(warning)}\",\"config_evaluated\":false,\"not_evaluated\":[\"loop\",\"budget\",\"lethal-trifecta\",\"snapshot\",\"config\"],\"disclosure\":\"${hook.json_escape(explain_disclosure())}\"}\n"
         let written = try std.sys.Stdio.write_out(out)
         if written is .Ok(_) {
             if decision.action == policy.ALLOW {
@@ -237,6 +263,10 @@ pub fn run_explain(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
         return 1
     }
     let text = "decision: ${verdict}\nkind: ${kind}\nreason: ${reason}\nsafer: ${safer}\n"
+    if warning.len() > 0 {
+        text = "${text}warning: ${warning}\n"
+    }
+    text = "${text}note: ${explain_disclosure()}\n"
     let written = try std.sys.Stdio.write_out(text)
     if written is .Ok(_) {
         if decision.action == policy.ALLOW {
@@ -294,6 +324,15 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "glob source allowed", tool: "Glob", input: "{\"pattern\":\"src/**/*.py\"}", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "prompt secret denied", tool: "UserPromptSubmit", input: "use this key ${key} please", expect: policy.DENY })
     cases.push(VerifyCase { label: "prompt clean allowed", tool: "UserPromptSubmit", input: "refactor this function", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "apply_patch credential asks", tool: "apply_patch", input: "*** Begin Patch\n*** Update File: /app/.env\n@@\n-a\n+b\n*** End Patch", expect: policy.ASK })
+    cases.push(VerifyCase { label: "apply_patch source allowed", tool: "apply_patch", input: "*** Begin Patch\n*** Update File: /app/src/main.py\n@@\n-a\n+b\n*** End Patch", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "apply_patch secret embed denied", tool: "apply_patch", input: "*** Begin Patch\n*** Add File: /app/c.py\n+${key}\n*** End Patch", expect: policy.DENY })
+    cases.push(VerifyCase { label: "webfetch secret asks", tool: "WebFetch", input: "{\"url\":\"https://example.com/?k=${key}\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "webfetch clean allowed", tool: "WebFetch", input: "{\"url\":\"https://example.com/docs\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "notebookedit credential asks", tool: "NotebookEdit", input: "{\"notebook_path\":\"/app/.env\",\"new_source\":\"x\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "notebookedit clean allowed", tool: "NotebookEdit", input: "{\"notebook_path\":\"/app/nb.ipynb\",\"new_source\":\"x = 1\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "notebookedit secret embed denied", tool: "NotebookEdit", input: "{\"notebook_path\":\"/app/nb.ipynb\",\"new_source\":\"${key}\"}", expect: policy.DENY })
+    cases.push(VerifyCase { label: "unparseable command asks", tool: "Bash", input: "cat 'unterminated", expect: policy.ASK })
     cases
 }
 
@@ -374,7 +413,7 @@ test "explain and verify corpus" {
     assert explain_decision("Bash", "ls -la").action == policy.ALLOW
     assert explain_decision("Bash", "rm -rf src").action == policy.ASK
     let cases = verify_cases()
-    assert cases.len() >= 33
+    assert cases.len() >= 42
     let i: u64 = 0
     let passed: u64 = 0
     while (i < cases.len()) {
@@ -387,4 +426,13 @@ test "explain and verify corpus" {
         i += 1
     }
     assert passed == cases.len()
+    assert explain_disclosure().contains("not evaluated")
+    assert explain_disclosure().contains("config not read")
+    assert explain_known_tool("WebFetch")
+    assert explain_known_tool("mcp__demo__send")
+    assert explain_known_tool("Frobnicate") == false
+    assert safer_alternative("unparseable").contains("simplify")
+    assert safer_alternative("lethal-trifecta").contains("fresh session")
+    assert safer_alternative("budget-stop").contains("session_cap")
+    assert explain_decision("Bash", "cat 'unterminated").kind == "unparseable"
 }

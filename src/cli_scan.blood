@@ -9,6 +9,8 @@ pub struct ScanArgs {
     pub accept_pins: bool
     pub cap_diff: bool
     pub caps_json: bool
+    pub false_green: bool
+    pub ci: bool
     pub paths: Vec<str>
 }
 
@@ -17,6 +19,8 @@ pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
     let accept_pins = false
     let cap_diff = false
     let caps_json = false
+    let false_green = false
+    let ci = false
     let pin_seen = false
     let paths: Vec<str> = []
     let after_terminator = false
@@ -30,42 +34,52 @@ pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
                 after_terminator = true
             } else if arg == "--json" {
                 if json_out {
-                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
                 }
                 json_out = true
             } else if arg == "--cap-diff" {
                 if cap_diff {
-                    return ScanArgs { problem: "duplicate flag --cap-diff", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --cap-diff", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
                 }
                 cap_diff = true
             } else if arg == "--caps-json" {
                 if caps_json {
-                    return ScanArgs { problem: "duplicate flag --caps-json", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --caps-json", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
                 }
                 caps_json = true
+            } else if arg == "--false-green" {
+                if false_green {
+                    return ScanArgs { problem: "duplicate flag --false-green", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                }
+                false_green = true
+            } else if arg == "--ci" {
+                if ci {
+                    return ScanArgs { problem: "duplicate flag --ci", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                }
+                ci = true
             } else if arg == "--pin" || arg == "--accept-pins" {
                 if pin_seen {
-                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, paths: paths }
+                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
                 }
                 pin_seen = true
                 accept_pins = true
-            } else if arg.starts_with("--json=") || arg.starts_with("--accept-pins=") || arg.starts_with("--pin=") || arg.starts_with("--cap-diff=") || arg.starts_with("--caps-json=") {
+            } else if arg.starts_with("--json=") || arg.starts_with("--accept-pins=") || arg.starts_with("--pin=") || arg.starts_with("--cap-diff=") || arg.starts_with("--caps-json=") || arg.starts_with("--false-green=") || arg.starts_with("--ci=") {
                 let eq = try arg.find("=")
                 let at: u64 = 0
                 if eq is .Ok(pos) {
                     at = pos
                 }
                 let name = arg[0..at].clone()
-                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, paths: paths }
+                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
             } else if arg.starts_with("-") && arg != "-" {
-                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, paths: paths }
+                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
             } else {
                 paths.push(arg.to_owned())
             }
         }
         i += 1
     }
-    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, paths: paths }
+    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
 }
 
 fn cap_list_json(caps: Vec<str>) -> str {
@@ -215,6 +229,16 @@ pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         return usage_error_json("scan", parsed.problem, parsed.json_out || parsed.caps_json || wants_json(args))
     }
 
+    if parsed.false_green || parsed.ci {
+        if parsed.cap_diff || parsed.caps_json || parsed.accept_pins ||
+            (parsed.false_green && parsed.ci) {
+            return usage_error_json("scan", "scan --false-green and --ci are standalone audits (no --cap-diff/--caps-json/--accept-pins, and not both at once)", parsed.json_out)
+        }
+        if parsed.false_green {
+            return run_audit_scan(parsed, "false-green")
+        }
+        return run_audit_scan(parsed, "ci")
+    }
     if parsed.caps_json {
         if parsed.cap_diff || parsed.accept_pins {
             return usage_error_json("scan", "scan --caps-json takes manifest paths only (no --cap-diff/--accept-pins)", true)
@@ -295,7 +319,7 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
     let scan_skipped: u64 = 0
     if paths.len() == 0 {
         let home = state.user_home()
-        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json", "package.blood", "workspace.blood"]
+        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".claude/settings.json", "package.blood", "workspace.blood"]
         if home.len() > 0 {
             candidates.push("${home}/.claude/settings.json")
         }
@@ -818,3 +842,224 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
     error_exit("scan", "scan: could not write output", false)
 }
 
+
+// scan --false-green / --ci: heuristic static audits. No state,
+// no pins, nothing written (same contract as --caps-json).
+// Exit 1 on medium+ findings or when nothing was scanned (an
+// empty audit is not a clean result), 2 on usage/read errors.
+fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let json_out = parsed.json_out
+    let roots: Vec<str> = []
+    if parsed.paths.len() == 0 {
+        if mode == "ci" {
+            roots.push(".github/workflows")
+        } else {
+            roots.push(".")
+        }
+    } else {
+        let i: u64 = 0
+        while (i < parsed.paths.len()) {
+            let item = parsed.paths.get_view(i)
+            if item is .Some(path) {
+                roots.push(path.to_owned())
+            }
+            i += 1
+        }
+    }
+    let candidates: Vec<str> = []
+    let skipped: u64 = 0
+    let r: u64 = 0
+    while (r < roots.len()) {
+        let root_opt = roots.get_view(r)
+        if root_opt is .Some(root) {
+            if is_dir(root.to_owned()) && state.is_symlink(root.to_owned()) == false {
+                let dir = root.to_owned()
+                let max_depth: u64 = 8
+                if mode == "ci" {
+                    max_depth = 2
+                    // A repo root means its workflows directory.
+                    if is_dir("${dir}/.github/workflows") {
+                        dir = "${dir}/.github/workflows"
+                    }
+                }
+                let (grown, skipped_here) = collect_audit_files(dir, 0, max_depth, mode, move candidates)
+                candidates = grown
+                skipped += skipped_here
+            } else if state.read_lossy(root.to_owned()) is .Some(_) {
+                candidates.push(root.to_owned())
+            } else {
+                return error_exit("scan", "scan: cannot read '${root}' for --${mode}", json_out)
+            }
+        }
+        r += 1
+    }
+    let scanned: Vec<str> = []
+    let findings: Vec<scan.Finding> = []
+    let notes: Vec<str> = []
+    let unclaimed: u64 = 0
+    let c: u64 = 0
+    while (c < candidates.len()) {
+        let cand_opt = candidates.get_view(c)
+        if cand_opt is .Some(path) {
+            if contains_str(scanned, path.to_owned()) == false {
+                let read = state.read_lossy(path.to_owned()); if read is .None { return error_exit("scan", "scan: cannot read '${path}' for --${mode}", json_out)}
+                if read is .Some(lossy) {
+                    let relevant = mode == "ci" ||
+                        scan.false_green_relevant(path.to_owned(), lossy.text)
+                    if relevant {
+                        scanned.push(path.to_owned())
+                        let file_findings = if mode == "ci" {
+                            scan.assess_ci(path.to_owned(), lossy.text)
+                        } else {
+                            scan.assess_false_green(path.to_owned(), lossy.text)
+                        }
+                        let k: u64 = 0
+                        while (k < file_findings.len()) {
+                            let item = file_findings.get_view(k)
+                            if item is .Some(finding) {
+                                // A sibling package.blood claims
+                                // the file for its own package
+                                // (e.g. proto/): not unclaimed.
+                                let claimed_by_sibling = finding.kind ==
+                                    "false-green-unclaimed-blood-tests" &&
+                                    state.read_opt("${parent_dir_of(path.to_owned())}/package.blood") is .Some(_)
+                                if claimed_by_sibling {
+                                    k += 1
+                                    continue
+                                }
+                                if finding.kind == "false-green-unclaimed-blood-tests" {
+                                    unclaimed += 1
+                                }
+                                findings.push(scan.Finding {
+                                    severity: finding.severity,
+                                    kind: finding.kind.clone(),
+                                    source: finding.source.clone(),
+                                    detail: finding.detail.clone(),
+                                })
+                            }
+                            k += 1
+                        }
+                    }
+                }
+            }
+        }
+        c += 1
+    }
+    if mode == "false-green" {
+        notes.push("coverage: recursive to depth 8, skipping .git/node_modules/target/dist/vendor/.venv; only test-named files and .blood files with test blocks are assessed")
+        if unclaimed > 1 {
+            notes.push("batch: ${unclaimed} .blood files carry test blocks outside src/ (unclaimed batch); verify the package entry claims them or blood test never runs them")
+        }
+    } else {
+        notes.push("coverage: .yml/.yaml under the given path (a repo root means .github/workflows), depth 2")
+    }
+    if skipped > 0 {
+        notes.push("warning: ${skipped} directorie(s) not descended (depth limit, symlinked, or excluded name); scan them explicitly to cover them")
+    }
+    if scanned.len() == 0 {
+        notes.push("nothing scanned: no target files were found, so this is not a clean result")
+    }
+    let high: u64 = 0
+    let medium: u64 = 0
+    let low_count: u64 = 0
+    let fi: u64 = 0
+    while (fi < findings.len()) {
+        let item = findings.get_view(fi)
+        if item is .Some(finding) {
+            if finding.severity == scan.HIGH {
+                high += 1
+            } else if finding.severity == scan.MEDIUM {
+                medium += 1
+            } else {
+                low_count += 1
+            }
+        }
+        fi += 1
+    }
+    let label = if mode == "ci" {
+        "heuristic static lint of GitHub Actions workflows; not a workflow parser, verify flagged lines in context"
+    } else {
+        "heuristic static audit of test weakening; not a test runner, verify flagged lines in context"
+    }
+    let ok = high + medium == 0 && scanned.len() > 0
+    if json_out {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":${ok},\"command\":\"scan\",\"mode\":\"${mode}\",\"heuristic\":true,\"label\":\"${label}\",\"scanned\":[")
+        let sidx: u64 = 0
+        while (sidx < scanned.len()) {
+            let item = scanned.get_view(sidx)
+            if item is .Some(path) {
+                if sidx > 0 { out.push_str(",") }
+                out.push_str("\"${hook.json_escape(path.to_owned())}\"")
+            }
+            sidx += 1
+        }
+        out.push_str("],\"findings\":[")
+        let fj: u64 = 0
+        while (fj < findings.len()) {
+            let item = findings.get_view(fj)
+            if item is .Some(finding) {
+                if fj > 0 { out.push_str(",") }
+                out.push_str("{\"severity\":\"${scan.severity_name(finding.severity)}\",\"kind\":\"${hook.json_escape(finding.kind.clone())}\",\"source\":\"${hook.json_escape(finding.source.clone())}\",\"detail\":\"${hook.json_escape(finding.detail.clone())}\"}")
+            }
+            fj += 1
+        }
+        out.push_str("],\"notes\":[")
+        let n: u64 = 0
+        while (n < notes.len()) {
+            let item = notes.get_view(n)
+            if item is .Some(note) {
+                if n > 0 { out.push_str(",") }
+                out.push_str("\"${hook.json_escape(note.to_owned())}\"")
+            }
+            n += 1
+        }
+        out.push_str("],\"nothing_scanned\":${scanned.len() == 0},\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n")
+        let rendered = try out.to_str()
+        if rendered is .Ok(text) {
+            let written = try std.sys.Stdio.write_out(text)
+            if written is .Ok(_) {
+                if ok { return 0 }
+                return 1
+            }
+        }
+        return error_exit("scan", "scan: could not write output", true)
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodwall scan --${mode} (heuristic): ${scanned.len()} file(s) scanned\n")
+    out.push_str("note: ${label}\n")
+    let sidx: u64 = 0
+    while (sidx < scanned.len()) {
+        let item = scanned.get_view(sidx)
+        if item is .Some(path) {
+            out.push_str("  scanned ${path}\n")
+        }
+        sidx += 1
+    }
+    let fj: u64 = 0
+    while (fj < findings.len()) {
+        let item = findings.get_view(fj)
+        if item is .Some(finding) {
+            out.push_str("[${scan.severity_name(finding.severity)}] ${finding.kind} ${finding.source}: ${finding.detail}\n")
+        }
+        fj += 1
+    }
+    let n: u64 = 0
+    while (n < notes.len()) {
+        let item = notes.get_view(n)
+        if item is .Some(note) {
+            out.push_str("note: ${note}\n")
+        }
+        n += 1
+    }
+    out.push_str("summary: ${high} high, ${medium} medium, ${low_count} low\n")
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            if ok { return 0 }
+            return 1
+        }
+    }
+    error_exit("scan", "scan: could not write output", false)
+}

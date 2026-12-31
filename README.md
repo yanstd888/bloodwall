@@ -214,7 +214,8 @@ Loop detection also catches A-B-A-B oscillation, not just
 identical repeats. `bloodwall explain -- rm -rf src` prints
 the decision, rule kind, and a safer alternative without
 executing anything; `bloodwall verify` runs the built-in
-guard corpus (20 attack + clean cases) through the same
+guard corpus (42 attack + clean cases, including
+apply_patch/WebFetch/NotebookEdit/unparseable-command cases) through the same
 decisions. How this compares with destructive_command_guard,
 Guardrails AI, caveman, and headroom — including where they
 are stronger — is in [COMPARISON.md](COMPARISON.md).
@@ -232,7 +233,32 @@ before it lands in a transcript. `blood pkg add` and
 central registry. `bloodwall scan --cap-diff OLD NEW` lists
 capabilities a manifest update adds; `doctor` checks the
 manifest toolchain pin. MCP scan also joins tool descriptions (split-payload scan)
-to catch instruction phrases split across them.
+to catch instruction phrases split across them. Instruction
+files (AGENTS/CLAUDE/GEMINI/cursor rules/agent settings) get
+an integrity audit in the same scan: hidden unicode (bidi/tag/
+zero-width), sandbox/approval disabling, base-URL redirection
+away from official endpoints, and dangerous hook/MCP shapes.
+`scan --false-green [PATH...]` is a heuristic static audit of
+test weakening (test files without tests or assertions,
+skip/xfail/todo, `exit(0)` in tests, unclaimed `.blood` test
+batches outside `src/`, tautological assertions) and
+`scan --ci [PATH...]` a heuristic GitHub Actions lint
+(`pull_request_target`/`workflow_run` checking out PR code,
+event title/body/head_ref interpolated into `run:`,
+`permissions: write-all`, actions pinned to tags/branches
+instead of full SHAs, `secrets: inherit`, stale Blood cache
+paths, toolchain cache/download without pin/checksum). Both
+are labelled heuristic, write no pins or state, support
+`--json`, and exit 1 on medium-or-higher findings or when
+nothing was scanned. `doctor` now also validates the
+UserPromptSubmit hook binary, flags unknown config
+keys/sections, reads the project `.bloodwall.toml`
+(tighten-only; ignored keys named), and reports dedup-store
+status (mode, blocks, bytes, hash verification). `explain`
+states that stateful guards (loop/budget/trifecta/snapshot)
+and config are not evaluated, and warns on unknown tools.
+Shell completions (bash/zsh/fish/powershell) cover the same
+flags. Unreleased suite: 181 tests.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, agent settings, and Blood packages

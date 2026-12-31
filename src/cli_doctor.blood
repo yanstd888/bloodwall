@@ -8,6 +8,16 @@ namespace bloodwall
 // that silently disable a guard are problems, not preferences
 // doctor blesses. Comment lines never count.
 pub fn config_problems(text: str) -> Vec<str> {
+    config_problems_scoped(text, false)
+}
+
+// project=true is .bloodwall.toml: the merge is tighten-only,
+// so values that would weaken the user config (guard off,
+// injection off, allow_paths, ...) are ignored there rather
+// than effective; doctor reports them as ignored, not as
+// problems. Malformed lines, bad values, and unknown keys are
+// problems in either scope.
+pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
     let problems: Vec<str> = []
     let lines = text.lines()
     let i: u64 = 0
@@ -19,6 +29,13 @@ pub fn config_problems(text: str) -> Vec<str> {
                 if line.byte(0) == 91 {
                     if line.ends_with("]") == false {
                         problems.push("config line ${i + 1}: malformed section header")
+                    } else {
+                        let section = line[1..line.len() - 1].trim()
+                        if section != "budget" && section != "report" &&
+                            section != "loop" && section != "hook" &&
+                            section != "state" && section != "guard" {
+                            problems.push("config line ${i + 1}: unknown config section [${section}] (ignored at runtime; typo?)")
+                        }
                     }
                 } else {
                     let eq = try line.find("=")
@@ -35,10 +52,10 @@ pub fn config_problems(text: str) -> Vec<str> {
                             if parsed is .None {
                                 problems.push("config line ${i + 1}: ${key} must be a non-negative integer")
                             } else if parsed is .Some(n) {
-                                if key == "max_identical_calls" && n == 0 {
+                                if key == "max_identical_calls" && n == 0 && project == false {
                                     problems.push("config line ${i + 1}: max_identical_calls = 0 disables the loop guard")
                                 }
-                                if key == "warn_at_percent" && n > 100 {
+                                if key == "warn_at_percent" && n > 100 && project == false {
                                     problems.push("config line ${i + 1}: warn_at_percent = ${n} is over 100; the budget warning can never fire")
                                 }
                             }
@@ -66,7 +83,7 @@ pub fn config_problems(text: str) -> Vec<str> {
                         } else if key == "allow_paths" {
                             if value.starts_with("[") == false {
                                 problems.push("config line ${i + 1}: allow_paths must be a list")
-                            } else if allow_paths_broad(value) {
+                            } else if allow_paths_broad(value) && project == false {
                                 problems.push("config line ${i + 1}: allow_paths contains a broad entry (/, ~, *, or a home/root directory) that un-denies credential paths wholesale")
                             }
                         } else if key == "injection_mode" {
@@ -76,16 +93,12 @@ pub fn config_problems(text: str) -> Vec<str> {
                             // blessing it as a preference. "wrap"
                             // (spotlight markers) tightens flag and
                             // is not a problem.
-                            if bare == "\"off\"" || bare == "'off'" {
+                            if (bare == "\"off\"" || bare == "'off'") && project == false {
                                 problems.push("config line ${i + 1}: injection_mode = \"off\" disables injection flagging of tool output (weakening)")
                             } else if bare != "\"flag\"" && bare != "'flag'" &&
-                                bare != "\"wrap\"" && bare != "'wrap'" {
-                                problems.push("config line ${i + 1}: injection_mode must be \"flag\", \"wrap\", or \"off\"")
-                            }
-                        } else if key == "dedup_mode" {
-                            if bare != "\"on\"" && bare != "'on'" &&
+                                bare != "\"wrap\"" && bare != "'wrap'" &&
                                 bare != "\"off\"" && bare != "'off'" {
-                                problems.push("config line ${i + 1}: dedup_mode must be \"on\" or \"off\"")
+                                problems.push("config line ${i + 1}: injection_mode must be \"flag\", \"wrap\", or \"off\"")
                             }
                         } else if key == "dedup_mode" {
                             if bare != "\"on\"" && bare != "'on'" &&
@@ -96,19 +109,25 @@ pub fn config_problems(text: str) -> Vec<str> {
                             key == "outbound" || key == "guard_outbound" ||
                             key == "snapshot" || key == "guard_snapshot" ||
                             key == "prompt" || key == "guard_prompt" {
-                            if bare == "\"off\"" || bare == "'off'" || bare == "false" {
+                            if (bare == "\"off\"" || bare == "'off'" || bare == "false") && project == false {
                                 problems.push("config line ${i + 1}: guard ${key} = \"off\" disables that guard (weakening; user config only, project config cannot turn it off)")
-                            } else if bare != "\"on\"" && bare != "'on'" && bare != "true" {
+                            } else if bare != "\"on\"" && bare != "'on'" && bare != "true" &&
+                                bare != "\"off\"" && bare != "'off'" && bare != "false" {
                                 problems.push("config line ${i + 1}: guard ${key} must be \"on\" or \"off\"")
                             }
                         } else if key == "disable_tier_a" {
-                            if bare == "true" {
+                            if bare == "true" && project == false {
                                 problems.push("config line ${i + 1}: disable_tier_a = true would weaken Tier A provider-key redaction")
                             }
                         } else if key == "tier_a" {
-                            if bare == "false" {
+                            if bare == "false" && project == false {
                                 problems.push("config line ${i + 1}: tier_a = false would weaken Tier A provider-key redaction")
                             }
+                        } else {
+                            // Unknown keys are silently ignored by
+                            // parse_config; a typo'd guard key
+                            // would look set while doing nothing.
+                            problems.push("config line ${i + 1}: unknown config key '${key}' (ignored at runtime; typo?)")
                         }
                     }
                 }
@@ -152,6 +171,80 @@ pub fn local_settings_path(settings: str) -> str {
     "${settings}.local.json"
 }
 
+
+// True when a config text sets key at line start (comments
+// excluded), for doctor's ignored-from-project warnings.
+pub fn config_sets_key(text: str, key: str) -> bool {
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let raw = lines.get_view(i)
+        if raw is .Some(line_raw) {
+            let line = line_raw.trim()
+            if line.starts_with(key) {
+                let rest = line[key.len()..line.len()].trim()
+                if rest.starts_with("=") {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Validate one installed hook command's binary: relative path,
+// missing/non-file/non-executable target, symlink target, or
+// bare name not on PATH. Returns (problem, ok_line); exactly
+// one is non-empty. Used for PreToolUse, PostToolUse, and
+// UserPromptSubmit so no event's binary goes unchecked.
+fn hook_binary_check(command: str, label: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let bin_path = command.clone()
+    if bin_path.ends_with(" hook") {
+        bin_path = bin_path[0..bin_path.len() - 5].clone()
+    }
+    if bin_path.starts_with("\"") && bin_path.ends_with("\"") && bin_path.len() > 2 {
+        bin_path = bin_path[1..bin_path.len() - 1].clone()
+    }
+    if command_is_relative(command) {
+        return ("${label} command is a relative path: ${command} (resolved against each session cwd; re-run init to pin an absolute path)", "")
+    }
+    if bin_path.contains("/") || bin_path.contains("\\") {
+        let info = state.path_info(bin_path)
+        // Windows has no exec bit; a .exe file is executable
+        // by extension.
+        if info.kind == "file" && (has_exec_bit(info.mode) || bin_path.ends_with(".exe")) {
+            return ("", "${label} binary exists and is executable: ${bin_path}")
+        }
+        if info.kind == "symlink" {
+            let target_ok = false
+            let resolved = try std.sys.Fs.resolve(bin_path)
+            if resolved is .Ok(target) {
+                let tinfo = state.path_info(target)
+                if tinfo.kind == "file" && (has_exec_bit(tinfo.mode) || target.ends_with(".exe")) {
+                    target_ok = true
+                }
+            }
+            if target_ok {
+                return ("", "${label} binary is a symlink to an executable file: ${bin_path}")
+            }
+            return ("${label} binary symlink target missing, not a file, or not executable: ${bin_path}", "")
+        }
+        if info.kind == "dir" {
+            return ("${label} binary path is a directory: ${bin_path}", "")
+        }
+        if info.kind == "file" {
+            return ("${label} binary is not executable: ${bin_path} (chmod +x it or re-run init)", "")
+        }
+        return ("${label} binary not found: ${bin_path} (re-run init from the installed binary)", "")
+    }
+    let found = path_lookup(bin_path)
+    if found.len() > 0 {
+        return ("", "${label} command found on PATH: ${found}")
+    }
+    ("${label} command '${bin_path}' was not found on PATH; Claude Code cannot run it (install bloodwall on PATH or re-run init from the download directory)", "")
+}
+
 pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let prep = prepare_args(args, ["--json"], [])
     if prep.problem.len() > 0 {
@@ -180,7 +273,7 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 let read = state.read_state(path)
                 if read.status == "ok" {
                     let st = install.hook_status(read.text)
-                    if st.parse_ok && st.pre + st.post > 0 {
+                    if st.parse_ok && st.pre + st.post + st.prompt > 0 {
                         any_hook = true
                     }
                 }
@@ -223,58 +316,16 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                         problems += 1
                         lines.push("[problem] ${name} hooks: PreToolUse x${st.pre}, PostToolUse x${st.post}, UserPromptSubmit x${st.prompt} in ${path} (expected 1 each; re-run init)")
                     }
-                    let bin = st.command
-                    let bin_path = bin.clone()
-                    if bin_path.ends_with(" hook") {
-                        bin_path = bin_path[0..bin_path.len() - 5].clone()
-                    }
-                    if bin_path.starts_with("\"") && bin_path.ends_with("\"") && bin_path.len() > 2 {
-                        bin_path = bin_path[1..bin_path.len() - 1].clone()
-                    }
-                    if command_is_relative(bin) {
-                        problems += 1
-                        lines.push("[problem] hook command is a relative path: ${bin} (resolved against each session cwd; re-run init to pin an absolute path)")
-                    } else if bin_path.contains("/") || bin_path.contains("\\") {
-                        let info = state.path_info(bin_path)
-                        // Windows has no exec bit; a .exe file is
-                        // executable by extension
-                        if info.kind == "file" && (has_exec_bit(info.mode) || bin_path.ends_with(".exe")) {
-                            lines.push("[ok] hook binary exists and is executable: ${bin_path}")
-                        } else if info.kind == "symlink" {
-                            // Target must be an executable file,
-                            // not merely exist (re-audit 4).
-                            let target_ok = false
-                            let resolved = try std.sys.Fs.resolve(bin_path)
-                            if resolved is .Ok(target) {
-                                let tinfo = state.path_info(target)
-                                if tinfo.kind == "file" && (has_exec_bit(tinfo.mode) || target.ends_with(".exe")) {
-                                    target_ok = true
-                                }
-                            }
-                            if target_ok {
-                                lines.push("[ok] hook binary is a symlink to an executable file: ${bin_path}")
-                            } else {
-                                problems += 1
-                                lines.push("[problem] hook binary symlink target missing, not a file, or not executable: ${bin_path}")
-                            }
-                        } else if info.kind == "dir" {
-                            problems += 1
-                            lines.push("[problem] hook binary path is a directory: ${bin_path}")
-                        } else if info.kind == "file" {
-                            problems += 1
-                            lines.push("[problem] hook binary is not executable: ${bin_path} (chmod +x it or re-run init)")
-                        } else {
-                            problems += 1
-                            lines.push("[problem] hook binary not found: ${bin_path} (re-run init from the installed binary)")
-                        }
+                    let (problem1, ok1) = if st.command.len() > 0 {
+                        hook_binary_check(st.command, "hook")
                     } else {
-                        let found = path_lookup(bin_path)
-                        if found.len() > 0 {
-                            lines.push("[ok] hook command found on PATH: ${found}")
-                        } else {
-                            problems += 1
-                            lines.push("[problem] hook command '${bin_path}' was not found on PATH; Claude Code cannot run it (install bloodwall on PATH or re-run init from the download directory)")
-                        }
+                        ("", "")
+                    }
+                    if problem1.len() > 0 {
+                        problems += 1
+                        lines.push("[problem] ${problem1}")
+                    } else if ok1.len() > 0 {
+                        lines.push("[ok] ${ok1}")
                     }
                 }
                 if st.bad_matcher {
@@ -290,40 +341,27 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     lines.push("[problem] ${name} bloodwall hook has async/once/timeout/shell options that neuter it in ${path}; re-run init")
                 }
                 if st.command2.len() > 0 && st.command2 != st.command {
-                    let bin2 = st.command2.clone()
-                    if bin2.ends_with(" hook") {
-                        bin2 = bin2[0..bin2.len() - 5].clone()
-                    }
-                    if bin2.starts_with("\"") && bin2.ends_with("\"") && bin2.len() > 2 {
-                        bin2 = bin2[1..bin2.len() - 1].clone()
-                    }
-                    if command_is_relative(st.command2) {
+                    let (problem2, _) = hook_binary_check(st.command2, "PostToolUse hook")
+                    if problem2.len() > 0 {
                         problems += 1
-                        lines.push("[problem] PostToolUse hook command is a relative path: ${st.command2} (re-run init to pin an absolute path)")
-                    } else if bin2.contains("/") || bin2.contains("\\") {
-                        // Same exec/type check as PreToolUse:
-                        // a non-executable or FIFO post binary
-                        // means no redaction (re-audit 4).
-                        let info2 = state.path_info(bin2)
-                        let post_ok = false
-                        if info2.kind == "file" && (has_exec_bit(info2.mode) || bin2.ends_with(".exe")) {
-                            post_ok = true
-                        } else if info2.kind == "symlink" {
-                            let resolved2 = try std.sys.Fs.resolve(bin2)
-                            if resolved2 is .Ok(target2) {
-                                let tinfo2 = state.path_info(target2)
-                                if tinfo2.kind == "file" && (has_exec_bit(tinfo2.mode) || target2.ends_with(".exe")) {
-                                    post_ok = true
-                                }
-                            }
-                        }
-                        if post_ok == false {
+                        lines.push("[problem] ${problem2}")
+                    }
+                }
+                if st.command3.len() > 0 {
+                    // UserPromptSubmit binary validated like the
+                    // tool hooks: a prompt hook pointing at a
+                    // missing binary silently stops blocking
+                    // pasted secrets while counts look healthy.
+                    if st.command3 == st.command {
+                        lines.push("[ok] UserPromptSubmit hook uses the validated hook binary: ${st.command3}")
+                    } else {
+                        let (problem3, ok3) = hook_binary_check(st.command3, "UserPromptSubmit hook")
+                        if problem3.len() > 0 {
                             problems += 1
-                            lines.push("[problem] PostToolUse hook binary missing, not a regular file, or not executable: ${bin2}")
+                            lines.push("[problem] ${problem3}")
+                        } else {
+                            lines.push("[ok] ${ok3}")
                         }
-                    } else if path_lookup(bin2).len() == 0 {
-                        problems += 1
-                        lines.push("[problem] PostToolUse hook command '${bin2}' was not found on PATH; Claude Code cannot run it")
                     }
                 }
             }
@@ -440,6 +478,43 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     } else if any_hook {
         lines.push("[warn] no config at ${home}/config.toml (defaults apply)")
     }
+    // Project config (.bloodwall.toml in cwd): tighten-only
+    // merge. Doctor reads it so a shipped repo file is visible,
+    // names malformed/unknown keys as problems, and names the
+    // keys the merge ignores from project scope.
+    let project_read = state.read_state(".bloodwall.toml")
+    if project_read.status == "unreadable" || project_read.status == "other" {
+        problems += 1
+        lines.push("[problem] project config .bloodwall.toml exists but is not readable UTF-8 text")
+    } else if project_read.status == "ok" {
+        let ptext = project_read.text.clone()
+        let p_problems = config_problems_scoped(ptext, true)
+        if p_problems.len() == 0 {
+            lines.push("[ok] project config readable: .bloodwall.toml (tighten-only merge)")
+        } else {
+            let pp: u64 = 0
+            while (pp < p_problems.len()) {
+                let item = p_problems.get_view(pp)
+                if item is .Some(msg) {
+                    problems += 1
+                    lines.push("[problem] ${msg} in .bloodwall.toml")
+                }
+                pp += 1
+            }
+        }
+        let ignored: Vec<str> = ["allow_paths", "dedup_mode",
+            "tz_offset_hours", "retention_days"]
+        let ig: u64 = 0
+        while (ig < ignored.len()) {
+            let item = ignored.get_view(ig)
+            if item is .Some(key) {
+                if config_sets_key(ptext, key.to_owned()) {
+                    lines.push("[warn] project config sets ${key}, which the tighten-only merge ignores from .bloodwall.toml (user config only)")
+                }
+            }
+            ig += 1
+        }
+    }
     let events_info = state.path_info("${home}/events.jsonl")
     if home_known && events_info.kind == "file" && events_info.mode % 512 > 0 && (events_info.mode % 64) != 0 {
         problems += 1
@@ -553,6 +628,31 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         }
         if doctor_cfg.tz_offset_set {
             lines.push("[ok] report day boundary ${report.tz_label(doctor_cfg.tz_offset_hours)} from report.tz_offset_hours")
+        }
+        // Dedup store status: mode, size, integrity. The store
+        // is not pruned by retention, so doctor is where its
+        // growth and corruption become visible.
+        let dedup = state.dedup_stats(home)
+        let dedup_mode_name = if doctor_cfg.dedup_mode == policy.DEDUP_ON { "on" } else { "off" }
+        if dedup.exists && dedup.is_dir == false {
+            problems += 1
+            lines.push("[problem] dedup store ${home}/dedup exists but is not a directory; recall and dedup storage will fail")
+        } else if dedup.exists {
+            if dedup.group_accessible {
+                problems += 1
+                lines.push("[problem] dedup store ${home}/dedup is group/other-accessible; it should be owner-only 0700")
+            }
+            if dedup.corrupt > 0 {
+                problems += 1
+                lines.push("[problem] dedup store has ${dedup.corrupt} corrupt block(s) whose content no longer hashes to the name; recall refuses them")
+            }
+            if dedup.stray > 0 {
+                problems += 1
+                lines.push("[problem] dedup store has ${dedup.stray} stray entr(ies) that are not <hash>.txt regular files (symlinks included)")
+            }
+            lines.push("[ok] dedup mode ${dedup_mode_name}; store ${home}/dedup: ${dedup.blocks} block(s), ${dedup.bytes} byte(s), ${dedup.verified} hash-verified (not pruned by retention; delete the directory to clear)")
+        } else if doctor_cfg.dedup_mode == policy.DEDUP_ON {
+            lines.push("[warn] dedup mode on but no store yet at ${home}/dedup (created on first stored block)")
         }
     }
     // Retention visibility: what pruning did, or why it kept

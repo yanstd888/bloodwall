@@ -59,7 +59,7 @@ test "bw2-08 doctor config schema" {
     assert config_problems("max_identical_calls = banana\n").len() == 1
     assert config_problems("this is not toml\n").len() == 1
     assert config_problems("fail_closed = maybe\n").len() == 1
-    assert config_problems("# comment\nunknown_key = 1\n").len() == 0
+    assert config_problems("# comment\nunknown_key = 1\n").len() == 1
     assert valid_model_id("claude-sonnet-4-5")
     assert valid_model_id("provider/model:v1.2")
     assert valid_model_id("bad model;rm") == false
@@ -249,4 +249,31 @@ test "dedup recall cli config problems" {
     assert config_problems("[hook]\ndedup_mode = \"banana\"\n").len() == 1
     assert config_problems("# dedup_mode = \"banana\"\n").len() == 0
     assert is_command_name("recall")
+}
+
+test "doctor unknown key project config scan audit flags" {
+    // unknown key/section flagged; every known key clean
+    assert config_problems("[bogus]\nmax_identical_calls = 4\n").len() == 1
+    assert config_problems("[budget]\nsession_cap_tokens = 1\nsession_cap_usd = 1.50\nwarn_at_percent = 80\n[report]\ntz_offset_hours = +7\n[loop]\nmax_identical_calls = 4\n[hook]\nfail_closed = true\ninjection_mode = \"wrap\"\ndedup_mode = \"on\"\nallow_paths = [\".env.local\"]\n[state]\nretention_days = 30\n[guard]\ntrifecta = \"on\"\noutbound = \"on\"\nsnapshot = \"on\"\nprompt = \"on\"\n").len() == 0
+    assert config_problems("max_identical_call = 4\n").len() == 1
+    // project scope: weakening values ignored by tighten-only
+    // merge are not problems; unknown/malformed still are
+    assert config_problems_scoped("[guard]\ntrifecta = \"off\"\n[hook]\ninjection_mode = \"off\"\nallow_paths = [\"/\"]\n", true).len() == 0
+    assert config_problems_scoped("[guard]\ntrifecta = \"off\"\n", false).len() == 1
+    assert config_problems_scoped("unknown_key = 1\n", true).len() == 1
+    assert config_sets_key("[hook]\ndedup_mode = \"on\"\n", "dedup_mode")
+    assert config_sets_key("# dedup_mode = \"on\"\n", "dedup_mode") == false
+    assert config_sets_key("dedup_mode_extra = 1\n", "dedup_mode") == false
+    // scan audit flags parse + conflicts are usage problems
+    let fg = parse_scan_args(["--false-green", "--json", "tests"])
+    assert fg.problem == "" && fg.false_green && fg.json_out
+    let ci = parse_scan_args(["--ci"])
+    assert ci.problem == "" && ci.ci
+    assert parse_scan_args(["--ci", "--ci"]).problem.len() > 0
+    assert parse_scan_args(["--false-green=x"]).problem.len() > 0
+    assert help_text().contains("--false-green")
+    assert help_text().contains("--ci")
+    assert command_help("scan").contains("--false-green")
+    assert command_help("doctor").contains(".bloodwall.toml")
+    assert command_help("explain").contains("not evaluated")
 }
