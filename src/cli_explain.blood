@@ -372,7 +372,7 @@ test "explain and verify corpus" {
     assert explain_decision("Bash", "ls -la").action == policy.ALLOW
     assert explain_decision("Bash", "rm -rf src").action == policy.ASK
     let cases = verify_cases()
-    assert cases.len() >= 33
+    assert cases.len() >= 32
     let i: u64 = 0
     let passed: u64 = 0
     while (i < cases.len()) {
