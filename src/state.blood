@@ -1772,7 +1772,7 @@ fn skill_bundle_root(script: str, cwd: str) -> str needs { std.sys.Fs, std.sys.E
     }
     dir = dir[0..slash].clone()
     let hops: u64 = 0
-    while (hops < 6 && dir.len() > 1) {
+    while (hops <= 6 && dir.len() > 1) {
         let info = path_info("${dir}/SKILL.md")
         if info.kind == "file" || info.kind == "symlink" {
             let resolved = try std.sys.Fs.resolve(dir)
