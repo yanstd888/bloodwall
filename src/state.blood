@@ -2319,10 +2319,10 @@ let i: u64 = 0
 while (i < changes.len()) {
 let item = changes.get_view(i)
 if item is .Some(change) {
-let source = if resolve { bloodwall.policy.decide_read_path(change.path, cwd, home, cfg) } else { bloodwall.policy.decide_read_path(change.path, cwd, home, cfg) }
+let source = write_path_decision(change.path, cwd, home, cfg)
 let target = source.clone()
 if change.destination.len() > 0 {
-target = if resolve { bloodwall.policy.decide_read_path(change.destination, cwd, home, cfg) } else { bloodwall.policy.decide_read_path(change.destination, cwd, home, cfg) }
+target = write_path_decision(change.destination, cwd, home, cfg)
 }
 target_found = target_found || change.path.len() > 0 || change.destination.len() > 0
 let embed = bloodwall.egress.decide_embed(change.content, target.action == bloodwall.policy.ASK)
@@ -2342,4 +2342,14 @@ decision = source
 i += 1
 }
 (decision, target_found)
+}
+fn write_path_decision(path: str, cwd: str, home: str, cfg: bloodwall.policy.Config) -> bloodwall.policy.Decision {
+if path.len() == 0 {
+return bloodwall.policy.allow()
+}
+let check = bloodwall.policy.decide_read_path(path, cwd, home, cfg)
+if check.action != bloodwall.policy.ALLOW {
+return bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${path})")
+}
+check
 }
