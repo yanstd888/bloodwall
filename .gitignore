@@ -30,3 +30,4 @@ capture.json
 *.tmp
 node_modules/
 .bloodwall/
+bloodwall-consented-result.json

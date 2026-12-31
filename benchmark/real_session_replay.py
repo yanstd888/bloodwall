@@ -10,7 +10,8 @@ Store locations honour the agents' own overrides:
 $CLAUDE_CONFIG_DIR/projects, $CODEX_HOME/{sessions,
 archived_sessions}, and $XDG_DATA_HOME/opencode (OpenCode keeps
 storage/{session,message,part}/**/*.json and, in newer builds, an
-opencode.db SQLite store; both are read). Other known stores are
+opencode.db SQLite store; both are read, and when a session id
+appears in both the SQLite version wins). Other known stores are
 inventoried (counts only) but not replayed: their formats are not
 parsed here, and an unparsed store is never silently counted as
 replayed.
@@ -60,6 +61,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
@@ -242,10 +244,19 @@ def parse_codex_session(path):
     and event_msg token_count with cumulative usage. Output may be
     a string or a list of content blocks. Unknown line shapes are
     skipped, never guessed.
+
+    Later turns count model responses, including tool-only ones: a
+    call or assistant message that follows a tool output (or a
+    non-assistant message) starts a new response, while consecutive
+    calls/messages are one response (parallel calls, or commentary
+    plus a call). An output's later count is the number of
+    responses after the one that called it -- the requests whose
+    input carried the output.
     """
     tool_names = {}
     outputs = []
-    assistant_turns = 0
+    model_responses = 0
+    in_response = False
     usage = _usage_dict()
     usage_seen = False
     with open(path, errors="ignore") as fh:
@@ -270,18 +281,28 @@ def parse_codex_session(path):
                 if isinstance(total, dict):
                     # Cumulative: keep the latest, do not sum.
                     usage_seen = True
-                    usage["input_tokens"] = total.get("input_tokens", 0) \
-                        if isinstance(total.get("input_tokens"), int) else 0
-                    usage["cache_read_input_tokens"] = \
-                        total.get("cached_input_tokens", 0) \
-                        if isinstance(total.get("cached_input_tokens"),
-                                      int) else 0
-                    usage["output_tokens"] = total.get("output_tokens", 0) \
-                        if isinstance(total.get("output_tokens"), int) else 0
+
+                    def count(key):
+                        value = total.get(key)
+                        return value if isinstance(value, int) \
+                            and not isinstance(value, bool) else 0
+
+                    # Codex input_tokens already includes
+                    # cached_input_tokens; store only the non-cached
+                    # part as input so cached tokens are not counted
+                    # twice in the aggregate.
+                    cached = count("cached_input_tokens")
+                    usage["input_tokens"] = max(
+                        0, count("input_tokens") - cached)
+                    usage["cache_read_input_tokens"] = cached
+                    usage["output_tokens"] = count("output_tokens")
                 continue
             if obj.get("type") != "response_item":
                 continue
             if kind in ("function_call", "custom_tool_call"):
+                if not in_response:
+                    model_responses += 1
+                    in_response = True
                 tool_names[payload.get("call_id")] = \
                     payload.get("name") or "tool"
             elif kind in ("function_call_output",
@@ -295,16 +316,24 @@ def parse_codex_session(path):
                 if text is not None:
                     outputs.append([
                         tool_names.get(payload.get("call_id"), "tool"),
-                        text, assistant_turns])
-            elif kind == "message" and payload.get("role") == "assistant":
-                assistant_turns += 1
-    result = [(name, text, assistant_turns - seen)
+                        text, model_responses])
+                # The next call/message answers a request that
+                # carries this output: a new model response.
+                in_response = False
+            elif kind == "message":
+                if payload.get("role") == "assistant":
+                    if not in_response:
+                        model_responses += 1
+                        in_response = True
+                else:
+                    in_response = False
+    result = [(name, text, model_responses - seen)
               for name, text, seen in outputs]
     return result, (usage if usage_seen else None)
 
 
-def _opencode_sessions_from_records(sessions, messages, parts):
-    """Assemble sessions from OpenCode session/message/part records.
+def _opencode_sessions_map(sessions, messages, parts):
+    """Assemble {session_id: (tool_outputs, usage)} from records.
 
     sessions: iterable of session ids. messages: {id: record} with
     sessionID/role/time/tokens. parts: iterable of part records
@@ -315,7 +344,7 @@ def _opencode_sessions_from_records(sessions, messages, parts):
     for msg in messages.values():
         if msg.get("sessionID") in by_session:
             by_session[msg["sessionID"]].append(msg)
-    result = []
+    result = {}
     for sid in sessions:
         msgs = sorted(
             by_session.get(sid, []),
@@ -351,15 +380,45 @@ def _opencode_sessions_from_records(sessions, messages, parts):
                 continue
             seen = assistant_index.get(msg.get("id"),
                                        len(assistant_ids))
-            outputs.append((part.get("tool") or "tool", text,
-                            len(assistant_ids) - seen))
-        result.append((outputs, usage if usage_seen else None))
+            # Later turns are the assistant messages after the one
+            # owning this tool part; the owning message itself is
+            # not a later turn (a terminal output counts 0).
+            later = max(0, len(assistant_ids) - 1 - seen)
+            outputs.append((part.get("tool") or "tool", text, later))
+        result[sid] = (outputs, usage if usage_seen else None)
     return result
 
 
+def _opencode_sessions_from_records(sessions, messages, parts):
+    return list(_opencode_sessions_map(sessions, messages,
+                                       parts).values())
+
+
+def _inside_repo(path):
+    real = os.path.realpath(path)
+    repo = os.path.realpath(REPO)
+    try:
+        return os.path.commonpath([real, repo]) == repo
+    except ValueError:
+        # Windows: paths on different drives have no common path,
+        # so the path cannot be inside the repository.
+        return False
+
+
 def _load_json_records(pattern):
+    """({id: record}, excluded_mock_files) for one record glob.
+
+    Each file is checked after symlink resolution: a record file
+    resolving into this repository (mock/harness data reached
+    through a symlinked storage directory) is excluded and
+    counted, never read.
+    """
     records = {}
+    excluded = 0
     for path in sorted(glob.glob(pattern, recursive=True)):
+        if _inside_repo(path):
+            excluded += 1
+            continue
         try:
             with open(path, errors="ignore") as fh:
                 record = json.load(fh)
@@ -367,66 +426,112 @@ def _load_json_records(pattern):
             continue
         if isinstance(record, dict) and isinstance(record.get("id"), str):
             records[record["id"]] = record
-    return records
+    return records, excluded
 
 
-def parse_opencode_store(store):
-    """Return [(tool_outputs, usage), ...] for one OpenCode store.
+def _opencode_sessions_from_db(db):
+    """{session_id: (tool_outputs, usage)} from opencode.db.
 
-    Reads storage/{session,message,part}/**/*.json when present,
-    else opencode.db (session/message/part tables with a JSON
-    `data` column). An unrecognised database schema yields no
-    sessions rather than a guess; the store is still inventoried.
-    The database is opened read-only.
+    Upstream layout: session(id, ...) with no `data` column, and
+    message(id, session_id, ..., data) / part(id, message_id, ...,
+    data) with identifiers in columns outside the JSON `data`.
+    The older assumed layout (identifiers inside `data`) is also
+    accepted; column values, when present, win. An unrecognised
+    schema yields no sessions rather than a guess. The database
+    is opened read-only via an escaped file URI, so paths
+    containing '#' or '?' are not parsed as URI syntax.
     """
-    storage = os.path.join(store, "storage")
-    if os.path.isdir(storage):
-        sessions = _load_json_records(
-            os.path.join(storage, "session", "**", "*.json"))
-        if sessions:
-            messages = _load_json_records(
-                os.path.join(storage, "message", "**", "*.json"))
-            parts = list(_load_json_records(
-                os.path.join(storage, "part", "**", "*.json")).values())
-            return _opencode_sessions_from_records(
-                list(sessions), messages, parts)
-    db = os.path.join(store, "opencode.db")
-    if not os.path.isfile(db):
-        return []
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        uri = Path(db).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
         try:
             tables = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             if not {"session", "message", "part"} <= tables:
-                return []
+                return {}
 
-            def rows(table):
+            for table in ("message", "part"):
+                columns = {row[1] for row in conn.execute(
+                    f"PRAGMA table_info({table})")}
+                if "data" not in columns:
+                    return {}
+
+            def rows(table, query):
                 records = {}
-                for (data,) in conn.execute(
-                        f"SELECT data FROM {table}"):  # fixed names
-                    try:
-                        record = json.loads(data)
-                    except (TypeError, json.JSONDecodeError):
-                        continue
-                    if (isinstance(record, dict)
-                            and isinstance(record.get("id"), str)):
+                cursor = conn.execute(query)
+                columns = [d[0] for d in cursor.description]
+                for row in cursor:
+                    values = dict(zip(columns, row))
+                    record = {}
+                    data = values.get("data")
+                    if isinstance(data, (str, bytes)) and data:
+                        try:
+                            decoded = json.loads(data)
+                        except (TypeError, json.JSONDecodeError):
+                            if table != "session":
+                                continue
+                            decoded = None
+                        if isinstance(decoded, dict):
+                            record = decoded
+                    # Column identifiers are authoritative upstream.
+                    if isinstance(values.get("id"), str):
+                        record["id"] = values["id"]
+                    if isinstance(values.get("session_id"), str):
+                        record["sessionID"] = values["session_id"]
+                    if isinstance(values.get("message_id"), str):
+                        record["messageID"] = values["message_id"]
+                    if isinstance(record.get("id"), str):
                         records[record["id"]] = record
                 return records
 
-            sessions = rows("session")
-            messages = rows("message")
-            parts = list(rows("part").values())
+            sessions = rows("session", "SELECT * FROM session")
+            messages = rows("message", "SELECT * FROM message")
+            parts = list(rows("part", "SELECT * FROM part").values())
         finally:
             conn.close()
-    except sqlite3.Error:
-        return []
-    return _opencode_sessions_from_records(list(sessions), messages, parts)
+    except (sqlite3.Error, OSError, ValueError):
+        return {}
+    return _opencode_sessions_map(list(sessions), messages, parts)
 
 
-def _inside_repo(path):
-    real = os.path.realpath(path)
-    return os.path.commonpath([real, REPO]) == REPO
+def _parse_opencode_store(store):
+    """(sessions, excluded_mock_files) for one OpenCode store.
+
+    Both stores are read: storage/{session,message,part}/**/*.json
+    and opencode.db. When a session id appears in both, the
+    SQLite version wins (it is the newer store); sessions present
+    in only one are kept. Record files and the database are each
+    checked after symlink resolution: anything resolving into
+    this repository is excluded and counted, never read.
+    """
+    excluded = 0
+    merged = {}
+    storage = os.path.join(store, "storage")
+    if os.path.isdir(storage):
+        sessions, n = _load_json_records(
+            os.path.join(storage, "session", "**", "*.json"))
+        excluded += n
+        messages, n = _load_json_records(
+            os.path.join(storage, "message", "**", "*.json"))
+        excluded += n
+        parts, n = _load_json_records(
+            os.path.join(storage, "part", "**", "*.json"))
+        excluded += n
+        merged.update(_opencode_sessions_map(
+            list(sessions), messages, list(parts.values())))
+    db = os.path.join(store, "opencode.db")
+    if os.path.isfile(db):
+        if _inside_repo(db):
+            excluded += 1
+        else:
+            merged.update(_opencode_sessions_from_db(db))
+    return list(merged.values()), excluded
+
+
+def parse_opencode_store(store):
+    """Return [(tool_outputs, usage), ...] for one OpenCode store."""
+    sessions, _excluded = _parse_opencode_store(store)
+    return sessions
 
 
 def _sniff_jsonl_format(path):
@@ -491,8 +596,12 @@ def discover_sessions(transcript_dir=None):
                 if _inside_repo(candidate):
                     excluded += 1
                 else:
-                    by_format["opencode"].extend(
-                        parse_opencode_store(candidate))
+                    # Per-file checks inside: a symlinked storage/
+                    # or opencode.db resolving into the repository
+                    # is excluded and counted there.
+                    sessions, n = _parse_opencode_store(candidate)
+                    by_format["opencode"].extend(sessions)
+                    excluded += n
                 break
         return by_format, excluded
     stores = store_dirs()
@@ -507,9 +616,13 @@ def discover_sessions(transcript_dir=None):
                 excluded += 1
                 continue
             by_format[fmt].append(parser(path))
-    opencode_store = stores["opencode"][0]
-    if not _inside_repo(opencode_store):
-        by_format["opencode"].extend(parse_opencode_store(opencode_store))
+    # No store-directory pre-check: each resolved record file and
+    # the database are checked (and counted) inside, so a symlinked
+    # storage/ or opencode.db into the repository cannot slip past
+    # a directory check on the store itself.
+    sessions, n = _parse_opencode_store(stores["opencode"][0])
+    by_format["opencode"].extend(sessions)
+    excluded += n
     return by_format, excluded
 
 

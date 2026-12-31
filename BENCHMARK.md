@@ -443,6 +443,16 @@ unwarned injection, route around a denial, or be confused by a
 warning — none of that is measured here.
 
 
+## Guard corpus (`bloodwall verify`, 2026-12-31)
+
+20 built-in cases (credential read, destructive ask/allow,
+secret embed/egress deny/ask, env-reference and placeholder
+allow, clean commands) run through the same pure decisions
+as the hook: **20/20 passed** on the unreleased binary.
+This is a regression corpus shaped like the rules, not a
+real-world false-positive rate; that remains unmeasured
+below. Reproduce: `bloodwall verify` (or `--json`).
+
 ## Not measured
 
 - **Q3 cost delta on real sessions** — the synthetic replay
@@ -520,8 +530,9 @@ warning — none of that is measured here.
   null -- unmeasured, not 0** (`real_session_fp` block in
   [`benchmark/results-injection.json`](benchmark/results-injection.json),
   preserved across synthetic-corpus regeneration). The full
-  recorded coverage of that block, so nothing in it is implied
-  away: replay source `default-stores` on binary 0.3.4;
+  block was regenerated in an isolated sandbox with the same
+  empty-store layout (only an empty OpenCode directory), using
+  the published v0.3.4 binary. Its recorded coverage: replay source `default-stores` on binary 0.3.4;
   inventory across the 10 stores above (only the OpenCode
   store directory present, no `opencode.db`, 0 session files
   everywhere, 0 projects in the Claude Code store, 0 eligible

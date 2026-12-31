@@ -3,7 +3,7 @@
         "beforeReadFile": [
             {
                 "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"",
-                "timeout": 15
+                "timeout": 25
             }
         ],
         "beforeShellExecution": [
@@ -15,7 +15,7 @@
         "beforeTabFileRead": [
             {
                 "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"",
-                "timeout": 15
+                "timeout": 25
             }
         ],
         "postToolUse": [

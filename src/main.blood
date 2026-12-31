@@ -18,6 +18,13 @@ pub fn help_text() -> str {
              replaced by a '[bloodwall dedup: ...]' hash
              reference naming this command. Exit 1 when no
              verified block is stored under the hash.
+  explain [--json] [--tool NAME] [--input TEXT] [--] COMMAND...
+             print the guard decision for one command/tool input
+             (allow/ask/deny, rule kind, safer alternative).
+             Nothing executes or is recorded. Exit 1 on ask/deny.
+  verify [--json]
+             run the built-in guard corpus (attack + clean cases)
+             through the same decisions; exit 1 on any failure.
   completions <bash|zsh|fish|powershell>
              print a shell completion script to stdout
   version    print version (supports --json)\n  help [command]  this text, or one command's help (also
@@ -40,8 +47,8 @@ pub fn unknown(cmd: str) -> str {
 pub fn is_command_name(cmd: str) -> bool {
     cmd == "hook" || cmd == "scan" || cmd == "report" || cmd == "init" ||
         cmd == "setup" || cmd == "doctor" || cmd == "recall" ||
-        cmd == "version" || cmd == "help" ||
-        cmd == "completions"
+        cmd == "version" || cmd == "help" || cmd == "explain" ||
+        cmd == "verify" || cmd == "completions"
 }
 
 pub fn command_help(cmd: str) -> str {
@@ -66,6 +73,12 @@ pub fn command_help(cmd: str) -> str {
     if cmd == "recall" {
         return "bloodwall recall <hash> [--json]\n\nPrints a deduped tool-output block from the local store\n(~/.bloodwall/dedup/<hash>.txt, BLOODWALL_HOME overrides)\nexactly as stored: the redacted original, no newline added.\nDedup is opt-in ([hook] dedup_mode = \"on\" in\n~/.bloodwall/config.toml; default off): the first time a\nlarge block (a blank-line-separated paragraph of at least\n1024 bytes) appears in PostToolUse output it passes in full\nand is stored by hash; a later identical block is replaced\nwith a '[bloodwall dedup: repeated block <hash> ...]'\nreference naming this command. Flagged injection-like output\nis never deduped, and only redacted text is stored, so\nrecall cannot resurrect a secret. The store is not pruned by\nstate.retention_days; delete ~/.bloodwall/dedup to clear it.\nExit 1 when the hash is malformed or no verified block is\nstored under it, 2 on usage errors. --json wraps the block\nas {ok, command, hash, bytes, text}.\n"
     }
+    if cmd == "explain" {
+        return "bloodwall explain [--json] [--tool NAME] [--input TEXT] [--] COMMAND...\n\nPrints the guard decision (allow/ask/deny), rule kind, reason,\nand a safer alternative for one shell command (default) or\ntool input, using the same pure policy as the hook. Nothing\nexecutes, nothing is recorded, no state is read. Exit 0 on\nallow, 1 on ask/deny, 2 on usage errors.\n"
+    }
+    if cmd == "verify" {
+        return "bloodwall verify [--json]\n\nRuns the built-in guard corpus (credential, destructive,\nsecret-embed/egress, and clean cases) through the same\ndecisions as the hook and reports pass/fail counts.\nExit 0 when every case passes, 1 on any failure.\n"
+    }
     if cmd == "completions" {
         return "bloodwall completions <bash|zsh|fish|powershell>\n\nPrints a shell completion script for the bloodwall CLI to\nstdout. Source it or install it where your shell loads\ncompletions; see the README for per-shell paths. Exactly\none shell name; anything else is a usage error.\n"
     }
@@ -87,6 +100,8 @@ pub enum Action {
     Setup(Vec<str>),
     Doctor(Vec<str>),
     Recall(Vec<str>),
+    Explain(Vec<str>),
+    Verify(Vec<str>),
     Completions(str),
     NotImplemented(str),
     Unknown(str),
@@ -152,6 +167,9 @@ fn value_flags_for(cmd: str) -> Vec<str> {
     if cmd == "setup" {
         return ["--target", "--preset", "--base-url", "--model", "--config", "--schema", "--env-var"]
     }
+    if cmd == "explain" {
+        return ["--tool", "--input"]
+    }
     []
 }
 
@@ -171,7 +189,7 @@ pub fn parse(args: Vec<str>) -> Action {
                     if is_command_name(topic) {
                         return .HelpTopic(topic.to_owned())
                     }
-                    return .Usage("help", "unknown help topic '${topic}'. Topics: hook, scan, report, init, setup, doctor, recall, version, completions, help. Run 'bloodwall help'.", wants_json(args))
+                    return .Usage("help", "unknown help topic '${topic}'. Topics: hook, scan, report, init, setup, doctor, recall, explain, verify, version, completions, help. Run 'bloodwall help'.", wants_json(args))
                 }
             }
             return .Usage("help", "help takes at most one command name. Run 'bloodwall help'.", wants_json(args))
@@ -238,7 +256,7 @@ pub fn parse(args: Vec<str>) -> Action {
             }
             return .Usage("completions", "completions takes exactly one shell name: bash, zsh, fish, or powershell. Run 'bloodwall help completions'.", wants_json(args))
         }
-        if cmd == "scan" || cmd == "report" || cmd == "init" || cmd == "setup" || cmd == "doctor" || cmd == "recall" {
+        if cmd == "scan" || cmd == "report" || cmd == "init" || cmd == "setup" || cmd == "doctor" || cmd == "recall" || cmd == "explain" || cmd == "verify" {
             let rest = rest_args(args)
             if args_contain_help(rest, value_flags_for(cmd)) {
                 return .HelpTopic(cmd.to_owned())
@@ -257,6 +275,12 @@ pub fn parse(args: Vec<str>) -> Action {
             }
             if cmd == "recall" {
                 return .Recall(rest)
+            }
+            if cmd == "explain" {
+                return .Explain(rest)
+            }
+            if cmd == "verify" {
+                return .Verify(rest)
             }
             return .Doctor(rest)
         }
@@ -449,6 +473,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     }
     if action is .Recall(recall_args) {
         return run_recall(recall_args)
+    }
+    if action is .Explain(explain_args) {
+        return run_explain(explain_args)
+    }
+    if action is .Verify(verify_args) {
+        return run_verify(verify_args)
     }
     if action is .Completions(shell) {
         let written = try std.sys.Stdio.write_out(bloodwall.completions.script(shell))

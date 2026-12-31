@@ -136,6 +136,18 @@ resurrect a secret. Exit 1 when the hash is malformed or no
 verified block is stored under it, 2 on usage errors.
 \fB--json\fR wraps the block as {ok, command, hash, bytes, text}.
 .TP
+.BI explain " [--json] [--tool NAME] [--input TEXT] [--] COMMAND..."
+Print the guard decision (allow/ask/deny), rule kind, reason,
+and a safer alternative for one shell command or tool input,
+using the same pure policy as the hook. Nothing executes or
+is recorded. Exit 0 on allow, 1 on ask/deny.
+.TP
+.BI verify " [--json]"
+Run the built-in guard corpus (credential, destructive,
+secret-embed/egress, and clean cases) through the same
+decisions as the hook; report pass/fail counts.
+Exit 1 on any failure.
+.TP
 .BI completions " <bash|zsh|fish|powershell>"
 Print a shell completion script to stdout.
 .TP

@@ -86,8 +86,8 @@
       "candidate_flag_rate": "measured: flagged / tool outputs replayed in flag mode",
       "false_positive_rate": "measured only under --assume-clean attestation; otherwise null (unlabelled)"
     },
-    "replay_source": "claude-code-store",
-    "binary_version": "0.3.3",
+    "replay_source": "default-stores",
+    "binary_version": "0.3.4",
     "inventory_by_store": {
       "claude-code": {
         "store_present": false,
@@ -108,7 +108,9 @@
       "opencode": {
         "store_present": true,
         "session_files": 0,
-        "bytes": 0
+        "bytes": 0,
+        "sqlite_store_present": false,
+        "sqlite_store_bytes": 0
       },
       "continue": {
         "store_present": false,
@@ -142,6 +144,11 @@
       }
     },
     "excluded_mock_files": 0,
+    "eligible_sessions_by_format": {
+      "claude-code": 0,
+      "codex": 0,
+      "opencode": 0
+    },
     "sessions_eligible": 0,
     "sessions_with_tool_outputs": 0,
     "tool_outputs": 0,
@@ -182,6 +189,6 @@
     "false_positive_rate_wilson95": null,
     "distribution_publishable": false,
     "flagged_per_session_distribution": null,
-    "status": "unmeasured: no eligible real sessions on this machine (0 session files across 10 known local transcript stores, 0 in the Claude Code store; mock-harness transcripts excluded). The real-session injection FP rate is unmeasured, not 0; synthetic clean-session numbers must not be quoted as the real-session rate. Unblock: run this script where consented real sessions exist."
+    "status": "unmeasured: no eligible real sessions on this machine (0 session files across 10 known local transcript stores, 0 replayable Claude Code / Codex / OpenCode sessions; mock-harness transcripts excluded). The real-session injection FP rate is unmeasured, not 0; synthetic clean-session numbers must not be quoted as the real-session rate. Unblock: run benchmark/consented_collection_kit.py where consented real sessions exist (see benchmark/COLLECTION_KIT.md)."
   }
 }

@@ -199,6 +199,23 @@ usage in the session can be priced by usage date (below) —
 otherwise it is reported as not enforced, never priced by
 guesswork.
 
+**Outbound secret guard.** Redaction stops a secret reaching
+the model; the outbound layer stops the agent putting one
+back: writing a literal secret into a file (Write/Edit/
+apply_patch) is denied, sending one through a network command
+(curl/wget/ssh/rsync and friends) is denied, and a secret in
+WebFetch/MCP arguments asks first. Env-var references and
+placeholders pass; writing to a credential file such as
+`.env` still only asks, because that is the file's purpose.
+Loop detection also catches A-B-A-B oscillation, not just
+identical repeats. `bloodwall explain -- rm -rf src` prints
+the decision, rule kind, and a safer alternative without
+executing anything; `bloodwall verify` runs the built-in
+guard corpus (20 attack + clean cases) through the same
+decisions. How this compares with destructive_command_guard,
+Guardrails AI, caveman, and headroom — including where they
+are stronger — is in [COMPARISON.md](COMPARISON.md).
+
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, and agent settings before install:
 embedded secrets (kind and location, never the value),

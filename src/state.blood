@@ -1387,6 +1387,58 @@ fn decide_path_resolved(path: str, cwd: str, home: str, cfg: bloodwall.policy.Co
     lexical
 }
 
+fn write_path_decision(path: str, cwd: str, home: str, cfg: bloodwall.policy.Config, resolve: bool) -> bloodwall.policy.Decision needs { std.sys.Fs } {
+    if path.len() == 0 {
+        return bloodwall.policy.allow()
+    }
+    let check = if resolve { decide_path_resolved(path, cwd, home, cfg) }
+        else { bloodwall.policy.decide_read_path(path, cwd, home, cfg) }
+    if check.action != bloodwall.policy.ALLOW {
+        return bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${bloodwall.policy.basename(path)}). Confirm before modifying it.")
+    }
+    check
+}
+
+pub struct WriteInput {
+    pub tool: str
+    pub input: str
+}
+
+// The hook resolves filesystem targets. Explain uses the same rules
+// on the supplied paths without touching the filesystem.
+pub fn decide_write(write: WriteInput, cwd: str, home: str, cfg: bloodwall.policy.Config, resolve: bool) -> (bloodwall.policy.Decision, bool) needs { std.sys.Fs } {
+    let changes = bloodwall.egress.write_changes(write.tool, write.input)
+    let decision = bloodwall.policy.allow()
+    let target_found = false
+    let i: u64 = 0
+    while (i < changes.len()) {
+        let item = changes.get_view(i)
+        if item is .Some(change) {
+            let source = write_path_decision(change.path, cwd, home, cfg, resolve)
+            let target = source.clone()
+            if change.destination.len() > 0 {
+                target = write_path_decision(change.destination, cwd, home, cfg, resolve)
+            }
+            target_found = target_found || change.path.len() > 0 || change.destination.len() > 0
+            let embed = bloodwall.egress.decide_embed(change.content, target.action == bloodwall.policy.ASK)
+            if embed.action == bloodwall.policy.DENY {
+                return (embed, target_found)
+            }
+            if embed.action == bloodwall.policy.ASK {
+                decision = bloodwall.policy.ask("credential-path", "${target.reason} ${embed.reason}")
+            } else if decision.action == bloodwall.policy.ALLOW {
+                if target.action == bloodwall.policy.ASK {
+                    decision = target
+                } else if source.action == bloodwall.policy.ASK {
+                    decision = source
+                }
+            }
+        }
+        i += 1
+    }
+    (decision, target_found)
+}
+
 // ---- fail_closed (re-audit 3) ----
 // With [hook] fail_closed = true, a payload bloodwall cannot
 // parse or classify blocks instead of silently passing: the
@@ -1475,7 +1527,7 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             input_missing = true
         }
     } else if tool == "Bash" {
-        let command = bloodwall.hook.extract_input_string(payload, "command")
+        let command = bloodwall.egress.input_string(input_raw, "command")
         if command is .None {
             input_missing = true
         }
@@ -1498,53 +1550,18 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
                 }
             }
         }
-    } else if tool == "apply_patch" {
-        let command = bloodwall.hook.extract_input_string(payload, "command")
-        if command is .Some(patch) {
-            let paths_found = false
-            let lines = patch.lines()
-            let i: u64 = 0
-            while (i < lines.len()) {
-                let line_opt = lines.get_view(i)
-                if line_opt is .Some(line) {
-                    let prefix = ""
-                    if line.starts_with("*** Add File: ") { prefix = "*** Add File: " }
-                    if line.starts_with("*** Update File: ") { prefix = "*** Update File: " }
-                    if line.starts_with("*** Delete File: ") { prefix = "*** Delete File: " }
-                    if line.starts_with("*** Move to: ") { prefix = "*** Move to: " }
-                    if prefix.len() > 0 {
-                        let target = line[prefix.len()..line.len()].trim()
-                        if target.len() > 0 {
-                            paths_found = true
-                            let check = decide_path_resolved(target, cwd, user_home(), cfg)
-                            if check.action == bloodwall.policy.DENY {
-                                decision = bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${bloodwall.policy.basename(target)}). Confirm before modifying it.")
-                                break
-                            }
-                            if check.action == bloodwall.policy.ASK {
-                                decision = check
-                            }
-                        }
-                    }
-                }
-                i += 1
-            }
-            input_missing = paths_found == false
-        } else {
-            input_missing = true
-        }
-    } else if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" {
-        let path = bloodwall.hook.extract_input_string(payload, "file_path")
-        if path is .None {
-            input_missing = true
-        }
-        if path is .Some(p) {
-            let read_decision = decide_path_resolved(p, cwd, user_home(), cfg)
-            if read_decision.action == bloodwall.policy.DENY {
-                decision = bloodwall.policy.ask("credential-path", "bloodwall: writing to a credential file (${bloodwall.policy.basename(p)}). Confirm before modifying it.")
-            } else {
-                decision = read_decision
-            }
+    } else if bloodwall.egress.is_write(tool) {
+        let (write_decision, target_found) = decide_write(WriteInput { tool: tool.clone(), input: input_raw.clone() }, cwd, user_home(), cfg, true)
+        decision = write_decision
+        input_missing = target_found == false
+    }
+    // 1b) outbound arguments (file content was handled per target).
+    if decision.action != bloodwall.policy.DENY && input_raw.len() > 0 {
+        let outbound = bloodwall.egress.decide_outbound(tool, input_raw)
+        if outbound.action == bloodwall.policy.DENY ||
+            (outbound.action == bloodwall.policy.ASK &&
+                decision.action == bloodwall.policy.ALLOW) {
+            decision = outbound
         }
     }
     if decision.action == bloodwall.policy.DENY {
@@ -1567,6 +1584,12 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             log_text = text
         }
     }
+    if cfg.max_identical_calls > 0 &&
+        bloodwall.egress.cycle_count(log_text, fp) >= cfg.max_identical_calls {
+        let cycle_decision = bloodwall.policy.deny("loop", "bloodwall stopped an oscillating loop: ${tool} alternated with one other call ${cfg.max_identical_calls} times in this session without a changed result. Change the approach, or raise loop.max_identical_calls in ~/.bloodwall/config.toml.")
+        record_event(EventRecord { home: home.clone(), session: session.clone(), event: "loop_stop", tool: tool.clone(), kind: "cycle-calls", detail: "fingerprint ${fp}" })
+        return .Some(decision_output(cycle_decision))
+    }
     if cfg.max_identical_calls > 0 && loop_count(log_text, fp) >= cfg.max_identical_calls {
         let loop_decision = bloodwall.policy.deny("loop", "bloodwall stopped a runaway loop: ${tool} was called with identical arguments ${cfg.max_identical_calls} times in this session without a changed result. Change the approach, or raise loop.max_identical_calls in ~/.bloodwall/config.toml.")
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "loop_stop", tool: tool.clone(), kind: "identical-calls", detail: "fingerprint ${fp}" })
@@ -1577,7 +1600,8 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     // usage date (UTC day boundary here); if any model's usage
     // in the session cannot be priced by date the USD cap is
     // NOT enforced (spend unknown, not zero) and doctor/report
-    // say so. Token cap below is independent.
+    // say so. Token cap below is independent. Defer warnings on ASK
+    // so the permission decision reaches the host and both caps still run.
     if cfg.session_cap_usd_micro > 0 {
         let transcript_usd = field_or(payload, "transcript_path", "")
         if transcript_usd.len() > 0 {
@@ -1599,7 +1623,7 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
                         return .Some(decision_output(usd_decision))
                     }
                     if cfg.warn_at_percent > 0 && cost.micro_usd * 100 >= cfg.session_cap_usd_micro * cfg.warn_at_percent {
-                        if log_text.contains("budget-usd-warned") == false {
+                        if decision.action != bloodwall.policy.ASK && log_text.contains("budget-usd-warned") == false {
                             append_line(log_path, "budget-usd-warned ${cost.micro_usd}")
                             record_event(EventRecord { home: home.clone(), session: session.clone(), event: "budget_warn", tool: tool.clone(), kind: "usd-cap", detail: "used_micro_usd ${cost.micro_usd} cap_micro_usd ${cfg.session_cap_usd_micro}" })
                             append_line(log_path, "call ${fp}")
@@ -1622,7 +1646,7 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
                     return .Some(decision_output(budget_decision))
                 }
                 if cfg.warn_at_percent > 0 && used * 100 >= cfg.session_cap_tokens * cfg.warn_at_percent {
-                    if log_text.contains("budget-warned") == false {
+                    if decision.action != bloodwall.policy.ASK && log_text.contains("budget-warned") == false {
                         append_line(log_path, "budget-warned ${used}")
                         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "budget_warn", tool: tool.clone(), kind: "token-cap", detail: "used ${used} cap ${cfg.session_cap_tokens}" })
                         append_line(log_path, "call ${fp}")

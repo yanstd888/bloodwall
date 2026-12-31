@@ -69,7 +69,7 @@ From a checkout, with a built or downloaded `bloodwall` binary:
 # 1. Inventory only — no consent, no content read.
 python3 benchmark/consented_collection_kit.py ./bloodwall
 
-# 2. Consented local replay -> ./bloodwall-consented-result.json
+# 2. Consented local replay -> ~/bloodwall-consented-result.json
 python3 benchmark/consented_collection_kit.py ./bloodwall --i-consent
 
 # 3. Only if the sessions contain no injection at all:
@@ -96,17 +96,26 @@ recognised at DIR or DIR/opencode. Mock/harness transcripts
 are not real sessions: a directory inside this repository is
 refused, and files resolving into it are excluded and counted.
 
-The default output is `./bloodwall-consented-result.json` in
-the current directory — deliberately not in the repo, so it
-cannot be committed by accident. `--out FILE` overrides it.
+The default output is `~/bloodwall-consented-result.json` in
+your home directory — deliberately outside the checkout (the
+commands above run from the repo root), so it cannot be
+committed by accident; if home itself is inside the checkout,
+the system temp directory is used if the result path resolves outside
+the checkout. If neither location qualifies, specify `--out FILE`.
+The kit creates a new file and refuses to overwrite existing files or
+follow a symlink at the output filename. The default filename is
+also gitignored as a backstop.
 
 ## Privacy self-check and review checklist
 
-Before writing, the kit scans the serialised result for your
-home path, working directory, transcript directory, username,
-and absolute-path/email shapes; any hit fails closed and
-nothing is written. That check is a backstop, not a substitute
-for reading the file. Before sharing, confirm:
+Before writing, the kit scans the result values for your
+home path, working directory, transcript directory, and
+username (as a whole token, so fixed schema text like the
+`benchmark` key or `tokens` label cannot false-positive for
+usernames such as `ben` or `ken`), plus absolute-path/email
+shapes; any hit fails closed and nothing is written. That
+check is a backstop, not a substitute for reading the file.
+Before sharing, confirm:
 
 1. The JSON holds counts, totals, rates, and labels only — no
    sentences from your sessions, no paths, ids, or timestamps.

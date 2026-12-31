@@ -7,6 +7,43 @@ pub fn decide_bash(command: str, cwd: str, home: str, cfg: Config) -> Decision {
     decide_bash_depth(command, cwd, home, cfg, 0)
 }
 
+// Match program positions using the same tokenizer and resolution as
+// the Bash policy, including inline scripts passed to a shell.
+pub fn shell_has_program(command: str, programs: Vec<str>, depth: u64) -> bool {
+    let parsed = tokenize(command)
+    let segments = resolve_all(parsed.segments, segment_snapshots(parsed.segments))
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let item = segments.get_view(i)
+        if item is .Some(seg) {
+            let name = program_name(seg)
+            let k: u64 = 0
+            while (k < programs.len()) {
+                let program = programs.get_view(k)
+                if program is .Some(candidate) {
+                    if name == candidate { return true }
+                }
+                k += 1
+            }
+            if depth < 4 && is_shell(name) {
+                let codes = inline_codes(seg, name)
+                let j: u64 = 0
+                while (j < codes.len()) {
+                    let code = codes.get_view(j)
+                    if code is .Some(text) {
+                        if shell_has_program(text, programs, depth + 1) {
+                            return true
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 // Paths a bash command would actually read, for symlink-target
 // resolution in the state layer (audit round 3, BW3-04): reader
 // programs' file arguments and explicit =/@ references, recursing
