@@ -34,7 +34,8 @@ yet (see FAQ).
 > top of v0.3.3. Covered by 162 package tests.
 > **Unreleased on main** (not in v0.3.4): outbound secret guard,
 > loop-cycle detection, `explain`/`verify`, Blood-manifest scan,
-> and the seven session guards below.
+> the seven session guards below, skill-bundle pinning,
+> persistence-write guard, and `scan --as-consumer`.
 > `bloodwall version` reports `0.3.4`.
 > Building from source needs Blood 0.0.28 and Clang 16+.
 
@@ -214,8 +215,9 @@ Loop detection also catches A-B-A-B oscillation, not just
 identical repeats. `bloodwall explain -- rm -rf src` prints
 the decision, rule kind, and a safer alternative without
 executing anything; `bloodwall verify` runs the built-in
-guard corpus (42 attack + clean cases, including
-apply_patch/WebFetch/NotebookEdit/unparseable-command cases) through the same
+guard corpus (48 attack + clean cases, including
+apply_patch/WebFetch/NotebookEdit/unparseable-command and
+persistence-write cases) through the same
 decisions. How this compares with destructive_command_guard,
 Guardrails AI, caveman, and headroom — including where they
 are stronger — is in [COMPARISON.md](COMPARISON.md).
@@ -255,10 +257,25 @@ UserPromptSubmit hook binary, flags unknown config
 keys/sections, reads the project `.bloodwall.toml`
 (tighten-only; ignored keys named), and reports dedup-store
 status (mode, blocks, bytes, hash verification). `explain`
-states that stateful guards (loop/budget/trifecta/snapshot)
-and config are not evaluated, and warns on unknown tools.
+states that stateful guards (loop/budget/trifecta incl. its
+persistence deny, skill-bundle pin state, snapshot) and
+config are not evaluated, and warns on unknown tools.
 Shell completions (bash/zsh/fish/powershell) cover the same
-flags. Unreleased suite: 181 tests.
+flags. `scan --skills [PATH...]` heuristically audits whole
+skill bundles (SKILL.md plus every script, `node_modules`
+read, symlinks judged by resolved target) and hash-pins each
+bundle as one unit; the hook asks before running a script
+from a bundle that is unpinned, changed since its pin, or
+carrying high audit findings, and a first-seen bundle with
+high findings is never pinned. Persistence writes (agent
+memory/instructions/settings, shell rc files, git
+config/hooks) ask first; hook-install, non-official
+base-URL, or sandbox/approval-off content in them is denied,
+as is any persistence write while the lethal trifecta is
+armed. `scan --as-consumer [PATH...]` heuristically compares
+`pub fn` needs against manifest caps per cap and names the
+`allow_ffi` edge. All heuristic, nothing executed.
+Unreleased suite: 190 tests.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, agent settings, and Blood packages
