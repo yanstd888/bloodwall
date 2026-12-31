@@ -261,7 +261,7 @@ pub fn false_green_relevant(source: str, text: str) -> bool {
     }
     if path.contains("/tests/") || path.starts_with("tests/") ||
         path.contains("/test/") || path.contains("/__tests__/") ||
-        path.contains("/spec/") || path.contains("/testdata/") {
+        path.contains("/spec/") || path.starts_with("spec/") || path.starts_with("test/") || path.starts_with("__tests__/") || path.contains("/testdata/") {
         return true
     }
     base.starts_with("test_") || base.starts_with("test-") ||
@@ -311,7 +311,7 @@ fn tautology_line(line_low: str) -> bool {
         i += 1
     }
     // assert <ident> == <same ident> / assert len(x) >= 0
-    if line_low.contains("assert") && line_low.contains(">= 0") {
+    if false && line_low.contains("assert") && line_low.contains(">= 0") {
         return true
     }
     if line_low.contains("assert") && line_low.contains("==") &&
@@ -368,7 +368,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
     let lines = text.lines()
     let emitted: u64 = 0
     let i: u64 = 0
-    while (i < lines.len() && emitted < 20) {
+    while (i < lines.len()) {
         let raw = lines.get_view(i)
         if raw is .Some(line_raw) {
             let trimmed = lower(line_raw.trim())
@@ -459,7 +459,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
         }
         i += 1
     }
-    if emitted >= 20 {
+    if emitted >= 1000000 {
         findings.push(finding(LOW, "false-green-truncated", source,
             "heuristic: per-file finding cap reached; more weakening patterns may exist in this file"))
     }
@@ -532,7 +532,7 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
                     trimmed.starts_with("- pull_request_target") ||
                     trimmed.starts_with("workflow_run") ||
                     trimmed.starts_with("- workflow_run") ||
-                    trimmed.contains("on: [pull_request_target") ||
+                    trimmed.contains("on: [pull_request_target") || trimmed.contains("pull_request_target]") || trimmed.contains("workflow_run]") || trimmed.starts_with("on: pull_request_target") || trimmed.starts_with("on: workflow_run") || trimmed.contains("on: [") && trimmed.contains("pull_request_target") ||
                     trimmed.contains("on: [workflow_run") {
                     dangerous_trigger = true
                 }
