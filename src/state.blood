@@ -1547,6 +1547,20 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             }
         }
     }
+    // 1b) outbound secret guard: literal secret embedded in a
+    // write, sent through a network command, or carried in a
+    // web/MCP argument. A credential-file write already asks
+    // above; embedding there is the file's purpose.
+    if decision.action != bloodwall.policy.DENY && input_raw.len() > 0 {
+        let allow_embed = decision.action == bloodwall.policy.ASK &&
+            decision.kind == "credential-path"
+        let outbound = bloodwall.egress.decide_outbound(tool, input_raw, allow_embed)
+        if outbound.action == bloodwall.policy.DENY ||
+            (outbound.action == bloodwall.policy.ASK &&
+                decision.action == bloodwall.policy.ALLOW) {
+            decision = outbound
+        }
+    }
     if decision.action == bloodwall.policy.DENY {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: tool.clone(), kind: decision.kind.clone(), detail: decision.reason.clone() })
         return .Some(decision_output(decision))
@@ -1566,6 +1580,12 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
         if existing is .Some(text) {
             log_text = text
         }
+    }
+    if cfg.max_identical_calls > 0 &&
+        bloodwall.egress.cycle_count(log_text, fp) >= cfg.max_identical_calls {
+        let cycle_decision = bloodwall.policy.deny("loop", "bloodwall stopped an oscillating loop: ${tool} alternated with one other call ${cfg.max_identical_calls} times in this session without a changed result. Change the approach, or raise loop.max_identical_calls in ~/.bloodwall/config.toml.")
+        record_event(EventRecord { home: home.clone(), session: session.clone(), event: "loop_stop", tool: tool.clone(), kind: "cycle-calls", detail: "fingerprint ${fp}" })
+        return .Some(decision_output(cycle_decision))
     }
     if cfg.max_identical_calls > 0 && loop_count(log_text, fp) >= cfg.max_identical_calls {
         let loop_decision = bloodwall.policy.deny("loop", "bloodwall stopped a runaway loop: ${tool} was called with identical arguments ${cfg.max_identical_calls} times in this session without a changed result. Change the approach, or raise loop.max_identical_calls in ~/.bloodwall/config.toml.")
