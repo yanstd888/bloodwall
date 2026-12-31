@@ -1855,8 +1855,8 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     if cfg.guard_outbound && decision.action != bloodwall.policy.DENY && input_raw.len() > 0 {
         let allow_embed = decision.action == bloodwall.policy.ASK &&
             decision.kind == "credential-path"
-        let outbound = bloodwall.egress.decide_outbound(tool, input_raw)
-        if allow_embed == false && outbound.action == bloodwall.policy.DENY ||
+        let outbound = bloodwall.egress.decide_outbound(tool, input_raw, allow_embed)
+        if outbound.action == bloodwall.policy.DENY ||
             (outbound.action == bloodwall.policy.ASK &&
                 decision.action == bloodwall.policy.ALLOW) {
             decision = outbound
@@ -2135,6 +2135,83 @@ pub fn dedup_recall(home: str, hash: str) -> Option<str> needs { std.sys.Fs } {
         }
     }
     .None
+}
+
+@derive(Copy)
+pub struct DedupStats {
+    pub exists: bool
+    pub is_dir: bool
+    pub blocks: u64
+    pub bytes: u64
+    pub verified: u64
+    pub corrupt: u64
+    pub stray: u64
+    pub group_accessible: bool
+}
+
+// Store status for doctor: counts, bytes, and content-hash
+// verification (capped, and the cap is reported via verified
+// < blocks). Stray = entries that are not <hash>.txt regular
+// files (symlinks included); corrupt = hash-named files whose
+// content no longer hashes to the name, which recall refuses.
+pub fn dedup_stats(home: str) -> DedupStats needs { std.sys.Fs } {
+    let stats = DedupStats { exists: false, is_dir: false, blocks: 0,
+        bytes: 0, verified: 0, corrupt: 0, stray: 0,
+        group_accessible: false }
+    if home.len() == 0 {
+        return stats
+    }
+    let dir = dedup_dir(home)
+    let info = path_info(dir)
+    if info.kind == "missing" {
+        return stats
+    }
+    stats.exists = true
+    if info.kind != "dir" {
+        return stats
+    }
+    stats.is_dir = true
+    if info.mode % 512 > 0 && (info.mode % 64) != 0 {
+        stats.group_accessible = true
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .Some(entries) {
+        let i: u64 = 0
+        while (i < entries.len()) {
+            let entry = entries.get_view(i)
+            if entry is .Some(e) {
+                let name = e.name
+                let hash = ""
+                if name.ends_with(".txt") && name.len() > 4 {
+                    hash = name[0..name.len() - 4].clone()
+                }
+                let entry_info = path_info("${dir}/${name}")
+                if hash.len() > 0 && bloodwall.dedup.is_hash(hash) &&
+                    entry_info.kind == "file" {
+                    stats.blocks += 1
+                    stats.bytes += entry_info.len
+                    if stats.verified + stats.corrupt < 512 {
+                        let stored = read_opt("${dir}/${name}")
+                        let ok = false
+                        if stored is .Some(text) {
+                            if bloodwall.dedup.block_hash(text) == hash {
+                                ok = true
+                            }
+                        }
+                        if ok {
+                            stats.verified += 1
+                        } else {
+                            stats.corrupt += 1
+                        }
+                    }
+                } else {
+                    stats.stray += 1
+                }
+            }
+            i += 1
+        }
+    }
+    stats
 }
 
 // True when this PostToolUse output is the result of running

@@ -1446,6 +1446,7 @@ pub struct HookStatus {
     pub prompt: u64
     pub command: str
     pub command2: str
+    pub command3: str
     pub bad_matcher: bool
     pub bad_options: bool
     pub disabled_all: bool
@@ -1454,7 +1455,7 @@ pub struct HookStatus {
 }
 
 pub fn hook_status(settings_text: str) -> HookStatus {
-    let status = HookStatus { pre: 0, post: 0, prompt: 0, command: "", command2: "", bad_matcher: false, bad_options: false, disabled_all: false, parse_ok: true, duplicate: "" }
+    let status = HookStatus { pre: 0, post: 0, prompt: 0, command: "", command2: "", command3: "", bad_matcher: false, bad_options: false, disabled_all: false, parse_ok: true, duplicate: "" }
     if settings_text.trim().len() == 0 {
         return status
     }
@@ -1495,6 +1496,7 @@ pub fn hook_status(settings_text: str) -> HookStatus {
                     return status
                 }
                 status.prompt = count_bloodwall_hooks(arr)
+                status.command3 = first_command(arr)
                 if event_bad_prompt_matcher(arr) {
                     status.bad_matcher = true
                 }
