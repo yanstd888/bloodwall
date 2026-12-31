@@ -1856,7 +1856,7 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
         let allow_embed = decision.action == bloodwall.policy.ASK &&
             decision.kind == "credential-path"
         let outbound = bloodwall.egress.decide_outbound(tool, input_raw)
-        if outbound.action == bloodwall.policy.DENY ||
+        if (outbound.action == bloodwall.policy.DENY && allow_embed == false) ||
             (outbound.action == bloodwall.policy.ASK &&
                 decision.action == bloodwall.policy.ALLOW) {
             decision = outbound
