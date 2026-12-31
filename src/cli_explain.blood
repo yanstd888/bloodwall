@@ -167,8 +167,8 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
     if decision.action != policy.DENY {
         let allow_embed = decision.action == policy.ASK &&
             decision.kind == "credential-path"
-        let outbound = egress.decide_outbound(tool, input, allow_embed)
-        if outbound.action == policy.DENY ||
+        let outbound = egress.decide_outbound(tool, input)
+        if (outbound.action == policy.DENY && allow_embed == false) ||
             (outbound.action == policy.ASK &&
                 decision.action == policy.ALLOW) {
             decision = outbound
