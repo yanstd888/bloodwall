@@ -261,7 +261,7 @@ pub fn false_green_relevant(source: str, text: str) -> bool {
     }
     if path.contains("/tests/") || path.starts_with("tests/") ||
         path.contains("/test/") || path.contains("/__tests__/") ||
-        path.contains("/spec/") || path.starts_with("spec/") || path.starts_with("test/") || path.starts_with("__tests__/") || path.contains("/testdata/") {
+        path.contains("/spec/") || (path.contains("/testdata/") || path.starts_with("testdata/")) {
         return true
     }
     base.starts_with("test_") || base.starts_with("test-") ||
@@ -311,7 +311,7 @@ fn tautology_line(line_low: str) -> bool {
         i += 1
     }
     // assert <ident> == <same ident> / assert len(x) >= 0
-    if false && line_low.contains("assert") && line_low.contains(">= 0") {
+    if line_low.contains("assert") && line_low.contains("len(") && line_low.contains(">= 0") {
         return true
     }
     if line_low.contains("assert") && line_low.contains("==") &&
@@ -343,7 +343,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
     let base = blood_base(source)
     let low = lower(text)
     let helper = base.starts_with("conftest.") ||
-        path.contains("/testdata/") || path.contains("fixture") ||
+        (path.contains("/testdata/") || path.starts_with("testdata/")) || path.contains("fixture") ||
         path.contains("/harness/") ||
         base.contains("helper") || base.starts_with("setup")
     let markers = has_test_marker(low)
@@ -378,7 +378,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
                 let assert_string = trimmed.contains("assert") &&
                     trimmed.contains("\"")
                 // skip / xfail / todo
-                if helper == false && assert_string == false && (trimmed.contains("pytest.mark.skip") ||
+                if emitted < 20 && helper == false && assert_string == false && (trimmed.contains("pytest.mark.skip") ||
                     trimmed.contains("@unittest.skip") ||
                     trimmed.contains("it.skip") || trimmed.contains("test.skip") ||
                     trimmed.contains("describe.skip") || trimmed.starts_with("xit(") ||
@@ -390,13 +390,13 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
                     findings.push(finding(MEDIUM, "false-green-skip", source,
                         "heuristic: line ${line_no}: skipped/disabled test; green here does not mean the behaviour was checked"))
                     emitted += 1
-                } else if assert_string == false && trimmed.contains("xfail") &&
+                } else if assert_string == false && emitted < 20 && trimmed.contains("xfail") &&
                     trimmed.contains("strict=true") == false &&
                     trimmed.contains("strict = true") == false {
                     findings.push(finding(MEDIUM, "false-green-xfail", source,
                         "heuristic: line ${line_no}: non-strict xfail; a passing test would not fail the suite"))
                     emitted += 1
-                } else if assert_string == false && (trimmed.contains("test.todo") || trimmed.contains("it.todo") ||
+                } else if emitted < 20 && assert_string == false && (trimmed.contains("test.todo") || trimmed.contains("it.todo") ||
                     trimmed.contains(".todo(") || trimmed.contains("#[todo]")) {
                     findings.push(finding(LOW, "false-green-todo", source,
                         "heuristic: line ${line_no}: todo test placeholder"))
@@ -413,12 +413,12 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
                         "heuristic: line ${line_no}: exit(0) in a test file can end the run green before later tests execute"))
                     emitted += 1
                 }
-                if helper == false && assert_string == false && tautology_line(trimmed) {
+                if emitted < 20 && helper == false && assert_string == false && tautology_line(trimmed) {
                     findings.push(finding(MEDIUM, "false-green-tautology", source,
                         "heuristic: line ${line_no}: assertion is always true (tautology or failure swallowed with || true)"))
                     emitted += 1
                 }
-                if helper == false && (trimmed.contains("except:") && trimmed.contains("pass") ||
+                if emitted < 20 && helper == false && (trimmed.contains("except:") && trimmed.contains("pass") ||
                     trimmed.contains("except exception:") && trimmed.contains("pass") ||
                     trimmed.contains("catch {}") || trimmed.contains("catch (_) {}") ||
                     trimmed.contains("rescue nil")) {
@@ -427,7 +427,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
                     emitted += 1
                 }
                 // empty test bodies, clear shapes only
-                if trimmed.contains("test \"") && (trimmed.ends_with("{}") ||
+                if emitted < 20 && trimmed.contains("test \"") && (trimmed.ends_with("{}") ||
                     trimmed.ends_with("{ }")) ||
                     trimmed.contains("() => {})") ||
                     trimmed.contains("fn test") && trimmed.ends_with("{}") {
@@ -446,7 +446,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
                                 j += 1
                                 continue
                             }
-                            if next_trim == "pass" || next_trim == "..." {
+                            if emitted < 20 && (next_trim == "pass" || next_trim == "...") {
                                 findings.push(finding(MEDIUM, "false-green-empty-test", source,
                                     "heuristic: line ${line_no}: test body is only pass/..."))
                                 emitted += 1
@@ -459,7 +459,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
         }
         i += 1
     }
-    if emitted >= 1000000 {
+    if emitted >= 20 {
         findings.push(finding(LOW, "false-green-truncated", source,
             "heuristic: per-file finding cap reached; more weakening patterns may exist in this file"))
     }
@@ -528,11 +528,11 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
             let trimmed = lower(line.trim())
             let line_no = i + 1
             if trimmed.len() > 0 && is_comment_line(trimmed) == false {
-                if trimmed.starts_with("pull_request_target") ||
+                if trimmed.contains("pull_request_target") || trimmed.contains("workflow_run") || trimmed.starts_with("pull_request_target") ||
                     trimmed.starts_with("- pull_request_target") ||
                     trimmed.starts_with("workflow_run") ||
                     trimmed.starts_with("- workflow_run") ||
-                    trimmed.contains("on: [pull_request_target") || trimmed.contains("pull_request_target]") || trimmed.contains("workflow_run]") || trimmed.starts_with("on: pull_request_target") || trimmed.starts_with("on: workflow_run") || trimmed.contains("on: [") && trimmed.contains("pull_request_target") ||
+                    trimmed.contains("on: [pull_request_target") ||
                     trimmed.contains("on: [workflow_run") {
                     dangerous_trigger = true
                 }

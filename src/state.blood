@@ -1118,6 +1118,8 @@ fn write_retention_stamp(home: str, today: str) needs { std.sys.Fs } {
 pub struct SnapshotStats {
     pub count: u64
     pub bytes: u64
+    pub stray: u64
+    pub unreadable: bool
 }
 
 fn snapshot_tree_bytes(dir: str, depth: u64) -> u64 needs { std.sys.Fs } {
@@ -1147,7 +1149,8 @@ fn snapshot_tree_bytes(dir: str, depth: u64) -> u64 needs { std.sys.Fs } {
 }
 
 pub fn snapshot_stats(home: str) -> SnapshotStats needs { std.sys.Fs } {
-    let stats = SnapshotStats { count: 0, bytes: 0 }
+    let stats = SnapshotStats { count: 0, bytes: 0, stray: 0,
+        unreadable: false }
     if home.len() == 0 {
         return stats
     }
@@ -1156,6 +1159,12 @@ pub fn snapshot_stats(home: str) -> SnapshotStats needs { std.sys.Fs } {
         return stats
     }
     let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .None {
+        // Exists but cannot be listed: doctor must not report
+        // a clean zero for a store it could not read.
+        stats.unreadable = true
+        return stats
+    }
     if listing is .Some(entries) {
         let i: u64 = 0
         while (i < entries.len()) {
@@ -1165,6 +1174,12 @@ pub fn snapshot_stats(home: str) -> SnapshotStats needs { std.sys.Fs } {
                     path_info("${dir}/${e.name}/MANIFEST.txt").kind == "file" {
                     stats.count += 1
                     stats.bytes += snapshot_tree_bytes("${dir}/${e.name}", 0)
+                } else {
+                    // Not a snapshot directory (stray file,
+                    // symlink, or a directory with no manifest):
+                    // retention never prunes it, so it would
+                    // otherwise accumulate invisibly.
+                    stats.stray += 1
                 }
             }
             i += 1
@@ -1729,6 +1744,107 @@ pub fn take_snapshot(home: str, session: str, cwd: str) -> str needs { std.sys.F
     dest
 }
 
+
+// Bundle root for a script path: nearest ancestor (up to 6
+// levels) carrying SKILL.md, canonicalised; "" when the
+// script is not inside a skill bundle.
+fn skill_bundle_root(script: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = script.clone()
+    if path.starts_with("~/") {
+        let user = user_home()
+        if user.len() > 0 {
+            path = "${user}${path[1..path.len()]}"
+        }
+    } else if path.starts_with("/") == false && cwd.len() > 0 {
+        path = "${cwd}/${path}"
+    }
+    let dir = path.clone()
+    let slash = dir.len()
+    let i: u64 = 0
+    while (i < dir.len()) {
+        if dir.byte(i) == 47 {
+            slash = i
+        }
+        i += 1
+    }
+    if slash == dir.len() {
+        return ""
+    }
+    dir = dir[0..slash].clone()
+    let hops: u64 = 0
+    while (hops <= 6 && dir.len() > 1) {
+        let info = path_info("${dir}/SKILL.md")
+        if info.kind == "file" || info.kind == "symlink" {
+            let resolved = try std.sys.Fs.resolve(dir)
+            if resolved is .Ok(canonical) {
+                return canonical
+            }
+            return dir
+        }
+        let parent_slash = dir.len()
+        let j: u64 = 0
+        while (j < dir.len()) {
+            if dir.byte(j) == 47 {
+                parent_slash = j
+            }
+            j += 1
+        }
+        if parent_slash == 0 || parent_slash == dir.len() {
+            break
+        }
+        dir = dir[0..parent_slash].clone()
+        hops += 1
+    }
+    ""
+}
+
+fn skill_script_decision(home: str, cwd: str,
+    command: str) -> bloodwall.policy.Decision needs { std.sys.Fs, std.sys.Env } {
+    let scripts = bloodwall.guard3.bash_script_paths(command)
+    let i: u64 = 0
+    while (i < scripts.len()) {
+        let item = scripts.get_view(i)
+        if item is .Some(script) {
+            let root = skill_bundle_root(script.to_owned(), cwd)
+            if root.len() > 0 {
+                let (files, skipped) =
+                    bloodwall.guard3.collect_skill_files(root)
+                if skipped > 0 {
+                    // Bounded walk; the audit below still judges
+                    // what was read, and the ask text names the
+                    // full scan command for the rest.
+                }
+                let audit = bloodwall.guard3.audit_skill_bundle(root, files)
+                if audit.has_high {
+                    return bloodwall.policy.ask("skill-high-findings",
+                        "bloodwall: skill bundle ${root} has high audit findings; running ${script} executes unaudited-shape code. Review with 'bloodwall scan --skills ${root}' first, then confirm.")
+                }
+                let pins: Vec<bloodwall.scan.Pin> = []
+                let pins_text = read_opt("${home}/pins.json")
+                if pins_text is .Some(text) {
+                    let parsed = bloodwall.scan.pins_parse_valid(text)
+                    if parsed is .Some(valid) {
+                        pins = valid
+                    }
+                }
+                let existing = bloodwall.scan.pin_lookup(pins,
+                    "skill:${root}")
+                if existing is .Some(pin) {
+                    if pin.hash != audit.bundle_hash {
+                        return bloodwall.policy.ask("skill-pin-changed",
+                            "bloodwall: skill bundle ${root} changed since it was pinned at ${pin.pinned_at}; running ${script} would execute the changed bundle. Review with 'bloodwall scan --skills ${root}', approve with --accept-pins, or confirm this run.")
+                    }
+                } else {
+                    return bloodwall.policy.ask("skill-unpinned",
+                        "bloodwall: skill bundle ${root} is not hash-pinned yet; running ${script} executes unreviewed bundle code. Audit and pin it with 'bloodwall scan --skills ${root}' first, or confirm this run.")
+                }
+            }
+        }
+        i += 1
+    }
+    bloodwall.policy.allow()
+}
+
 fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let payload = call.payload
     let home = call.home
@@ -1855,8 +1971,8 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     if cfg.guard_outbound && decision.action != bloodwall.policy.DENY && input_raw.len() > 0 {
         let allow_embed = decision.action == bloodwall.policy.ASK &&
             decision.kind == "credential-path"
-        let outbound = bloodwall.egress.decide_outbound(tool, input_raw)
-        if (outbound.action == bloodwall.policy.DENY && allow_embed == false) ||
+        let outbound = bloodwall.egress.decide_outbound(tool, input_raw, allow_embed)
+        if outbound.action == bloodwall.policy.DENY ||
             (outbound.action == bloodwall.policy.ASK &&
                 decision.action == bloodwall.policy.ALLOW) {
             decision = outbound
@@ -1889,6 +2005,37 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
         let existing = read_opt(log_path)
         if existing is .Some(text) {
             log_text = text
+        }
+    }
+    // Persistence-write guard: memory/settings/shell-rc/git
+    // config writes ask; hook/base-url/sandbox-off content,
+    // or any persistence write while the trifecta is armed,
+    // denies. Judged here because the trifecta leg lives in
+    // the session log loaded above.
+    let trifecta_armed_now = cfg.guard_trifecta &&
+        cfg.injection_mode != bloodwall.policy.INJECTION_OFF &&
+        bloodwall.guard2.trifecta_armed(log_text)
+    let persistence = bloodwall.guard3.decide_persistence(tool,
+        input_raw, trifecta_armed_now)
+    if persistence.action == bloodwall.policy.DENY {
+        record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: tool.clone(), kind: persistence.kind.clone(), detail: persistence.reason.clone() })
+        return .Some(decision_output(persistence))
+    }
+    if persistence.action == bloodwall.policy.ASK &&
+        decision.action == bloodwall.policy.ALLOW {
+        decision = persistence
+    }
+    // Skill-script guard: executing a script from a skill
+    // bundle that is unpinned, changed since its pin, or
+    // carrying high bundle findings asks first. A pinned,
+    // unchanged, no-high bundle runs without the ask.
+    if tool == "Bash" && decision.action == bloodwall.policy.ALLOW {
+        let command_opt = bloodwall.hook.extract_input_string(payload, "command")
+        if command_opt is .Some(c) {
+            let skill_decision = skill_script_decision(home, cwd, c)
+            if skill_decision.action == bloodwall.policy.ASK {
+                decision = skill_decision
+            }
         }
     }
     let trifecta = if cfg.guard_trifecta {
@@ -2145,8 +2292,10 @@ pub struct DedupStats {
     pub bytes: u64
     pub verified: u64
     pub corrupt: u64
+    pub unverified: u64
     pub stray: u64
     pub group_accessible: bool
+    pub unreadable: bool
 }
 
 // Store status for doctor: counts, bytes, and content-hash
@@ -2156,8 +2305,8 @@ pub struct DedupStats {
 // content no longer hashes to the name, which recall refuses.
 pub fn dedup_stats(home: str) -> DedupStats needs { std.sys.Fs } {
     let stats = DedupStats { exists: false, is_dir: false, blocks: 0,
-        bytes: 0, verified: 0, corrupt: 0, stray: 0,
-        group_accessible: false }
+        bytes: 0, verified: 0, corrupt: 0, unverified: 0, stray: 0,
+        group_accessible: false, unreadable: false }
     if home.len() == 0 {
         return stats
     }
@@ -2175,6 +2324,10 @@ pub fn dedup_stats(home: str) -> DedupStats needs { std.sys.Fs } {
         stats.group_accessible = true
     }
     let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .None {
+        stats.unreadable = true
+        return stats
+    }
     if listing is .Some(entries) {
         let i: u64 = 0
         while (i < entries.len()) {
@@ -2203,6 +2356,10 @@ pub fn dedup_stats(home: str) -> DedupStats needs { std.sys.Fs } {
                         } else {
                             stats.corrupt += 1
                         }
+                    } else {
+                        // Past the verification cap: counted,
+                        // never silently treated as verified.
+                        stats.unverified += 1
                     }
                 } else {
                     stats.stray += 1

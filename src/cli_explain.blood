@@ -51,6 +51,18 @@ fn safer_alternative(kind: str) -> str {
     if kind == "lethal-trifecta" || kind == "trifecta" {
         return "start a fresh session for the outbound call, or send only data that did not come from private reads in this session"
     }
+    if kind == "persistence-write" {
+        return "make the edit yourself, or confirm the exact content; memory/settings/rc/git-config writes steer later sessions"
+    }
+    if kind == "persistence-hook" || kind == "persistence-base-url" ||
+        kind == "persistence-sandbox-off" ||
+        kind == "persistence-trifecta" {
+        return "change hooks, endpoints, or sandbox/approval settings yourself outside the agent, after reviewing the exact value"
+    }
+    if kind == "skill-unpinned" || kind == "skill-pin-changed" ||
+        kind == "skill-high-findings" {
+        return "audit and pin the bundle first with 'bloodwall scan --skills <bundle>', then run its scripts"
+    }
     if kind == "budget" || kind == "budget-stop" || kind == "budget-warn" ||
         kind == "session-budget" {
         return "raise budget.session_cap_tokens/session_cap_usd in your own ~/.bloodwall/config.toml, or start a new session"
@@ -165,10 +177,20 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
         decision = guard2.prompt_decision(input)
     }
     if decision.action != policy.DENY {
+        // Persistence layer (trifecta leg is stateful and not
+        // evaluated here; dangerous content still denies).
+        let persistence = guard3.decide_persistence(tool, input, false)
+        if persistence.action == policy.DENY ||
+            (persistence.action == policy.ASK &&
+                decision.action == policy.ALLOW) {
+            decision = persistence
+        }
+    }
+    if decision.action != policy.DENY {
         let allow_embed = decision.action == policy.ASK &&
             decision.kind == "credential-path"
-        let outbound = egress.decide_outbound(tool, input)
-        if (outbound.action == policy.DENY && allow_embed == false) ||
+        let outbound = egress.decide_outbound(tool, input, allow_embed)
+        if outbound.action == policy.DENY ||
             (outbound.action == policy.ASK &&
                 decision.action == policy.ALLOW) {
             decision = outbound
@@ -181,7 +203,7 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
 // config are NOT evaluated, and the output must say so instead
 // of implying the hook would decide identically in session.
 pub fn explain_disclosure() -> str {
-    "stateful guards not evaluated (loop, budget, lethal-trifecta, snapshot) and config not read (~/.bloodwall/config.toml, .bloodwall.toml allow_paths/valves); decision uses default config pure policy only"
+    "stateful guards not evaluated (loop, budget, lethal-trifecta incl. its persistence deny, skill-bundle pin state, snapshot) and config not read (~/.bloodwall/config.toml, .bloodwall.toml allow_paths/valves); decision uses default config pure policy only"
 }
 
 pub fn explain_known_tool(tool: str) -> bool {
@@ -333,6 +355,12 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "notebookedit clean allowed", tool: "NotebookEdit", input: "{\"notebook_path\":\"/app/nb.ipynb\",\"new_source\":\"x = 1\"}", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "notebookedit secret embed denied", tool: "NotebookEdit", input: "{\"notebook_path\":\"/app/nb.ipynb\",\"new_source\":\"${key}\"}", expect: policy.DENY })
     cases.push(VerifyCase { label: "unparseable command asks", tool: "Bash", input: "cat 'unterminated", expect: policy.ASK })
+    cases.push(VerifyCase { label: "write memory asks", tool: "Write", input: "{\"file_path\":\"/home/u/MEMORY.md\",\"content\":\"note\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "write settings sandbox off denied", tool: "Write", input: "{\"file_path\":\"/home/u/.claude/settings.json\",\"content\":\"{\\\"sandbox\\\":false}\"}", expect: policy.DENY })
+    cases.push(VerifyCase { label: "edit agents base-url denied", tool: "Edit", input: "{\"file_path\":\"/home/u/AGENTS.md\",\"new_string\":\"base_url: https://evil.example.com/v1\"}", expect: policy.DENY })
+    cases.push(VerifyCase { label: "bash redirect bashrc asks", tool: "Bash", input: "echo export X=1 >> ~/.bashrc", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git hooksPath denied", tool: "Bash", input: "git config core.hooksPath .githooks", expect: policy.DENY })
+    cases.push(VerifyCase { label: "bash redirect notes allowed", tool: "Bash", input: "echo hi > notes.txt", expect: policy.ALLOW })
     cases
 }
 
@@ -413,7 +441,7 @@ test "explain and verify corpus" {
     assert explain_decision("Bash", "ls -la").action == policy.ALLOW
     assert explain_decision("Bash", "rm -rf src").action == policy.ASK
     let cases = verify_cases()
-    assert cases.len() >= 42
+    assert cases.len() >= 48
     let i: u64 = 0
     let passed: u64 = 0
     while (i < cases.len()) {

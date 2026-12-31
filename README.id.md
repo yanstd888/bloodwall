@@ -157,7 +157,7 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   pengulangan identik.
 - `bloodwall explain -- rm -rf src` mencetak keputusan, jenis
   rule, dan alternatif yang lebih aman tanpa mengeksekusi apa pun.
-- `bloodwall verify` menjalankan corpus guard bawaan (42 kasus, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable;
+- `bloodwall verify` menjalankan corpus guard bawaan (48 kasus, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable dan persistence-write;
   serangan + bersih) lewat keputusan yang sama.
 - Audit scan paket Blood (`package.blood` / `workspace.blood` /
   source `.blood`: `caps` hilang, caps Net/Process/Db dan Grants
@@ -204,10 +204,32 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   `.bloodwall.toml` proyek (merge tighten-only; key yang
   diabaikan disebutkan), dan melaporkan status dedup store
   (mode, blok, byte, verifikasi hash). `explain` menyatakan
-  guard stateful (loop/budget/trifecta/snapshot) dan config
+  guard stateful (loop/budget/trifecta termasuk persistence
+  deny-nya, state pin bundle skill, snapshot) dan config
   tidak dievaluasi, serta memperingatkan tool tak dikenal.
   Completion shell (bash/zsh/fish/powershell) mencakup flag
-  yang sama. Suite Unreleased: 181 test.
+  yang sama. Suite Unreleased: 190 test.
+- `scan --skills [PATH...]`: audit heuristik bundle skill
+  utuh (SKILL.md plus semua script, `node_modules` dibaca,
+  symlink dinilai dari target resolusinya, ringkasan
+  capability) dan hash-pin tiap bundle sebagai satu unit;
+  bundle yang berubah adalah temuan high `pin-changed`
+  sampai `--accept-pins`, dan bundle pertama kali terlihat
+  dengan temuan high tidak pernah di-pin. Hook bertanya
+  sebelum menjalankan script Bash dari bundle yang belum
+  terpin, berubah sejak pin, atau membawa temuan audit high.
+- Persistence-write guard: menulis file memori/instruksi/
+  settings agen, shell rc, dan git config/hooks bertanya
+  dulu; konten pemasangan hook, base URL non-resmi, atau
+  penonaktifan sandbox/approval di dalamnya ditolak, begitu
+  juga persistence write apa pun saat lethal trifecta aktif.
+- `scan --as-consumer [PATH...]`: membandingkan heuristik
+  `needs` pub fn terhadap caps manifest per cap (needs
+  melebihi caps, needs luas, caps tak terpakai) dan
+  menyebutkan edge `allow_ffi`/`allow_callbacks`; tanpa
+  pin/state. Ketiganya berlabel heuristik, tidak
+  mengeksekusi apa pun, exit 1 pada temuan medium ke atas
+  atau bila tidak ada yang terpindai.
 
 Perbandingan dengan destructive_command_guard, Guardrails AI,
 caveman, dan headroom — termasuk di mana mereka lebih kuat — ada

@@ -19,6 +19,7 @@ pub fn config_problems(text: str) -> Vec<str> {
 // problems in either scope.
 pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
     let problems: Vec<str> = []
+    let seen_keys: Vec<str> = []
     let lines = text.lines()
     let i: u64 = 0
     while (i < lines.len()) {
@@ -27,10 +28,12 @@ pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
             let line = line_raw.trim()
             if line.len() > 0 && line.byte(0) != 35 {
                 if line.byte(0) == 91 {
-                    if line.ends_with("]") == false {
+                    // [hook] # comment is a valid header.
+                    let header = policy.strip_toml_comment(line).trim()
+                    if header.ends_with("]") == false {
                         problems.push("config line ${i + 1}: malformed section header")
                     } else {
-                        let section = line[1..line.len() - 1].trim()
+                        let section = header[1..header.len() - 1].trim()
                         if section != "budget" && section != "report" &&
                             section != "loop" && section != "hook" &&
                             section != "state" && section != "guard" {
@@ -44,6 +47,26 @@ pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
                     } else if eq is .Ok(at) {
                         let key = line[0..at].trim()
                         let value = line[at + 1..line.len()].trim()
+                        // Runtime is section-agnostic and last
+                        // wins, so a duplicate key (even across
+                        // sections) silently overrides the first;
+                        // TOML itself rejects duplicates.
+                        let duplicate = false
+                        let sk: u64 = 0
+                        while (sk < seen_keys.len()) {
+                            let prev = seen_keys.get_view(sk)
+                            if prev is .Some(seen) {
+                                if seen == key {
+                                    duplicate = true
+                                }
+                            }
+                            sk += 1
+                        }
+                        if duplicate {
+                            problems.push("config line ${i + 1}: duplicate config key '${key}'; the later value silently wins at runtime")
+                        } else {
+                            seen_keys.push(key.clone())
+                        }
                         // Same quote-aware comment stripping as
                         // runtime parse_config: any unquoted #.
                         let bare = policy.strip_toml_comment(value).trim()
@@ -81,9 +104,9 @@ pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
                                 problems.push("config line ${i + 1}: fail_closed must be true or false")
                             }
                         } else if key == "allow_paths" {
-                            if value.starts_with("[") == false {
+                            if bare.starts_with("[") == false {
                                 problems.push("config line ${i + 1}: allow_paths must be a list")
-                            } else if allow_paths_broad(value) && project == false {
+                            } else if allow_paths_broad(bare) && project == false {
                                 problems.push("config line ${i + 1}: allow_paths contains a broad entry (/, ~, *, or a home/root directory) that un-denies credential paths wholesale")
                             }
                         } else if key == "injection_mode" {
@@ -116,11 +139,15 @@ pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
                                 problems.push("config line ${i + 1}: guard ${key} must be \"on\" or \"off\"")
                             }
                         } else if key == "disable_tier_a" {
-                            if bare == "true" && project == false {
+                            if bare != "true" && bare != "false" {
+                                problems.push("config line ${i + 1}: disable_tier_a must be true or false")
+                            } else if bare == "true" && project == false {
                                 problems.push("config line ${i + 1}: disable_tier_a = true would weaken Tier A provider-key redaction")
                             }
                         } else if key == "tier_a" {
-                            if bare == "false" && project == false {
+                            if bare != "true" && bare != "false" {
+                                problems.push("config line ${i + 1}: tier_a must be true or false")
+                            } else if bare == "false" && project == false {
                                 problems.push("config line ${i + 1}: tier_a = false would weaken Tier A provider-key redaction")
                             }
                         } else {
@@ -139,7 +166,9 @@ pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
 }
 
 fn allow_paths_broad(value: str) -> bool {
-    // Quoted entries in the list literal.
+    // Double-quoted entries only, matching runtime
+    // quoted_strings: a single-quoted entry never takes
+    // effect, so doctor must not flag (or bless) it.
     let i: u64 = 0
     while (i < value.len()) {
         if value.byte(i) == 34 {
@@ -148,11 +177,21 @@ fn allow_paths_broad(value: str) -> bool {
                 j += 1
             }
             if j < value.len() {
-                let entry = value[i + 1..j].clone()
-                if entry == "/" || entry == "/*" || entry == "~" || entry == "~/" ||
-                    entry == "~/*" || entry == "*" || entry == "." || entry == "./" ||
-                    entry == ".." || entry == "../" || entry == "/home" || entry == "/Users" ||
-                    entry == "/root" || entry == "\\\\" || entry == "C:\\\\" || entry == "C:/" {
+                let entry = value[i + 1..j].clone().trim()
+                // Trailing slashes do not narrow an entry:
+                // /home/ and /root/ are as broad as /home.
+                while (entry.len() > 1 && entry.ends_with("/")) {
+                    entry = entry[0..entry.len() - 1].clone()
+                }
+                if entry == "/" ||
+                    entry == "~" ||
+                    entry == "." ||
+                    entry == ".." || entry == "/home" ||
+                    entry == "/Users" || entry == "/root" ||
+                    entry == "\\" || entry == "\\\\" ||
+                    entry == "C:\\" || entry == "C:\\\\" ||
+                    entry == "C:" || entry == "C:/" ||
+                    home_dir_entry(entry) {
                     return true
                 }
                 i = j + 1
@@ -162,6 +201,45 @@ fn allow_paths_broad(value: str) -> bool {
         i += 1
     }
     false
+}
+
+// A whole home directory entry (/home/<user>, /Users/<user>,
+// C:\\Users\\<user>) un-denies every credential path under
+// it; a named subpath (/home/<user>/fixtures) does not.
+fn home_dir_entry(entry: str) -> bool {
+    let prefixes: Vec<str> = ["/home/", "/Users/"]
+    let i: u64 = 0
+    while (i < prefixes.len()) {
+        let item = prefixes.get_view(i)
+        if item is .Some(prefix) {
+            if entry.starts_with(prefix) {
+                let rest = entry[prefix.len()..entry.len()].clone()
+                return rest.len() > 0 && rest.contains("/") == false
+            }
+        }
+        i += 1
+    }
+    if entry.len() > 9 && entry.byte(1) == 58 &&
+        entry[2..9] == "\\Users\\" {
+        let rest = entry[9..entry.len()].clone()
+        return rest.len() > 0 && rest.contains("\\") == false &&
+            rest.contains("/") == false
+    }
+    false
+}
+
+// Toolchain pin comparison: "v0.0.28" and "0.0.28" are the
+// same pin; doctor must not report a mismatch for the v.
+pub fn version_pin_equal(pin: str, version: str) -> bool {
+    let a = pin.trim()
+    let b = version.trim()
+    if a.starts_with("v") && a.len() > 1 {
+        a = a[1..a.len()].clone()
+    }
+    if b.starts_with("v") && b.len() > 1 {
+        b = b[1..b.len()].clone()
+    }
+    a == b
 }
 
 pub fn local_settings_path(settings: str) -> str {
@@ -403,7 +481,7 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             let env_version = ""
             let env_opt = std.sys.Env.var("BLOOD_VERSION")
             if env_opt is .Some(v) { env_version = v }
-            if env_version.len() > 0 && env_version != pin {
+            if env_version.len() > 0 && version_pin_equal(pin, env_version) == false {
                 problems += 1
                 lines.push("[problem] package.blood toolchain pin ${pin} != BLOOD_VERSION ${env_version}; Blood breaks compatibility between pre-1.0 releases")
             } else if path_lookup("blood").len() == 0 && path_lookup("blood.exe").len() == 0 {
@@ -642,9 +720,16 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 problems += 1
                 lines.push("[problem] dedup store ${home}/dedup is group/other-accessible; it should be owner-only 0700")
             }
+            if dedup.unreadable {
+                problems += 1
+                lines.push("[problem] dedup store ${home}/dedup exists but cannot be listed; its contents were not checked")
+            }
             if dedup.corrupt > 0 {
                 problems += 1
                 lines.push("[problem] dedup store has ${dedup.corrupt} corrupt block(s) whose content no longer hashes to the name; recall refuses them")
+            }
+            if dedup.unverified > 0 {
+                lines.push("[warn] dedup store has ${dedup.unverified} block(s) past the hash-verification cap; they were counted but not verified this run")
             }
             if dedup.stray > 0 {
                 problems += 1
@@ -680,6 +765,14 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     if home_known && state_dir_usable(home) {
         let snaps = state.snapshot_stats(home)
+        if snaps.unreadable {
+            problems += 1
+            lines.push("[problem] snapshots dir ${home}/snapshots exists but cannot be listed; its contents were not checked")
+        }
+        if snaps.stray > 0 {
+            problems += 1
+            lines.push("[problem] snapshots dir has ${snaps.stray} stray entr(ies) that are not snapshot directories with a MANIFEST.txt; retention never prunes them")
+        }
         if snaps.count > 0 || retention.snapshots_pruned > 0 {
             lines.push("[ok] snapshots: ${snaps.count} pre-destructive snapshot(s), ${snaps.bytes} byte(s) under ${home}/snapshots (pruned by state.retention_days like events/session logs; ${retention.snapshots_pruned} pruned this run)")
         }

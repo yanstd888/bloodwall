@@ -2,8 +2,37 @@
 
 ## Unreleased
 
+- Skill-bundle pin, persistence-write guard, and Blood
+  as-consumer audit (190 tests, verify corpus 48 cases):
+  `scan --skills [PATH...]` heuristically audits whole skill
+  bundles (SKILL.md plus every script, `node_modules` read,
+  symlinks judged by resolved target, capability summary)
+  and hash-pins each bundle as one unit (`skill:<path>` in
+  pins.json); a changed bundle is a high `pin-changed`
+  finding until `--accept-pins`, and a first-seen bundle
+  with high findings is never pinned. The hook asks before
+  running a Bash script from a bundle that is unpinned,
+  changed since its pin, or carrying high audit findings.
+  Persistence writes (agent memory/instructions/settings,
+  shell rc files, git config/hooks) ask first in the hook;
+  writing hook-install, non-official base-URL, or
+  sandbox/approval-off content into them is denied, as is
+  any persistence write while the lethal trifecta is armed
+  (`git config core.hooksPath` and credential-helper/alias
+  writes deny too). `scan --as-consumer [PATH...]`
+  heuristically compares `pub fn` needs against manifest
+  caps per cap (needs exceeding caps, broad needs, unused
+  caps) and names the `allow_ffi`/`allow_callbacks` edge;
+  no pins, no state. All three are labelled heuristic,
+  execute nothing, and exit 1 on medium-or-higher findings
+  or when nothing was scanned. This repo scans clean under
+  `--as-consumer`, `--false-green`, and `--ci`. Regression:
+  `tests/test_guard_tier1.sh` sections I-L and two new
+  Claude Code harness scenarios (persistence ask,
+  unpinned-skill ask; 7/7 local).
+
 - Static audit scans + doctor/explain/completions hardening
-  (181 tests, verify corpus 42 cases): `scan --false-green
+  (190 tests, verify corpus 48 cases): `scan --false-green
   [PATH...]` heuristically audits test weakening (test files
   without tests/assertions, skip/xfail/todo, `exit(0)` in
   tests, unclaimed `.blood` test batches outside `src/` unless
@@ -34,9 +63,26 @@
   config are not evaluated, warns on unknown tools, and gives
   safer alternatives for unparseable/budget/trifecta kinds;
   `verify` adds apply_patch/WebFetch/NotebookEdit/unparseable
-  cases (42 total). Completions for bash/zsh/fish/powershell
+  cases (48 total with the persistence cases above). Completions for bash/zsh/fish/powershell
   cover the same flags (zsh/fish/powershell gained
   explain/verify parity).
+
+- PR41 CodeRabbit hardening: manifest audit is token-aware and
+  root-scoped (string contents and Dep/Grant caps never declare
+  or grant root authority; `allow_ffi: false` grants nothing),
+  Git dependency pins are judged per dependency (branch,
+  unpinned, non-SHA rev, and `file://` named per dep; one pinned
+  dep masks no sibling), MCP split-payload descriptions are
+  JSON-decoded by a string tokenizer (escaped keys/values and
+  mid-word splits join; a `description` inside another string is
+  not a key), the false-green sibling-package exemption walks
+  ancestor subpackages but the root package no longer exempts
+  its own `fixtures/`, and doctor/state report duplicate config
+  keys, broad home-directory `allow_paths`, `v`-prefixed
+  toolchain pins, unverified/unreadable dedup blocks, and stray
+  or unreadable snapshot entries. `scan --caps-json` deps now
+  carry `source_kind` and structured `git` pin fields; root
+  `ffi.allow_ffi` is the root's own allowance only.
 
 - Tier1 wiring + guard valves + Blood caps statement:
   the Claude Code matcher now covers
