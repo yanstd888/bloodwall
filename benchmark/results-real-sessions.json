@@ -5,7 +5,7 @@
     "cost_delta": "estimate: chars/4 tokens, fixture prices, output tokens assumed unchanged",
     "task_success": "not measured by replay; mechanism proxies only (see task_success_proxy)"
   },
-  "replay_source": "claude-code-store",
+  "replay_source": "default-stores",
   "inventory_by_store": {
     "claude-code": {
       "store_present": false,
@@ -26,7 +26,9 @@
     "opencode": {
       "store_present": true,
       "session_files": 0,
-      "bytes": 0
+      "bytes": 0,
+      "sqlite_store_present": false,
+      "sqlite_store_bytes": 0
     },
     "continue": {
       "store_present": false,
@@ -59,9 +61,16 @@
       "bytes": 0
     }
   },
+  "eligible_sessions_by_format": {
+    "claude-code": 0,
+    "codex": 0,
+    "opencode": 0
+  },
+  "eligible_sessions": 0,
   "eligible_claude_format_sessions": 0,
+  "excluded_mock_files": 0,
   "prices_source": "benchmark/prices.fixture.toml (illustrative)",
   "replay": null,
   "task_success_proxy": null,
-  "blocker": "no eligible real sessions on this machine: 0 session files across 10 known local transcript stores, 0 in the Claude Code store. Cost delta and task success on real sessions remain unmeasured; synthetic Q3 / mock Q4 numbers must not be quoted as real-session results. Unblock: run this script where consented, anonymised real sessions exist."
+  "blocker": "no eligible real sessions on this machine: 0 session files across 10 known local transcript stores, 0 replayable Claude Code / Codex / OpenCode sessions (env overrides $CLAUDE_CONFIG_DIR, $CODEX_HOME, $XDG_DATA_HOME honoured; mock/harness transcripts excluded). Cost delta and task success on real sessions remain unmeasured; synthetic Q3 / mock Q4 numbers must not be quoted as real-session results. Unblock: run benchmark/consented_collection_kit.py where consented real sessions exist (see benchmark/COLLECTION_KIT.md)."
 }

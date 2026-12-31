@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Injection false-positive measurement on local real transcripts.
 
-Replays recorded tool outputs from local Claude Code-format
-sessions through the real `bloodwall hook` PostToolUse path in
-flag mode (the default; wrap mode flags the identical outputs,
+Replays recorded tool outputs from local Claude Code, Codex, and
+OpenCode sessions through the real `bloodwall hook` PostToolUse
+path in flag mode (the default; wrap mode flags the identical outputs,
 only the response differs) and counts how many outputs the
 injection scorer flags.
 
@@ -32,16 +32,19 @@ Usage:
   python3 benchmark/injection_real_session_fp.py [path-to-bloodwall]
       [--transcript-dir DIR] [--assume-clean] [--out FILE]
 
---transcript-dir replays Claude Code-format .jsonl files from an
-owner-supplied directory instead of the default Claude Code
-store (the path is never written to the output). By default the
+--transcript-dir replays owner-supplied transcripts instead of
+the default stores (Claude Code / Codex .jsonl sniffed per file,
+and/or an OpenCode store at DIR or DIR/opencode; the path is
+never written to the output). Default stores honour
+$CLAUDE_CONFIG_DIR, $CODEX_HOME, and $XDG_DATA_HOME. For a
+guided, consent-gated run see benchmark/consented_collection_kit.py
+and benchmark/COLLECTION_KIT.md. By default the
 aggregate block is merged into benchmark/results-injection.json
 under "real_session_fp", preserving the synthetic corpus
 results; --out writes a standalone JSON file instead. Exit 0
 even when no eligible sessions exist: "0 found" is a result,
 recorded as unmeasured, not an error and never rounded up.
 """
-import glob
 import json
 import math
 import os
@@ -52,8 +55,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from real_session_replay import (  # noqa: E402
-    HOME, MIN_PUBLISH_SESSIONS, REPO, STORES, inventory,
-    parse_session, payload_for,
+    MIN_PUBLISH_SESSIONS, REPO, canonical_tool, discover_sessions,
+    inventory, payload_for,
 )
 
 FLAG_MARKER = "prompt-injection attempt"
@@ -61,6 +64,7 @@ BUCKETS = ("bash", "read", "grep", "webfetch", "mcp", "other")
 
 
 def bucket_of(tool):
+    tool = canonical_tool(tool)
     if tool == "Bash":
         return "bash"
     if tool == "Read":
@@ -112,9 +116,10 @@ def run_hook(binary, home, cwd, tool, response):
     return json.loads(r.stdout)["hookSpecificOutput"]
 
 
-def measure(binary, files, assume_clean):
+def measure(binary, sessions, assume_clean):
+    """sessions: parsed [(tool_outputs, usage), ...], any format."""
     agg = {
-        "sessions_eligible": len(files),
+        "sessions_eligible": len(sessions),
         "sessions_with_tool_outputs": 0,
         "tool_outputs": 0,
         "tool_output_chars": 0,
@@ -129,8 +134,7 @@ def measure(binary, files, assume_clean):
         os.makedirs(home)
         with open(os.path.join(home, "config.toml"), "w") as fh:
             fh.write('[hook]\ninjection_mode = "flag"\n')
-        for path in files:
-            outputs, _usage = parse_session(path)
+        for outputs, _usage in sessions:
             if not outputs:
                 continue
             agg["sessions_with_tool_outputs"] += 1
@@ -216,39 +220,30 @@ def main(argv):
             return 2
         else:
             binary = os.path.abspath(arg)
-    if transcript_dir:
-        real_dir = os.path.realpath(transcript_dir)
-        if os.path.commonpath([real_dir, REPO]) == REPO:
-            print("transcript dir inside the repository refused: "
-                  "mock/harness transcripts are not real sessions",
-                  file=sys.stderr)
-            return 2
-        files = sorted(glob.glob(os.path.join(transcript_dir,
-                                              "**", "*.jsonl"),
-                                 recursive=True))
-        source = "owner-supplied-dir"
-    else:
-        store = os.path.join(HOME, STORES["claude-code"][0])
-        files = sorted(glob.glob(os.path.join(
-            store, STORES["claude-code"][1])))
-        source = "claude-code-store"
-    kept = [f for f in files
-            if os.path.commonpath([os.path.realpath(f), REPO]) != REPO]
-    excluded_mock = len(files) - len(kept)
+    try:
+        by_format, excluded_mock = discover_sessions(transcript_dir)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    sessions = [s for fmt in ("claude-code", "codex", "opencode")
+                for s in by_format[fmt]]
+    source = "owner-supplied-dir" if transcript_dir else "default-stores"
     inv = inventory()
-    agg = measure(binary, kept, assume_clean)
-    if not kept:
+    agg = measure(binary, sessions, assume_clean)
+    if not sessions:
         total_files = sum(e["session_files"] for e in inv.values())
         status = (
             "unmeasured: no eligible real sessions on this "
             f"machine ({total_files} session files across "
-            f"{len(inv)} known local transcript stores, 0 in the "
-            "Claude Code store; mock-harness transcripts "
+            f"{len(inv)} known local transcript stores, 0 "
+            "replayable Claude Code / Codex / OpenCode sessions; "
+            "mock-harness transcripts "
             "excluded). The real-session injection FP rate is "
             "unmeasured, not 0; synthetic clean-session numbers "
             "must not be quoted as the real-session rate. "
-            "Unblock: run this script where consented real "
-            "sessions exist.")
+            "Unblock: run benchmark/consented_collection_kit.py "
+            "where consented real sessions exist (see "
+            "benchmark/COLLECTION_KIT.md).")
     elif not agg["tool_outputs"]:
         status = ("unmeasured: eligible sessions contained no "
                   "tool outputs to replay")
@@ -275,6 +270,8 @@ def main(argv):
         "binary_version": binary_version(binary),
         "inventory_by_store": inv,
         "excluded_mock_files": excluded_mock,
+        "eligible_sessions_by_format": {
+            fmt: len(by_format[fmt]) for fmt in by_format},
         **agg,
         "status": status,
     }
