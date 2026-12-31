@@ -315,15 +315,92 @@ repeated share is published so the unaddressed cost is visible
 rather than implied away. (Update, v0.3.4: reversible dedup
 now exists as opt-in `hook.dedup_mode = "on"`, default off; it
 was not part of this replay, whose dedup delta remains zero.
-Its separate synthetic corpus is `benchmark/dedup_corpus.py`:
-exact large repeats save 40-76% of model-visible bytes in
-those scenarios, unique/changed/small/flagged cases save 0,
-and no real-session percentage is claimed.) No fixture secret survived redaction
+Its separate synthetic corpus is `benchmark/dedup_corpus.py`
+(see "Dedup — realistic corpus" below): exact large repeats
+save 40-76% of model-visible bytes in those scenarios,
+near-repeat/unique/changed/small/flagged cases save 0 while
+still paying store disk, a mixed 40-call session saves 28.4%,
+and no real-session percentage is claimed. Recommendation
+there: keep the default off, opt in for repeat-heavy work.) No fixture secret survived redaction
 (0 leaks) and no output shape broke in either arm.
 
 Anyone quoting a bloodwall savings percentage from this section
 is misquoting it: on this synthetic mix bloodwall is a small
 net cost, bought for redaction and warnings, not a discount.
+
+## Dedup — realistic corpus, saving vs loss, default on or off?
+
+`benchmark/dedup_corpus.py` (17 scenarios through the real hook
+binary, dedup on vs off, model-visible bytes not tokens; raw
+output [`benchmark/results-dedup.json`](benchmark/results-dedup.json)).
+The realistic shapes are hand-shaped like cargo/pytest/`go test
+-v`/application-log output, not captured sessions. Every emitted
+reference is recall-verified and reconstructs the dedup-off
+response exactly; a planted secret never reaches the store.
+
+Where dedup wins — large paragraphs byte-identical across reruns:
+
+| Scenario | Saved | Net if model recalls 50% of refs | Break-even recall rate |
+| --- | --- | --- | --- |
+| 8 KiB file read x5 | 31,492 / 41,340 (76.2%) | +14,990 | 0.95 |
+| Build log rerun x6 (header/summary change only) | 25,690 / 35,052 (73.3%) | +11,535 | 0.91 |
+| Pytest rerun x6 (stable failures) | 17,700 / 26,340 (67.2%) | +7,540 | 0.87 |
+| Crash stack x5 (unique context) | 8,160 / 12,415 (65.7%) | +3,324 | 0.84 |
+| Shared 2 KiB paragraph x4 | 5,049 / 12,408 (40.7%) | +1,958 | 0.82 |
+
+Where dedup loses — saving exactly 0, disk still paid. The
+realistic failure mode is the near-repeat: output ~99% identical
+but with changed bytes inside every large paragraph (per-test
+durations, per-line timestamps), which exact dedup cannot touch,
+while every variant is stored and the store is never pruned:
+
+| Scenario | Saved | Store paid |
+| --- | --- | --- |
+| `go test -v` rerun x6 (duration jitter) | 0 / 42,258 | 18 files, 41,328 B |
+| App log x6 (timestamp every line) | 0 / 58,254 | 6 files, 58,254 B |
+| One line changed in 8 KiB, no blank lines, x5 | 0 / 41,285 | 5 files, 41,285 B |
+| Unique 5 KiB reads x20 (no repeat at all) | 0 / 103,580 | 20 files, 103,240 B |
+| ~900 B paragraph x10 (under 1024 B threshold) | 0 / 8,770 | 0 |
+| Small / flagged repeats | 0 | 0 |
+
+One mixed 40-call session in a single store (unique reads,
+build/pytest reruns, go-test and timestamped-log near-repeats,
+crash stack, exact repeated read, small outputs): **saved
+45,860 / 161,371 bytes (28.4%)**, 16 references, store 24 files /
+100,920 B — **2.20 store bytes per byte saved**, retained until
+the user deletes `~/.bloodwall/dedup/`. Recall sensitivity
+(each recall re-adds the full block; recall-call overhead
+excluded, so break-even is an upper bound): recalling 25% of
+references nets +33,231 (20.6%), 50% nets +20,602 (12.8%),
+100% nets **−4,656**; break-even recall rate **0.91**.
+Latency is not the blocker: interleaved median hook time
+(25 calls/arm, startup in both arms) differed by −0.05 to
++1.46 ms across exact/unique/near-repeat/small shapes in the
+recorded run, and the sign flips between runs — noise at these
+sizes, no measurable dedup latency cost up to ~10 KiB outputs.
+
+**Recommendation: keep dedup default off; opt in for
+repeat-heavy work.** The numbers say the saving is real but
+concentrated: 65–76% on reruns whose large paragraphs stay
+byte-identical, exactly 0 on the near-repeat shapes real logs
+and `go test -v` actually produce — and those, plus every
+unique large block, still pay unbounded, unpruned disk and
+persist (redacted) tool output by default. A default-on flip
+would tax every user, including zero-repeat sessions (103 KB
+stored, 0 saved above), for a benefit only repeat-heavy
+sessions collect; and the two quantities that decide the real
+net — the exact-repeat share and the model's recall rate in
+real sessions — are still unmeasured (0 eligible real sessions,
+see Not measured), so flipping on a synthetic corpus alone
+would be guessing. Turn it on (`hook.dedup_mode = "on"`) if
+you rerun the same build/test/read and its large paragraphs
+stay stable: even recalling half the references still nets
+roughly half the headline saving there. Revisit the default
+when real-session replay measures a median saving worth the
+retention (proposed bar: >10% of model-visible bytes at a
+measured recall rate under 50%) and the store is bounded
+(pruning/TTL) or near-repeats are handled — until then, off
+by default is the honest setting, not a missing feature.
 
 ## Q4 — Does bloodwall break tasks? (mock model, not a real model)
 
@@ -373,20 +450,34 @@ warning — none of that is measured here.
   anonymised real sessions replayed counterfactually (spec
   §24.4) are still unmeasured, and bloodwall publishes no
   real-world savings percentage. Anyone quoting one is
-  inventing it. Inventory audit 2026-12-29
-  (`benchmark/real_session_replay.py`, aggregates only — no
-  content, paths, or session ids in the output): **0 eligible
-  real sessions on the maintainer machine** — 0 session files
-  across 10 known local transcript stores (Claude Code, Codex
-  and its archive, OpenCode, Continue, Cline, Roo Code, Gemini
-  CLI, Qwen Code, Cursor), 0 projects in the Claude Code store.
-  Mock-harness transcripts in the workspace are scripted test
-  runs, not real sessions, and were excluded. Raw inventory:
+  inventing it. Inventory audits 2026-12-29 and re-run
+  2026-12-30 (`benchmark/real_session_replay.py`, aggregates
+  only — no content, paths, or session ids in the output):
+  **0 eligible real sessions on the maintainer machine** —
+  0 session files across 10 known local transcript stores
+  (Claude Code, Codex and its archive, OpenCode, Continue,
+  Cline, Roo Code, Gemini CLI, Qwen Code, Cursor), 0 projects
+  in the Claude Code store, and 0 replayable sessions by format
+  (Claude Code 0, Codex 0, OpenCode 0). The 2026-12-30 re-run
+  widened the search before concluding: the agents' own
+  overrides (`$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`,
+  `$XDG_DATA_HOME` — all unset here), OpenCode's
+  `storage/{session,message,part}` records and `opencode.db`
+  SQLite store (neither present; only empty log/repos
+  directories), and other local agent directories (Cline,
+  Hermes, Crush, Kilo, and similar — placeholder configs or
+  empty, no transcripts). Mock-harness transcripts in the
+  workspace are scripted test runs, not real sessions, and
+  were excluded. Raw inventory:
   [`benchmark/results-real-sessions.json`](benchmark/results-real-sessions.json).
-  The replay script is ready and fixture-tested; the blocker is
-  data, not tooling. Run it where consented real sessions exist
-  (distributions are suppressed below 5 sessions so a published
-  result stays anonymised).
+  The blocker is data, not tooling: the consented collection
+  kit (`benchmark/consented_collection_kit.py`, guide in
+  [`benchmark/COLLECTION_KIT.md`](benchmark/COLLECTION_KIT.md))
+  now replays Claude Code, Codex, and OpenCode sessions on the
+  owner's machine behind an explicit `--i-consent` gate,
+  with a privacy self-check before writing and distributions
+  suppressed below 5 sessions so a published result stays
+  anonymised. Run it where consented real sessions exist.
 - **Q4 task success with a real model** — the mock harness
   above proves mechanism and honest task cost under a scripted
   policy, not model outcomes. Repeated real-model runs with
@@ -412,8 +503,10 @@ warning — none of that is measured here.
   all security docs or source quoting attack phrases, which is
   the expected false-positive class. Real-session FP rate is
   unmeasured, and synthetic positives flatter recall.
-  `benchmark/injection_real_session_fp.py` now measures it where
-  consented real sessions exist (aggregates only -- counts,
+  `benchmark/injection_real_session_fp.py` (and the consented
+  collection kit above) now measures it where consented real
+  sessions exist, across Claude Code, Codex, and OpenCode
+  formats (aggregates only -- counts,
   rates, tool buckets; no content, paths, or session ids;
   mock-harness transcripts refused/excluded; per-session
   distributions suppressed below 5 sessions). Unlabelled
@@ -421,16 +514,19 @@ warning — none of that is measured here.
   may be a real injection, so FP <= flagged and the FP rate
   stays null; flagged counts as FP only under the owner's
   `--assume-clean` attestation. Run on the maintainer machine
-  2026-12-29 it found the same inventory as above: **0 eligible
+  2026-12-29 and re-run 2026-12-30 it found the same inventory
+  as above: **0 eligible
   real sessions, 0 tool outputs, candidate and FP rates both
   null -- unmeasured, not 0** (`real_session_fp` block in
   [`benchmark/results-injection.json`](benchmark/results-injection.json),
   preserved across synthetic-corpus regeneration). The full
   recorded coverage of that block, so nothing in it is implied
-  away: replay source `claude-code-store` on binary 0.3.3;
+  away: replay source `default-stores` on binary 0.3.4;
   inventory across the 10 stores above (only the OpenCode
-  store directory present, 0 session files everywhere, 0
-  projects in the Claude Code store); 0 mock files excluded;
+  store directory present, no `opencode.db`, 0 session files
+  everywhere, 0 projects in the Claude Code store, 0 eligible
+  sessions by format — Claude Code/Codex/OpenCode all 0);
+  0 mock files excluded;
   0 eligible sessions, 0 sessions with tool outputs, 0 tool
   outputs, 0 tool-output chars, 0 injection-flagged outputs,
   0 sessions with a flagged output; per-tool buckets
