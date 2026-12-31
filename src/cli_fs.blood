@@ -29,7 +29,7 @@ fn relevant_file(path: str) -> bool {
     if base == "SKILL.md" || base == "AGENTS.md" || base == ".mcp.json" || base == "settings.json" {
         return true
     }
-    ends_with_ci(path, ".json") || ends_with_ci(path, ".md") || ends_with_ci(path, ".toml") || ends_with_ci(path, ".txt")
+    ends_with_ci(path, ".json") || ends_with_ci(path, ".md") || ends_with_ci(path, ".toml") || ends_with_ci(path, ".txt") || ends_with_ci(path, ".blood")
 }
 
 fn collect_files(dir: str, depth: u64, move out: Vec<str>) -> (Vec<str>, u64) needs { std.sys.Fs } {

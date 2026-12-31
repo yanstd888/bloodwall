@@ -36,9 +36,19 @@ also prunes expired events and session logs (see
 Check MCP configs,
 .I SKILL.md
 /
-.I AGENTS.md
-and agent settings before install: embedded secrets, instruction
-override, exfiltration, broad permissions. Clean items are
+.I AGENTS.md,
+agent settings, and Blood packages
+.RI ( package.blood
+/
+.I workspace.blood
+/
+.I .blood
+sources: missing caps, broad Net/Process/Db caps and Grants,
+unpinned or branch-pinned Git deps, allow_ffi/allow_callbacks,
+unaudited crypto/TLS deps, early MCP-suite deps, unpinned
+toolchain, std.Unsafe/FFI) before install: embedded secrets,
+instruction override, exfiltration, broad permissions. Clean
+items are
 hash-pinned in
 .I ~/.bloodwall/pins.json\fR;
 a changed pin is a high finding until
