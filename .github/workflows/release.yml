@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: "0.0.26"
+  BLOOD_VERSION: "0.0.28"
 
 jobs:
   build:
@@ -65,12 +65,12 @@ jobs:
           LABEL: ${{ matrix.label }}
         run: |
           # Pinned release archive + official SHA-256 from the
-          # anomalyco/blood v0.0.26 release notes:
+          # anomalyco/blood v0.0.28 release notes:
           # no installer script is fetched or executed.
           case "$LABEL" in
-            linux-x86_64) SHA=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
-            linux-arm64) SHA=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
-            macos-arm64) SHA=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+            linux-x86_64) SHA=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+            linux-arm64) SHA=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+            macos-arm64) SHA=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
             *) echo "no pinned Blood archive for $LABEL" >&2; exit 1 ;;
           esac
           ASSET="blood-${BLOOD_VERSION}-${LABEL}.tar.gz"
@@ -98,13 +98,13 @@ jobs:
         shell: pwsh
         run: |
           # Pinned release archive + official SHA-256 from the
-          # anomalyco/blood v0.0.26 release notes:
+          # anomalyco/blood v0.0.28 release notes:
           # no installer script is fetched or executed.
           $asset = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
           $zip = Join-Path $env:RUNNER_TEMP $asset
           Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$asset" -OutFile $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb') {
+          if ($hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') {
             throw "Blood archive checksum mismatch: $hash"
           }
           $dest = Join-Path $env:USERPROFILE '.blood-dist'

@@ -24,14 +24,16 @@ telemetry, and this build makes no network calls at all.
 **Claude Code first, OpenCode and Codex via adapters.** The hook
 contract is proven on Claude Code; OpenCode (`adapters/opencode/`)
 and Codex (`adapters/codex/`) run the same engine, each verified
-against its real runtime with a local mock provider. Other agents
-are not supported yet (see FAQ).
+against its real runtime with a local mock provider. A Cursor
+adapter prototype (`adapters/cursor/`) is mock-verified only, not
+yet against a real Cursor install. Other agents are not supported
+yet (see FAQ).
 
 > Status: **v0.3.4.** Codex adapter, reversible dedup
 > (opt-in, off by default), and shell/scan hardening, on
 > top of v0.3.3. Covered by 162 package tests.
 > `bloodwall version` reports `0.3.4`.
-> Building from source needs Blood 0.0.26 and Clang 16+.
+> Building from source needs Blood 0.0.28 and Clang 16+.
 
 | Platform | Verification |
 |---|---|
@@ -248,15 +250,26 @@ unique large blocks still cost store disk. The store is not
 pruned by `state.retention_days` (a reference already shown
 must stay recallable); delete `~/.bloodwall/dedup/` to clear
 it. Measured on the synthetic corpus in
-`benchmark/dedup_corpus.py` (model-visible bytes, not tokens):
-an 8 KiB file read 5 times saved 31,492 of 41,340 bytes
-(76.2%), a shared 2 KiB paragraph across 4 outputs saved
-40.7%, and the unique/near-repeat/small/flagged cases saved
-exactly 0. If the model recalls every repeat, dedup is a net
-loss of the reference + note overhead (about 378 bytes at the
-measured sizes); it wins only when the model can work from
-the reference because it already saw the block once. No
-savings percentage for real sessions is claimed.
+`benchmark/dedup_corpus.py` (model-visible bytes, not tokens;
+full table in `BENCHMARK.md`): reruns whose large paragraphs
+stay byte-identical save 65–76% (8 KiB read x5: 76.2%; build
+log x6: 73.3%; pytest x6: 67.2%; crash stack x5: 65.7%), and
+one mixed 40-call session saved 45,860 of 161,371 bytes
+(28.4%) while storing 100,920 bytes. The realistic loss is
+the near-repeat — `go test -v` duration jitter or a log
+timestamped on every line changes bytes inside every large
+paragraph, so ~99%-identical output saves exactly 0 and every
+variant is still stored, as is every unique large block
+(20 unique 5 KiB reads: 0 saved, 103,240 bytes stored).
+Recalling half the references in the mixed session still nets
++20,602 bytes; recalling all of them nets −4,656 (break-even
+recall rate 0.91, recall-call overhead excluded). That is why
+dedup stays **off by default**: the saving is concentrated in
+repeat-heavy work, while the disk and retention cost is paid
+by everyone, and real-session repeat/recall rates are still
+unmeasured. Turn it on if you rerun the same build, test, or
+read with stable large paragraphs. No savings percentage for
+real sessions is claimed.
 
 ## How the Claude Code hook firewall works
 
@@ -320,10 +333,13 @@ not.
   co-occurring across paragraphs scored as exfiltration), plus
   0/36 of this README's own paragraphs flagged. Real-session
   false-positive rate is unmeasured: 0 eligible real sessions
-  on the maintainer machine (2026-12-29), so the rate is null,
-  not 0. `benchmark/injection_real_session_fp.py` measures it
-  aggregate-only where consented sessions exist; unlabelled
-  flagged outputs are FP candidates, counted as FP only under
+  on the maintainer machine (audited 2026-12-29, re-run
+  2026-12-30 across Claude Code/Codex/OpenCode stores), so the
+  rate is null, not 0. The consented collection kit
+  (`benchmark/consented_collection_kit.py`, guide:
+  `benchmark/COLLECTION_KIT.md`) measures it aggregate-only on
+  the session owner's machine behind an explicit consent gate;
+  unlabelled flagged outputs are FP candidates, counted as FP only under
   an owner-attested-clean run. A project
   `.bloodwall.toml` can tighten the mode (`flag` to `wrap`) but
   never weaken it. Disable with `hook.injection_mode = "off"`
@@ -498,7 +514,7 @@ file. Provider-key (Tier A) redaction cannot be turned off; a
 config line that tries is flagged by `doctor` as a problem
 and has no effect.
 
-**Supported agents.** Claude Code hooks first, because that is where the hook contract is proven in CI. OpenCode runs the same engine through the plugin in `adapters/opencode/`, verified 2026-12-29 against OpenCode 1.19.6 with a local mock provider. Codex runs it through the command-hook adapter in `adapters/codex/`, verified 2026-12-29 against codex-cli 0.164.0-alpha.9 with a local mock Responses provider: credential reads are denied before the tool runs, and redacted output reaches the model as block feedback because Codex has no `updatedToolOutput`. In both adapters the ask tier blocks instead of prompting, and neither is wired into CI yet -- see each adapter README for the exact limits. Other agents are not supported yet.
+**Supported agents.** Claude Code hooks first, because that is where the hook contract is proven in CI. OpenCode runs the same engine through the plugin in `adapters/opencode/`, verified 2026-12-29 against OpenCode 1.19.6 with a local mock provider. Codex runs it through the command-hook adapter in `adapters/codex/`, verified 2026-12-30 against codex-cli 0.164.0-alpha.9 with a local mock Responses provider and a local MCP server: credential reads and credential-file `apply_patch` edits are denied before the tool runs, an ordinary patch still lands, MCP and Bash secret output reach the model only redacted, and redacted output arrives as block feedback because Codex has no `updatedToolOutput`. In both adapters the ask tier blocks instead of prompting, and neither is wired into CI yet -- see each adapter README for the exact limits. Cursor has a gate-0 prototype in `adapters/cursor/`: the documented hook API supports deny before shell/file/MCP actions and true output redaction only for MCP (`updated_mcp_tool_output`), so shell/file protection is deny-plus-flag, proven against a mock dispatch of the documented semantics, not a real Cursor install yet. Other agents are not supported yet.
 
 ## Contributing
 

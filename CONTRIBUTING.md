@@ -4,7 +4,7 @@ Thanks for looking. Small pull requests review fastest. A failing test that show
 
 ## Toolchain
 
-bloodwall is written in Blood, and CI and releases currently use **Blood 0.0.26**, so use that version when you reproduce a problem or prepare a change because other Blood versions may behave differently while the language is still moving quickly. You also need a C toolchain that Blood can use on your platform; on Linux, CI installs Clang and LLD.
+bloodwall is written in Blood, and CI and releases currently use **Blood 0.0.28**, so use that version when you reproduce a problem or prepare a change because other Blood versions may behave differently while the language is still moving quickly. You also need a C toolchain that Blood can use on your platform; on Linux, CI installs Clang and LLD.
 
 ## Before you open a pull request
 
@@ -16,6 +16,8 @@ blood check
 blood lint
 BLOOD_CPU=generic blood build -o bloodwall
 ```
+
+`blood lint` must print `ok: 0 lint findings`: CI fails on any advice or warning finding, even though `blood lint` itself exits 0 when only advice remains.
 
 `BLOOD_CPU=generic` matters because it matches the CPU floor used for release binaries instead of quietly tuning the build for the machine in front of you. If your change affects hook behaviour, policy decisions, redaction, scanning, reporting, or setup, add a regression test for the exact case you fixed; a test that failed before the patch and passes after it is the clearest proof we can ask for.
 
