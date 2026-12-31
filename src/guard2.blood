@@ -1004,10 +1004,10 @@ test "guard2 manifest caps statement parse" {
 // newlines preserved) so detectors only see real code.
 pub fn blood_code_view(content: str) -> str {
     let bytes = content.bytes()
-    var out: Vec<u8> = []
+    let out: Vec<u8> = []
     let n = bytes.len()
     let i: u64 = 0
-    var in_str = false
+    let in_str = false
     while (i < n) {
         let b = bytes.get_view(i)
         if b is .Some(byte) {
