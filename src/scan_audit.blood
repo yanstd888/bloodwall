@@ -390,7 +390,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
                     findings.push(finding(MEDIUM, "false-green-skip", source,
                         "heuristic: line ${line_no}: skipped/disabled test; green here does not mean the behaviour was checked"))
                     emitted += 1
-                } else if assert_string == false && trimmed.contains("xfail") &&
+                } else if assert_string == false && emitted < 20 && trimmed.contains("xfail") &&
                     trimmed.contains("strict=true") == false &&
                     trimmed.contains("strict = true") == false {
                     findings.push(finding(MEDIUM, "false-green-xfail", source,
