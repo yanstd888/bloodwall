@@ -1,5 +1,90 @@
 # Changelog
 
+## Unreleased
+
+- Toolchain: Blood 0.0.26 -> 0.0.28 in CI, release, and
+  harness workflows (four-platform archive SHA-256 values
+  from the official v0.0.28 release notes; the Linux x86_64
+  archive was downloaded and checksum-verified locally).
+  Blood 0.0.27's explicit tls/crypto capabilities and
+  stricter ownership/manifest checks and 0.0.28's
+  OpenSSL-backend removal do not touch bloodwall: no
+  tls/crypto/http/mcp package, no root Grant entries, caps
+  stay Stdio/Env/Fs/Clock. Gate on 0.0.28: 162/162 tests,
+  check ok, lint 0 findings, generic build ok.
+
+- Codex harness now runtime-proves `apply_patch` and MCP, not
+  just Bash (`adapters/codex/harness.mjs`, verified 2026-12-30
+  against codex-cli 0.164.0-alpha.9 + bloodwall 0.3.4, local
+  mock Responses provider, no account/key): baseline capture
+  records the genuine Bash / `apply_patch` / `mcp__demo__leak`
+  payloads while the secret leaks and `.env` is deleted;
+  protected, the cat and the `.env` patch are denied, an
+  ordinary patch lands, and Bash + MCP output reach the model
+  only redacted. The mock model gets a catalog cloned from
+  `codex debug models` (an unknown slug is never offered
+  `apply_patch`; MCP tools are un-deferred) plus a generated
+  stdio MCP server. Still unit-only: a secret inside an
+  `apply_patch` PostToolUse string and MCP shapes other than
+  the captured `{ content: [...blocks] }` object — see
+  `adapters/codex/README.md`.
+- Consented real-session collection kit
+  (`benchmark/consented_collection_kit.py`, guide
+  `benchmark/COLLECTION_KIT.md`): the guided front door for the
+  real-session Q3 cost-delta and injection FP measurements,
+  which stay unmeasured (null, not 0) on the maintainer
+  machine — re-audited 2026-12-30 across Claude Code, Codex,
+  and OpenCode stores (env overrides honoured, OpenCode
+  storage records and `opencode.db` checked, other local agent
+  directories placeholder/empty, mock transcripts excluded):
+  still 0 eligible sessions, 0 tool outputs. The kit is
+  inventory-only without `--i-consent` (no transcript content
+  read), replays all three formats locally with consent,
+  refuses `--assume-clean` without consent, fails closed on a
+  privacy self-check (home/cwd/transcript-dir/username and
+  path/email shapes) before writing, suppresses per-session
+  distributions below 5 sessions, and writes aggregates only
+  outside the repo by default.
+  `benchmark/real_session_replay.py` and
+  `benchmark/injection_real_session_fp.py` now parse Codex
+  rollouts and OpenCode storage/SQLite sessions as well as
+  Claude Code transcripts, honour `$CLAUDE_CONFIG_DIR` /
+  `$CODEX_HOME` / `$XDG_DATA_HOME`, and refuse mock/harness
+  transcript directories inside the repo. Fixture tests:
+  `benchmark/test_consented_collection_kit.py` (9 tests,
+  synthetic transcripts in a temp dir, stub hook).
+- Dedup evaluation on a larger, realistic corpus
+  (`benchmark/dedup_corpus.py`, 17 scenarios through the real
+  hook binary; model-visible bytes, not tokens; raw output in
+  `benchmark/results-dedup.json`, table and reasoning in
+  `BENCHMARK.md`). Reruns whose large paragraphs stay
+  byte-identical save 65–76% (build log x6 73.3%, pytest x6
+  67.2%, crash stack x5 65.7%, 8 KiB read x5 76.2%); one mixed
+  40-call session saved 45,860/161,371 bytes (28.4%, 16
+  references) against a 100,920-byte store (2.20 store bytes
+  per byte saved). Near-repeats save exactly 0 while still
+  storing every variant: `go test -v` duration jitter x6
+  (0/42,258, 41,328 B stored), per-line-timestamped app log
+  x6 (0/58,254, 58,254 B stored), one changed line in an
+  8 KiB output x5, and 20 unique 5 KiB reads (0 saved,
+  103,240 B stored); a ~900 B paragraph repeated x10 also
+  saves 0 under the 1024-byte threshold. Recall sensitivity
+  (mixed session): recalling 25%/50%/100% of references nets
+  +33,231/+20,602/−4,656 bytes, break-even recall rate 0.91
+  (recall-call overhead excluded). Hook latency delta was
+  within run-to-run noise (−0.05 to +1.46 ms median across
+  shapes, sign flips between runs). **Decision: dedup stays
+  default off** — the saving is concentrated in repeat-heavy
+  work, the unpruned disk/retention cost is paid by everyone
+  including zero-repeat sessions, and real-session
+  exact-repeat share and model recall rate remain unmeasured;
+  opt in (`hook.dedup_mode = "on"`) for stable build/test/read
+  reruns. Revisit the default when real-session replay clears
+  the bar stated in `BENCHMARK.md` and the store is bounded
+  or near-repeats are handled. Corpus regression tests grew
+  4 to 9 (`benchmark/test_dedup_corpus.py`); no behaviour
+  change.
+
 ## v0.3.4 — 2026-12-29
 
 Third agent and reversible dedup: a Codex adapter verified
