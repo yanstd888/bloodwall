@@ -1,0 +1,36 @@
+{
+    "hooks": {
+        "beforeReadFile": [
+            {
+                "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"",
+                "timeout": 15
+            }
+        ],
+        "beforeShellExecution": [
+            {
+                "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"",
+                "timeout": 15
+            }
+        ],
+        "beforeTabFileRead": [
+            {
+                "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"",
+                "timeout": 15
+            }
+        ],
+        "postToolUse": [
+            {
+                "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"",
+                "timeout": 15
+            }
+        ],
+        "preToolUse": [
+            {
+                "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"",
+                "matcher": "^(Read|Write|Grep|Delete|Task|MCP:.*)$",
+                "timeout": 15
+            }
+        ]
+    },
+    "version": 1
+}
