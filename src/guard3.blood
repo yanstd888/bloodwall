@@ -773,7 +773,7 @@ fn official_host(host: str) -> bool {
 // Returns the reason class or "".
 pub fn persistence_danger(content: str) -> str {
     let low = lower(content)
-    let nospace = low.replace(" ", "").replace("\t", "")
+    let nospace = low.replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
     if low.contains("core.hookspath") ||
         low.contains("hookspath") && low.contains("git") ||
         has_any(nospace, ["\"hooks\":", "hooks:{"]) &&
@@ -898,6 +898,40 @@ fn stronger(a: bloodwall.policy.Decision,
     bloodwall.policy.Decision { action: a.action, kind: a.kind.clone(), reason: a.reason.clone() }
 }
 
+fn git_subcommand_index(seg: bloodwall.policy.Segment, start: u64) -> u64 {
+    let i = start
+    while (i < seg.tokens.len()) {
+        let item = seg.tokens.get_view(i)
+        if item is .Some(arg) {
+            if arg.starts_with("-") == false {
+                return i
+            }
+            if git_global_operand(arg.to_owned()) {
+                i += 1
+            }
+        }
+        i += 1
+    }
+    i
+}
+
+fn git_global_operand(arg: str) -> bool {
+    arg == "-C" || arg == "-c" || arg == "--git-dir" ||
+        arg == "--work-tree" || arg == "--namespace" ||
+        arg == "--config-env" || arg == "--super-prefix"
+}
+
+fn has_any_exact(value: str, choices: Vec<str>) -> bool {
+    let i: u64 = 0
+    while (i < choices.len()) {
+        if choices.get_view(i) is .Some(item) && value == item {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 // git config reads are not persistence writes (PR42 minor):
 // `git config user.name`, `--get`, `--list` only read.
 // A write is key+value, --add/--unset/--replace-all/
@@ -922,59 +956,86 @@ fn git_config_decision(command: str,
                 }
                 if prog == "git" {
                     let scoped = false
-                    let is_config = false
+                    let sub_idx = git_subcommand_index(seg, idx + 1)
+                    let sub = seg.tokens.get_view(sub_idx)
+                    let is_config = sub is .Some(action) && action == "config"
                     let read_only = false
                     let write_flag = false
                     let positionals: Vec<str> = []
                     let j = idx + 1
+                    while (j < sub_idx) {
+                        let opt = seg.tokens.get_view(j)
+                        if opt is .Some(flag) {
+                            let kv = ""
+                            if flag == "-c" || flag == "--config-env" {
+                                let operand = seg.tokens.get_view(j + 1)
+                                if operand is .Some(value) {
+                                    kv = lower(value.to_owned())
+                                }
+                            } else if flag.starts_with("-c") && flag.len() > 2 {
+                                kv = lower(flag[2..flag.len()].clone())
+                            } else if flag.starts_with("--config-env=") {
+                                kv = lower(flag[13..flag.len()].clone())
+                            }
+                            if kv.starts_with("core.hookspath=") ||
+                                kv.starts_with("credential.helper=") ||
+                                kv.starts_with("alias.") &&
+                                (kv.contains("=!") || flag.starts_with("--config-env")) {
+                                return bloodwall.policy.deny(
+                                    "persistence-hook",
+                                    "bloodwall blocked a transient git config override that can run hooks, a credential helper, or a shell alias. Run it yourself after reviewing the target.")
+                            }
+                            if git_global_operand(flag.to_owned()) {
+                                j += 1
+                            }
+                        }
+                        j += 1
+                    }
+                    if is_config == false {
+                        si += 1
+                        continue
+                    }
+                    j = sub_idx + 1
+                    let options = true
+                    let action_seen = false
                     while (j < seg.tokens.len()) {
                         let tok_opt = seg.tokens.get_view(j)
                         if tok_opt is .Some(tok) {
                             let t = lower(tok.to_owned())
-                            if is_config == false && t == "-c" &&
-                                j + 1 < seg.tokens.len() {
-                                let kv_opt = seg.tokens.get_view(j + 1)
-                                if kv_opt is .Some(kv) {
-                                    let low_kv = lower(kv.to_owned())
-                                    if low_kv.starts_with("core.hookspath=") ||
-                                        low_kv.starts_with("credential.helper=") ||
-                                        low_kv.starts_with("alias.") &&
-                                        low_kv.contains("=!") {
-                                        return bloodwall.policy.deny(
-                                            "persistence-hook",
-                                            "bloodwall blocked a transient 'git -c' override that installs hooks, a credential helper, or a shell alias for this command. Run it yourself after reviewing the target.")
-                                    }
-                                }
+                            if options && t == "--" {
+                                options = false
+                            } else if options && (t == "--global" || t == "--system") {
+                                scoped = true
+                            } else if options && (t == "--file" || t == "-f" ||
+                                t == "--blob" || t == "--type" || t == "--default" ||
+                                t == "--comment" || t == "--value" || t == "--url") {
                                 j += 1
-                            } else if is_config == false &&
-                                t == "config" {
-                                is_config = true
-                            } else if is_config {
-                                if t == "--global" || t == "--system" {
-                                    scoped = true
-                                } else if t == "--get" ||
-                                    t == "--get-all" ||
-                                    t == "--get-regexp" ||
-                                    t == "--get-urlmatch" ||
-                                    t == "--list" || t == "-l" {
-                                    read_only = true
-                                } else if t == "--unset" ||
-                                    t == "--unset-all" ||
-                                    t == "--add" ||
-                                    t == "--replace-all" ||
-                                    t == "--rename-section" ||
-                                    t == "--remove-section" ||
-                                    t == "--edit" || t == "-e" {
-                                    write_flag = true
-                                } else if t.starts_with("-") == false {
+                            } else if options && (t == "--get" ||
+                                t == "--get-all" || t == "--get-regexp" ||
+                                t == "--get-urlmatch" || t == "--list" || t == "-l") {
+                                read_only = true
+                            } else if options && (t == "--unset" ||
+                                t == "--unset-all" || t == "--add" ||
+                                t == "--replace-all" || t == "--rename-section" ||
+                                t == "--remove-section" || t == "--edit" || t == "-e") {
+                                write_flag = true
+                            } else if options == false || t.starts_with("-") == false {
+                                if options && action_seen == false &&
+                                    positionals.len() == 0 && read_only == false &&
+                                    write_flag == false &&
+                                    has_any_exact(t, ["get", "list", "set", "unset",
+                                        "rename-section", "remove-section", "edit"]) {
+                                    action_seen = true
+                                    read_only = t == "get" || t == "list"
+                                    write_flag = read_only == false
+                                } else {
                                     positionals.push(t)
                                 }
                             }
                         }
                         j += 1
                     }
-                    if is_config && read_only == false &&
-                        (write_flag || positionals.len() >= 2) {
+                    if read_only == false && (write_flag || positionals.len() >= 2) {
                         let key = ""
                         if positionals.len() > 0 {
                             let k_opt = positionals.get_view(0)
@@ -1029,7 +1090,13 @@ fn git_config_decision(command: str,
 // first so a human verifies existence + maintainer; frozen
 // / lockfile installs and local paths allow. No network:
 // bloodwall cannot check the registry, and says so.
-pub fn install_decision(command: str) -> bloodwall.policy.Decision {
+pub struct InstallTarget {
+    pub manager: str
+    pub spec: str
+}
+
+fn collect_install_targets(command: str, depth: u64,
+    mut out: Vec<InstallTarget>) {
     let parsed = bloodwall.policy.tokenize(command)
     let si: u64 = 0
     while (si < parsed.segments.len()) {
@@ -1043,12 +1110,22 @@ pub fn install_decision(command: str) -> bloodwall.policy.Decision {
                 if prog_opt is .Some(p) {
                     prog = lower(base_name(p.to_owned()))
                 }
+                if depth < 4 {
+                    let codes = bloodwall.policy.shell_command_args(seg, prog)
+                    let ci: u64 = 0
+                    while (ci < codes.len()) {
+                        if codes.get_view(ci) is .Some(code) {
+                            collect_install_targets(code.to_owned(), depth + 1, mut out)
+                        }
+                        ci += 1
+                    }
+                }
                 let args: Vec<str> = []
                 let j = idx + 1
                 while (j < seg.tokens.len()) {
                     let tok_opt = seg.tokens.get_view(j)
                     if tok_opt is .Some(tok) {
-                        args.push(lower(tok.to_owned()))
+                        args.push(tok.to_owned())
                     }
                     j += 1
                 }
@@ -1077,8 +1154,9 @@ pub fn install_decision(command: str) -> bloodwall.policy.Decision {
                     sub == "install" {
                     install_cmd = true
                 }
-                if prog == "uv" && sub == "add" ||
-                    prog == "uv" && sub == "pip" {
+                let uv_action = args.get_view(1)
+                if prog == "uv" && (sub == "add" ||
+                    sub == "pip" && uv_action is .Some(action) && action == "install") {
                     install_cmd = true
                     if sub == "pip" {
                         pkg_start = 2
@@ -1107,8 +1185,8 @@ pub fn install_decision(command: str) -> bloodwall.policy.Decision {
                     while (k < args.len()) {
                         let arg_opt = args.get_view(k)
                         if arg_opt is .Some(arg) {
-                            if arg == "-r" ||
-                                arg == "--requirement" {
+                            if arg == "-r" || arg == "--requirement" ||
+                                prog == "cargo" && arg == "--path" {
                                 k += 2
                                 continue
                             }
@@ -1120,21 +1198,12 @@ pub fn install_decision(command: str) -> bloodwall.policy.Decision {
                                 continue
                             }
                             if arg.starts_with("-") == false &&
-                                arg != "install" &&
+                                arg != "." && arg != ".." &&
                                 arg.starts_with("./") == false &&
                                 arg.starts_with("../") == false &&
                                 arg.starts_with("/") == false &&
                                 arg.starts_with("file:") == false {
-                                let source_kind = if arg.contains("://") ||
-                                    arg.starts_with("git+") ||
-                                    arg.starts_with("github:") {
-                                    "a URL/git source"
-                                } else {
-                                    "a registry package"
-                                }
-                                return bloodwall.policy.ask(
-                                    "new-dependency-install",
-                                    "bloodwall: this installs ${source_kind} '${arg}' that an agent named. Hallucinated package names get registered by attackers (slopsquatting), and bloodwall has no network to verify it. Confirm the package exists, is the project you meant, and the maintainer is right before it lands. Frozen/lockfile installs are not asked.")
+                                out.push(InstallTarget { manager: prog.clone(), spec: arg.to_owned() })
                             }
                         }
                         k += 1
@@ -1144,33 +1213,61 @@ pub fn install_decision(command: str) -> bloodwall.policy.Decision {
         }
         si += 1
     }
+}
+
+pub fn install_targets(command: str) -> Vec<InstallTarget> {
+    let out: Vec<InstallTarget> = []
+    collect_install_targets(command, 0, mut out)
+    out
+}
+
+pub fn install_target_decision(target: InstallTarget) -> bloodwall.policy.Decision {
+    let source = if target.spec.contains("://") || target.spec.starts_with("git+") ||
+        target.spec.starts_with("github:") { "a URL/git source" } else { "a registry package" }
+    bloodwall.policy.ask("new-dependency-install",
+        "bloodwall: this installs ${source} '${target.spec}' that an agent named. Hallucinated package names get registered by attackers (slopsquatting), and bloodwall has no network to verify it. Confirm the package exists, is the project you meant, and the maintainer is right before it lands. Frozen/lockfile installs are not asked.")
+}
+
+pub fn install_decision(command: str) -> bloodwall.policy.Decision {
+    let targets = install_targets(command)
+    if targets.get_view(0) is .Some(target) {
+        return install_target_decision(target)
+    }
     bloodwall.policy.allow()
 }
 
-pub fn install_package_name(command: str) -> str {
-    let decision = install_decision(command)
-    if decision.action != bloodwall.policy.ASK {
-        return ""
+fn dependency_manifest(path: str) -> bool {
+    let base = lower(base_name(path))
+    has_any_exact(base, ["package.json", "pyproject.toml", "cargo.toml",
+        "go.mod", "composer.json", "gemfile"]) ||
+        base.starts_with("requirements") && base.ends_with(".txt")
+}
+
+fn manifest_write_decision(path: str, landed: str,
+    partial: bool) -> bloodwall.policy.Decision {
+    if dependency_manifest(path) == false || landed.trim().len() == 0 {
+        return bloodwall.policy.allow()
     }
-    let marker = "package '"
-    let at = try decision.reason.find(marker)
-    if at is .Ok(pos) {
-        let rest = decision.reason[pos + marker.len()..decision.reason.len()]
-        let end = try rest.find("'")
-        if end is .Ok(e) {
-            return rest[0..e].clone()
-        }
+    // A partial replacement may be inside a dependency table
+    // without carrying its header. Ask when its context is unknown.
+    if partial || has_any(lower(landed), ["dependencies", "devdependencies",
+        "[dependencies]", "require", "==", ">=", "~="]) ||
+        has_any_exact(lower(base_name(path)), ["gemfile", "go.mod"]) ||
+        lower(base_name(path)).starts_with("requirements") {
+        return bloodwall.policy.ask(
+            "new-dependency-manifest",
+            "bloodwall: this edit may change dependency declarations in ${path}. Confirm any added package exists and is the intended project before installing it.")
     }
-    let marker2 = "source '"
-    let at2 = try decision.reason.find(marker2)
-    if at2 is .Ok(pos) {
-        let rest = decision.reason[pos + marker2.len()..decision.reason.len()]
-        let end = try rest.find("'")
-        if end is .Ok(e) {
-            return rest[0..e].clone()
-        }
+    bloodwall.policy.allow()
+}
+
+priv fn patch_target_decision(target: str, added: str, partial: bool,
+    options: PersistenceOptions) -> bloodwall.policy.Decision {
+    let decision = persistence_decision_for(target, added, options.trifecta_armed)
+    if decision.action != bloodwall.policy.ALLOW || options.guard_install == false {
+        return decision
     }
-    ""
+    manifest_write_decision(target, added, partial)
 }
 
 // Decide the persistence layer for one PreToolUse call.
@@ -1178,6 +1275,17 @@ pub fn install_package_name(command: str) -> str {
 // explain passes false and discloses that.
 pub fn decide_persistence(tool: str, input_raw: str,
     trifecta_armed: bool) -> bloodwall.policy.Decision {
+    decide_persistence_with_install(tool, input_raw, PersistenceOptions { trifecta_armed: trifecta_armed, guard_install: true })
+}
+
+@derive(Copy)
+pub struct PersistenceOptions {
+    pub trifecta_armed: bool
+    pub guard_install: bool
+}
+
+pub fn decide_persistence_with_install(tool: str, input_raw: str,
+    options: PersistenceOptions) -> bloodwall.policy.Decision {
     let content = bloodwall.hook.unescape_json(input_raw)
     if tool == "Write" || tool == "Edit" || tool == "NotebookEdit" {
         let path = input_path(input_raw)
@@ -1186,7 +1294,7 @@ pub fn decide_persistence(tool: str, input_raw: str,
             let trimmed = input_raw.trim()
             if trimmed.starts_with("{") == false && trimmed.len() > 0 {
                 return persistence_decision_for(trimmed, content,
-                    trifecta_armed)
+                    options.trifecta_armed)
             }
             return bloodwall.policy.allow()
         }
@@ -1205,24 +1313,11 @@ pub fn decide_persistence(tool: str, input_raw: str,
             landed = input_field(input_raw, "content")
         }
         let manifest_decision = persistence_decision_for(path,
-            landed, trifecta_armed)
-        if manifest_decision.action != bloodwall.policy.ALLOW {
+            landed, options.trifecta_armed)
+        if manifest_decision.action != bloodwall.policy.ALLOW || options.guard_install == false {
             return manifest_decision
         }
-        let base = lower(base_name(path))
-        let low_landed = lower(landed)
-        if (base == "package.json" || base == "pyproject.toml" ||
-            base == "cargo.toml" || base == "go.mod" ||
-            base == "composer.json" || base == "gemfile" ||
-            base.starts_with("requirements") &&
-            base.ends_with(".txt")) &&
-            has_any(low_landed, ["dependencies", "devdependencies",
-                "[dependencies]", "require", "==", ">=", "~="]) {
-            return bloodwall.policy.ask(
-                "new-dependency-manifest",
-                "bloodwall: this edit touches dependency declarations in ${path}. A new dependency is a new trust boundary and hallucinated names get registered by attackers; confirm each added package exists and is the intended project. Version bumps of existing deps can be confirmed as-is.")
-        }
-        return manifest_decision
+        return manifest_write_decision(path, landed, tool != "Write")
     }
     if tool == "apply_patch" {
         let patch = input_field(input_raw, "command")
@@ -1231,28 +1326,46 @@ pub fn decide_persistence(tool: str, input_raw: str,
         }
         let decision = bloodwall.policy.allow()
         let lines = content.lines()
+        let target = ""
+        let moved_to = ""
+        let partial = false
+        let added = ""
         let i: u64 = 0
         while (i < lines.len()) {
-            let line_opt = lines.get_view(i)
-            if line_opt is .Some(line) {
-                let prefix = ""
-                if line.starts_with("*** Add File: ") {
-                    prefix = "*** Add File: "
-                }
-                if line.starts_with("*** Update File: ") {
-                    prefix = "*** Update File: "
-                }
-                if line.starts_with("*** Move to: ") {
-                    prefix = "*** Move to: "
-                }
+            if lines.get_view(i) is .Some(line) {
+                let prefix = if line.starts_with("*** Add File: ") { "*** Add File: " }
+                    else if line.starts_with("*** Update File: ") { "*** Update File: " }
+                    else if line.starts_with("*** Delete File: ") { "*** Delete File: " }
+                    else { "" }
                 if prefix.len() > 0 {
-                    let target = line[prefix.len()..line.len()].trim()
-                    decision = stronger(decision,
-                        persistence_decision_for(target, content,
-                            trifecta_armed))
+                    if target.len() > 0 {
+                        decision = stronger(decision, patch_target_decision(target,
+                            added, partial, options))
+                    }
+                    if moved_to.len() > 0 {
+                        decision = stronger(decision, patch_target_decision(moved_to,
+                            added, true, options))
+                    }
+                    target = if prefix == "*** Delete File: " { "" }
+                        else { line[prefix.len()..line.len()].trim() }
+                    moved_to = ""
+                    partial = prefix == "*** Update File: "
+                    added = ""
+                } else if line.starts_with("*** Move to: ") {
+                    moved_to = line[13..line.len()].trim()
+                } else if line.starts_with("+") && target.len() > 0 {
+                    added = "${added}${line[1..line.len()]}\n"
                 }
             }
             i += 1
+        }
+        if target.len() > 0 {
+            decision = stronger(decision, patch_target_decision(target,
+                added, partial, options))
+        }
+        if moved_to.len() > 0 {
+            decision = stronger(decision, patch_target_decision(moved_to,
+                added, true, options))
         }
         return decision
     }
@@ -1261,151 +1374,186 @@ pub fn decide_persistence(tool: str, input_raw: str,
         if command.len() == 0 {
             command = content
         }
-        // Explicit git add/commit of a credential file:
-        // outbound guard only sees writes, this file may
-        // already exist on disk.
-        let parsed_pre = bloodwall.policy.tokenize(command)
-        let psi: u64 = 0
-        while (psi < parsed_pre.segments.len()) {
-            let pseg_opt = parsed_pre.segments.get_view(psi)
-            if pseg_opt is .Some(pseg) {
-                let (pidx, pfound) =
-                    bloodwall.policy.effective_program_index(pseg)
-                if pfound {
-                    let pprog = ""
-                    let pp_opt = pseg.tokens.get_view(pidx)
-                    if pp_opt is .Some(pp) {
-                        pprog = lower(base_name(pp.to_owned()))
-                    }
-                    if pprog == "git" && pidx + 1 < pseg.tokens.len() {
-                        let sub_opt = pseg.tokens.get_view(pidx + 1)
-                        let sub = ""
-                        if sub_opt is .Some(st) {
-                            sub = lower(st.to_owned())
-                        }
-                        if sub == "add" || sub == "commit" {
-                            let pj = pidx + 2
-                            while (pj < pseg.tokens.len()) {
-                                let pt_opt = pseg.tokens.get_view(pj)
-                                if pt_opt is .Some(pt) {
-                                    let tok = lower(pt.to_owned())
-                                    let tok_base = base_name(tok)
-                                    if tok.starts_with("-") == false &&
-                                        (tok_base == ".env" ||
-                                        tok_base.starts_with(".env.") ||
-                                        tok_base == "id_rsa" ||
-                                        tok_base == "id_ed25519" ||
-                                        tok_base.ends_with(".pem") ||
-                                        tok_base.ends_with(".key") ||
-                                        tok.contains(".aws/credentials") ||
-                                        tok_base == ".git-credentials" ||
-                                        tok_base == ".netrc") {
-                                        return bloodwall.policy.deny(
-                                            "credential-commit",
-                                            "bloodwall blocked staging/committing credential file '${pt}': it would enter git history, where redaction cannot reach. Remove it from the pathspec and rotate anything already committed.")
-                                    }
-                                }
-                                pj += 1
-                            }
-                        }
-                    }
-                }
-            }
-            psi += 1
-        }
-        let git_decision = git_config_decision(command,
-            trifecta_armed)
-        if git_decision.action == bloodwall.policy.DENY {
-            return git_decision
-        }
-        let decision = git_decision
-        let parsed = bloodwall.policy.tokenize(command)
-        let si: u64 = 0
-        while (si < parsed.segments.len()) {
-            let seg_opt = parsed.segments.get_view(si)
-            if seg_opt is .Some(seg) {
-                let ti: u64 = 0
-                while (ti < seg.tokens.len()) {
-                    let tok_opt = seg.tokens.get_view(ti)
-                    if tok_opt is .Some(tok) {
-                        let target = ""
-                        if (tok == ">" || tok == ">>" || tok == ">|") &&
-                            ti + 1 < seg.tokens.len() {
-                            let next = seg.tokens.get_view(ti + 1)
-                            if next is .Some(n) {
-                                target = n.to_owned()
-                            }
-                        } else if tok.starts_with("of=") {
-                            target = tok[3..tok.len()].clone()
-                        }
-                        if target.len() > 0 {
-                            decision = stronger(decision,
-                                persistence_decision_for(target,
-                                    command, trifecta_armed))
-                        }
-                    }
-                    ti += 1
-                }
-                // tee/cp/mv/install/ln/sed -i write their last
-                // path argument (tee: every non-flag argument).
-                let (idx, found) =
-                    bloodwall.policy.effective_program_index(seg)
-                if found {
-                    let prog = ""
-                    let prog_opt = seg.tokens.get_view(idx)
-                    if prog_opt is .Some(p) {
-                        prog = lower(base_name(p.to_owned()))
-                    }
-                    if prog == "tee" || prog == "cp" || prog == "mv" ||
-                        prog == "install" || prog == "ln" {
-                        let last = ""
-                        let j = idx + 1
-                        while (j < seg.tokens.len()) {
-                            let tok_opt = seg.tokens.get_view(j)
-                            if tok_opt is .Some(tok) {
-                                if tok.starts_with("-") == false {
-                                    if prog == "tee" {
-                                        decision = stronger(decision,
-                                            persistence_decision_for(
-                                                tok.to_owned(), command,
-                                                trifecta_armed))
-                                    }
-                                    last = tok.to_owned()
-                                }
-                            }
-                            j += 1
-                        }
-                        if prog != "tee" && last.len() > 0 {
-                            decision = stronger(decision,
-                                persistence_decision_for(last, command,
-                                    trifecta_armed))
-                        }
-                    }
-                    if prog == "sed" && command.contains("-i") {
-                        let last = ""
-                        let j = idx + 1
-                        while (j < seg.tokens.len()) {
-                            let tok_opt = seg.tokens.get_view(j)
-                            if tok_opt is .Some(tok) {
-                                if tok.starts_with("-") == false {
-                                    last = tok.to_owned()
-                                }
-                            }
-                            j += 1
-                        }
-                        if last.len() > 0 {
-                            decision = stronger(decision,
-                                persistence_decision_for(last, command,
-                                    trifecta_armed))
-                        }
-                    }
-                }
-            }
-            si += 1
-        }
-        return decision
+        return bash_persistence(command, options.trifecta_armed, 0)
     }
     bloodwall.policy.allow()
+}
+
+fn git_path_option_operand(sub: str, arg: str) -> bool {
+    arg == "--pathspec-from-file" || sub == "commit" &&
+        has_any_exact(arg, ["-m", "--message", "-F", "--file",
+            "-C", "--reuse-message", "-c", "--reedit-message",
+            "-t", "--template", "--author", "--date", "--cleanup",
+            "--fixup", "--squash", "--trailer"])
+}
+
+fn bash_persistence(command: str, trifecta_armed: bool,
+    depth: u64) -> bloodwall.policy.Decision {
+    // Explicit git add/commit of a credential file:
+    // outbound guard only sees writes, this file may
+    // already exist on disk.
+    let parsed_pre = bloodwall.policy.tokenize(command)
+    let psi: u64 = 0
+    while (psi < parsed_pre.segments.len()) {
+        let pseg_opt = parsed_pre.segments.get_view(psi)
+        if pseg_opt is .Some(pseg) {
+            let (pidx, pfound) =
+                bloodwall.policy.effective_program_index(pseg)
+            if pfound {
+                let pprog = ""
+                let pp_opt = pseg.tokens.get_view(pidx)
+                if pp_opt is .Some(pp) {
+                    pprog = lower(base_name(pp.to_owned()))
+                }
+                if pprog == "git" {
+                    let sub_index = git_subcommand_index(pseg, pidx + 1)
+                    let sub_opt = pseg.tokens.get_view(sub_index)
+                    let sub = ""
+                    if sub_opt is .Some(st) {
+                        sub = lower(st.to_owned())
+                    }
+                    if sub == "add" || sub == "commit" {
+                        let pj = sub_index + 1
+                        let pathspecs_only = false
+                        while (pj < pseg.tokens.len()) {
+                            let pt_opt = pseg.tokens.get_view(pj)
+                            if pt_opt is .Some(pt) {
+                                if pathspecs_only == false && pt == "--" {
+                                    pathspecs_only = true
+                                    pj += 1
+                                    continue
+                                }
+                                if pathspecs_only == false && git_path_option_operand(sub, pt.to_owned()) {
+                                    pj += 2
+                                    continue
+                                }
+                                let tok = lower(pt.to_owned())
+                                let tok_base = base_name(tok)
+                                if tok.starts_with("-") == false &&
+                                    (tok_base == ".env" ||
+                                    tok_base.starts_with(".env.") ||
+                                    tok_base == "id_rsa" ||
+                                    tok_base == "id_ed25519" ||
+                                    tok_base.ends_with(".pem") ||
+                                    tok_base.ends_with(".key") ||
+                                    tok.contains(".aws/credentials") ||
+                                    tok_base == ".git-credentials" ||
+                                    tok_base == ".netrc") {
+                                    return bloodwall.policy.deny(
+                                        "credential-commit",
+                                        "bloodwall blocked staging/committing credential file '${pt}': it would enter git history, where redaction cannot reach. Remove it from the pathspec and rotate anything already committed.")
+                                }
+                            }
+                            pj += 1
+                        }
+                    }
+                }
+            }
+        }
+        psi += 1
+    }
+    let git_decision = git_config_decision(command,
+        trifecta_armed)
+    if git_decision.action == bloodwall.policy.DENY {
+        return git_decision
+    }
+    let decision = git_decision
+    let parsed = bloodwall.policy.tokenize(command)
+    let si: u64 = 0
+    while (si < parsed.segments.len()) {
+        let seg_opt = parsed.segments.get_view(si)
+        if seg_opt is .Some(seg) {
+            let ti: u64 = 0
+            while (ti < seg.tokens.len()) {
+                let tok_opt = seg.tokens.get_view(ti)
+                if tok_opt is .Some(tok) {
+                    let target = ""
+                    if (tok == ">" || tok == ">>" || tok == ">|") &&
+                        ti + 1 < seg.tokens.len() {
+                        let next = seg.tokens.get_view(ti + 1)
+                        if next is .Some(n) {
+                            target = n.to_owned()
+                        }
+                    } else if tok.starts_with("of=") {
+                        target = tok[3..tok.len()].clone()
+                    }
+                    if target.len() > 0 {
+                        decision = stronger(decision,
+                            persistence_decision_for(target,
+                                command, trifecta_armed))
+                    }
+                }
+                ti += 1
+            }
+            // tee/cp/mv/install/ln/sed -i write their last
+            // path argument (tee: every non-flag argument).
+            let (idx, found) =
+                bloodwall.policy.effective_program_index(seg)
+            if found {
+                let prog = ""
+                let prog_opt = seg.tokens.get_view(idx)
+                if prog_opt is .Some(p) {
+                    prog = lower(base_name(p.to_owned()))
+                }
+                if depth < 4 {
+                    let codes = bloodwall.policy.shell_command_args(seg, prog)
+                    let ci: u64 = 0
+                    while (ci < codes.len()) {
+                        if codes.get_cloned(ci) is .Some(code) {
+                            decision = stronger(decision,
+                                bash_persistence(code, trifecta_armed, depth + 1))
+                        }
+                        ci += 1
+                    }
+                }
+                if prog == "tee" || prog == "cp" || prog == "mv" ||
+                    prog == "install" || prog == "ln" {
+                    let last = ""
+                    let j = idx + 1
+                    while (j < seg.tokens.len()) {
+                        let tok_opt = seg.tokens.get_view(j)
+                        if tok_opt is .Some(tok) {
+                            if tok.starts_with("-") == false {
+                                if prog == "tee" {
+                                    decision = stronger(decision,
+                                        persistence_decision_for(
+                                            tok.to_owned(), command,
+                                            trifecta_armed))
+                                }
+                                last = tok.to_owned()
+                            }
+                        }
+                        j += 1
+                    }
+                    if prog != "tee" && last.len() > 0 {
+                        decision = stronger(decision,
+                            persistence_decision_for(last, command,
+                                trifecta_armed))
+                    }
+                }
+                if prog == "sed" && command.contains("-i") {
+                    let last = ""
+                    let j = idx + 1
+                    while (j < seg.tokens.len()) {
+                        let tok_opt = seg.tokens.get_view(j)
+                        if tok_opt is .Some(tok) {
+                            if tok.starts_with("-") == false {
+                                last = tok.to_owned()
+                            }
+                        }
+                        j += 1
+                    }
+                    if last.len() > 0 {
+                        decision = stronger(decision,
+                            persistence_decision_for(last, command,
+                                trifecta_armed))
+                    }
+                }
+            }
+        }
+        si += 1
+    }
+    decision
 }
 
 // ---- as-consumer authority heuristic ----
@@ -1653,7 +1801,7 @@ pub fn consumer_report(manifest_path: str, manifest_text: str,
         needs: needs,
         declared: manifest.caps,
         caps_declared: manifest.caps_declared,
-        allow_ffi: manifest.allow_ffi || dep_ffi || nested_ffi,
+        allow_ffi: manifest.allow_ffi || manifest.allow_callbacks || dep_ffi || nested_ffi,
     }
 }
 
@@ -1795,7 +1943,6 @@ test "persistence write guard" {
     assert install_decision("cargo add serde").action == ask
     assert install_decision("go install example.com/tool@latest").action == ask
     assert install_decision("npm install ./local-pkg").action == allow
-    assert install_package_name("npm install left-pad") == "left-pad"
     assert decide_persistence("Bash",
         "{\"command\":\"git add .env\"}", false).action == deny
     assert decide_persistence("Edit",
@@ -1874,4 +2021,40 @@ test "as-consumer needs vs caps" {
     assert exceeds == 2
     assert broad == 2
     assert ffi_surface_seen == false
+}
+
+test "install and persistence guard regressions" {
+    let deny = bloodwall.policy.DENY
+    let ask = bloodwall.policy.ASK
+    let allow = bloodwall.policy.ALLOW
+    assert persistence_danger("{\"sandbox\":\r\n false}") == "sandbox-off"
+    assert persistence_danger("{\"disableAllHooks\":\n true}") == "sandbox-off"
+    assert decide_persistence("Bash", "bash -c 'git config set core.hooksPath hooks'", false).action == deny
+    assert decide_persistence("Bash", "git config --file local.cfg core.hooksPath hooks", false).action == deny
+    assert decide_persistence("Bash", "git config get core.hooksPath", false).action == allow
+    assert decide_persistence("Bash", "bash -c 'git -C repo add .env'", false).action == deny
+    assert decide_persistence("Bash", "git -c user.name=Agent commit -m .env src/main.py", false).action == allow
+    assert decide_persistence("Bash", "git commit --message 'update' -- .env", false).action == deny
+
+    assert install_decision("uv pip show requests").action == allow
+    assert install_decision("uv pip uninstall requests").action == allow
+    assert install_decision("uv pip install requests").action == ask
+    assert install_decision("pip install -e .").action == allow
+    assert install_decision("cargo install --path .").action == allow
+    assert install_decision("pip install -e .. requests").action == ask
+    let targets = install_targets("npm install react left-pad && bash -c 'npm install @scope/pkg@1.2.3'")
+    assert targets.len() == 3
+    assert targets.get_view(2) is .Some(target) && target.spec == "@scope/pkg@1.2.3"
+
+    let edit = "{\"file_path\":\"/app/package.json\",\"new_string\":\"\\\"widget\\\": \\\"1.0.0\\\",\"}"
+    assert decide_persistence("Edit", edit, false).action == ask
+    let install_off = PersistenceOptions { trifecta_armed: false, guard_install: false }
+    assert decide_persistence_with_install("Edit", edit, install_off).action == allow
+    let patch = "*** Begin Patch\n*** Update File: /app/package.json\n@@\n+\"widget\": \"1.0.0\",\n*** End Patch"
+    assert decide_persistence("apply_patch", patch, false).action == ask
+    assert decide_persistence_with_install("apply_patch", patch, install_off).action == allow
+    let removed = "*** Update File: /app/package.json\n@@\n-\"widget\": \"1.0.0\","
+    assert decide_persistence("apply_patch", removed, false).action == allow
+    assert decide_persistence_with_install("Bash", "git config set core.hooksPath hooks", install_off).action == deny
+    assert consumer_report("package.blood", "Package {\n allow_callbacks: [\"cb\"]\n}", []).allow_ffi
 }

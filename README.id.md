@@ -227,7 +227,9 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   `needs` pub fn terhadap caps manifest per cap (needs
   melebihi caps, needs luas, caps tak terpakai) dan
   menyebutkan edge `allow_ffi`/`allow_callbacks`; tanpa
-  pin/state.
+  pin/state. Scan ini berlabel heuristik, tidak mengeksekusi
+  apa pun, dan keluar dengan status 1 pada temuan medium ke
+  atas atau bila tidak ada yang terpindai.
 - Guard install dependency baru: install paket registry/
   URL yang disebut agen (npm/pip/cargo/go/gem/composer dll)
   dan edit deklarasi dependency di manifest bertanya dulu,
@@ -237,9 +239,8 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   tanpa network, jadi tidak mengklaim paket ada/aman.
   `[guard] install = "off"` (config user) menonaktifkan.
   `git add`/`commit` eksplisit file kredensial ditolak.
-  Semuanya berlabel heuristik, tidak
-  mengeksekusi apa pun, exit 1 pada temuan medium ke atas
-  atau bila tidak ada yang terpindai.
+  Hook menulis keputusan dalam JSON dan biasanya keluar
+  dengan status 0.
 
 Perbandingan dengan destructive_command_guard, Guardrails AI,
 caveman, dan headroom — termasuk di mana mereka lebih kuat — ada

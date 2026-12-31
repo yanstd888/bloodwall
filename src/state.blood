@@ -1531,9 +1531,21 @@ pub fn loop_count(log_text: str, fp: u64) -> u64 {
 }
 
 fn decision_output(decision: bloodwall.policy.Decision) -> str {
-    let verb = if decision.action == bloodwall.policy.DENY { "deny" } else { "ask" }
-    let safe_reason = redact_fully(decision.reason)
-    "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"${verb}\",\"permissionDecisionReason\":\"${bloodwall.hook.json_escape(safe_reason)}\"}}\n"
+    decision_output_with_context(decision, "")
+}
+
+fn decision_output_with_context(decision: bloodwall.policy.Decision,
+    context: str) -> str {
+    let permission = ""
+    if decision.action != bloodwall.policy.ALLOW {
+        let verb = if decision.action == bloodwall.policy.DENY { "deny" } else { "ask" }
+        let safe_reason = redact_fully(decision.reason)
+        permission = ",\"permissionDecision\":\"${verb}\",\"permissionDecisionReason\":\"${bloodwall.hook.json_escape(safe_reason)}\""
+    }
+    let warning = if context.len() == 0 { "" } else {
+        ",\"additionalContext\":\"${bloodwall.hook.json_escape(context)}\""
+    }
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"${permission}${warning}}}\n"
 }
 
 fn field_or(payload: str, field: str, fallback: str) -> str {
@@ -1845,6 +1857,251 @@ fn skill_script_decision(home: str, cwd: str,
     bloodwall.policy.allow()
 }
 
+fn python_package_name(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let separator = false
+    let i: u64 = 0
+    while (i < name.len()) {
+        let b = name.byte(i)
+        if b == 45 || b == 46 || b == 95 {
+            if separator == false {
+                out.push_byte(45)
+            }
+            separator = true
+        } else {
+            out.push_byte(bloodwall.redact.lower_byte(b))
+            separator = false
+        }
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(normalized) {
+        return normalized
+    }
+    ""
+}
+
+fn dependency_name(spec: str, manager: str) -> str {
+    // A local lock entry cannot authenticate an alternate source.
+    if spec.contains("://") || spec.contains(":") || spec.contains("#") {
+        return ""
+    }
+    let python = manager == "pip" || manager == "pip3" || manager == "uv" ||
+        manager == "poetry" || manager == "pdm"
+    let i: u64 = 0
+    while (i < spec.len()) {
+        let b = spec.byte(i)
+        if b == 64 && i > 0 || python &&
+            (b == 91 || b == 61 || b == 60 || b == 62 || b == 33 ||
+                b == 126 || b == 59 || b == 32 || b == 9) {
+            break
+        }
+        i += 1
+    }
+    let name = spec[0..i].clone()
+    if python {
+        if spec.contains("@") {
+            return ""
+        }
+        return python_package_name(name)
+    }
+    name
+}
+
+fn npm_dependency_entry(deps: bloodwall.install.Value, name: str,
+    depth: u64) -> bool {
+    if depth > 32 || deps.kind != "object" {
+        return false
+    }
+    let i: u64 = 0
+    while (i < deps.pairs.len()) {
+        if deps.pairs.get_view(i) is .Some(dep) && dep.value.kind == "object" {
+            if dep.key == name {
+                return true
+            }
+            let nested = bloodwall.install.obj_get(dep.value, "dependencies")
+            if nested is .Some(value) && npm_dependency_entry(value, name, depth + 1) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn npm_lock_entry(text: str, name: str) -> bool {
+    if bloodwall.install.parse_json(text) is .Some(lock) {
+        if bloodwall.install.obj_get(lock, "packages") is .Some(packages) {
+            let path = "node_modules/${name}"
+            let i: u64 = 0
+            while (i < packages.pairs.len()) {
+                if packages.pairs.get_view(i) is .Some(entry) &&
+                    entry.value.kind == "object" &&
+                    (entry.key == path || entry.key.ends_with("/${path}")) {
+                    return true
+                }
+                i += 1
+            }
+        } else if bloodwall.install.obj_get(lock, "dependencies") is .Some(deps) {
+            return npm_dependency_entry(deps, name, 0)
+        }
+    }
+    false
+}
+
+fn composer_lock_entry(text: str, name: str) -> bool {
+    if bloodwall.install.parse_json(text) is .Some(lock) {
+        let groups: Vec<str> = ["packages", "packages-dev"]
+        let g: u64 = 0
+        while (g < groups.len()) {
+            if groups.get_view(g) is .Some(group) &&
+                bloodwall.install.obj_get(lock, group.to_owned()) is .Some(packages) {
+                let i: u64 = 0
+                while (i < packages.items.len()) {
+                    if packages.items.get_view(i) is .Some(pkg) &&
+                        bloodwall.install.obj_get(pkg, "name") is .Some(named) &&
+                        named.kind == "string" && named.text == name {
+                        return true
+                    }
+                    i += 1
+                }
+            }
+            g += 1
+        }
+    }
+    false
+}
+
+fn toml_lock_entry(text: str, name: str, manager: str) -> bool {
+    let lines = text.lines()
+    let package = false
+    let header = if manager == "pdm" || manager == "pip" || manager == "pip3" {
+        "[[packages]]"
+    } else { "[[package]]" }
+    let i: u64 = 0
+    while (i < lines.len()) {
+        if lines.get_view(i) is .Some(line) {
+            let field = line.trim()
+            if field.starts_with("[") {
+                package = field == header
+            } else if package && field.starts_with("name") &&
+                (try field.find("=")) is .Ok(eq) &&
+                field[0..eq].trim() == "name" {
+                let value = field[eq + 1..field.len()].trim()
+                if value.len() >= 2 &&
+                    (value.starts_with("\"") && value.ends_with("\"") ||
+                    value.starts_with("'") && value.ends_with("'")) {
+                    let raw = value[1..value.len() - 1].clone()
+                    let identity = if manager == "cargo" { raw } else { python_package_name(raw) }
+                    if identity == name {
+                        return true
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn unquote_lock_key(raw: str) -> str {
+    let key = raw.trim()
+    if key.len() >= 2 && (key.starts_with("'") && key.ends_with("'") ||
+        key.starts_with("\"") && key.ends_with("\"")) {
+        return key[1..key.len() - 1].clone()
+    }
+    key
+}
+
+fn yarn_selector_matches(selector: str, name: str) -> bool {
+    let key = unquote_lock_key(selector)
+    key.starts_with("${name}@")
+}
+
+fn line_lock_entry(text: str, name: str, manager: str) -> bool {
+    let lines = text.lines()
+    let packages = false
+    let i: u64 = 0
+    while (i < lines.len()) {
+        if lines.get_view(i) is .Some(line) {
+            let trimmed = line.trim()
+            if manager == "go" && line.starts_with("${name} ") {
+                let parts = line.to_owned().split(" ")
+                if parts.len() == 3 && parts.get_view(1) is .Some(version) &&
+                    version.starts_with("v") && parts.get_view(2) is .Some(sum) &&
+                    sum.starts_with("h1:") {
+                    return true
+                }
+            } else if manager == "pnpm" {
+                if line.starts_with(" ") == false && trimmed.len() > 0 {
+                    packages = trimmed == "packages:"
+                }
+                if packages && line.starts_with("  ") && line.starts_with("   ") == false &&
+                    trimmed.ends_with(":") {
+                    let key = unquote_lock_key(trimmed[0..trimmed.len() - 1].clone())
+                    if key.starts_with("${name}@") || key.starts_with("/${name}@") ||
+                        key.starts_with("/${name}/") {
+                        return true
+                    }
+                }
+            } else if manager == "yarn" && line == trimmed && trimmed.ends_with(":") &&
+                trimmed.starts_with("#") == false {
+                let header = trimmed[0..trimmed.len() - 1].clone()
+                let selectors = header.split(", ")
+                let j: u64 = 0
+                while (j < selectors.len()) {
+                    if selectors.get_view(j) is .Some(selector) &&
+                        yarn_selector_matches(selector.to_owned(), name) {
+                        return true
+                    }
+                    j += 1
+                }
+            } else if manager == "gem" && line.starts_with("    ${name} (") && line.ends_with(")") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn dependency_locked(cwd: str, target: bloodwall.guard3.InstallTarget) -> bool needs { std.sys.Fs } {
+    let manager = target.manager
+    let name = dependency_name(target.spec, manager)
+    if cwd.len() == 0 || name.len() == 0 {
+        return false
+    }
+    let file = if manager == "npm" { "package-lock.json" }
+        else if manager == "pnpm" { "pnpm-lock.yaml" }
+        else if manager == "yarn" { "yarn.lock" }
+        else if manager == "cargo" { "Cargo.lock" }
+        else if manager == "go" { "go.sum" }
+        else if manager == "poetry" { "poetry.lock" }
+        else if manager == "uv" { "uv.lock" }
+        else if manager == "pdm" { "pdm.lock" }
+        else if manager == "pip" || manager == "pip3" { "pylock.toml" }
+        else if manager == "composer" { "composer.lock" }
+        else if manager == "gem" { "Gemfile.lock" }
+        else { "" }
+    if file.len() == 0 {
+        return false
+    }
+    if read_opt("${cwd}/${file}") is .Some(text) {
+        if manager == "npm" {
+            return npm_lock_entry(text, name)
+        }
+        if manager == "composer" {
+            return composer_lock_entry(text, name)
+        }
+        if file.ends_with(".toml") || manager == "cargo" || manager == "poetry" ||
+            manager == "uv" || manager == "pdm" {
+            return toml_lock_entry(text, name, manager)
+        }
+        return line_lock_entry(text, name, manager)
+    }
+    false
+}
+
 fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let payload = call.payload
     let home = call.home
@@ -1985,44 +2242,14 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             if install_decision.action == bloodwall.policy.ASK {
                 decision = install_decision
             } else if cfg.guard_install {
-                let dep_decision = bloodwall.guard3.install_decision(c)
-                if dep_decision.action == bloodwall.policy.ASK {
-                    // Already-locked packages are not new
-                    // trust boundaries: check local lockfiles.
-                    let pkg = bloodwall.guard3.install_package_name(c)
-                    let base_pkg = pkg.clone()
-                    let at = try pkg.find("@")
-                    if at is .Ok(pos) && pos > 0 {
-                        base_pkg = pkg[0..pos].clone()
+                let targets = bloodwall.guard3.install_targets(c)
+                let i: u64 = 0
+                while (i < targets.len() && decision.action == bloodwall.policy.ALLOW) {
+                    if targets.get_view(i) is .Some(target) &&
+                        dependency_locked(cwd, target) == false {
+                        decision = bloodwall.guard3.install_target_decision(target)
                     }
-                    let locked = false
-                    if cwd.len() > 0 && base_pkg.len() > 0 {
-                        let locks: Vec<str> = ["package-lock.json",
-                            "yarn.lock", "pnpm-lock.yaml",
-                            "Cargo.lock", "go.sum", "poetry.lock",
-                            "uv.lock", "Pipfile.lock",
-                            "composer.lock", "Gemfile.lock",
-                            "package.lock"]
-                        let li: u64 = 0
-                        while (li < locks.len() && locked == false) {
-                            let lock_opt = locks.get_view(li)
-                            if lock_opt is .Some(lock) {
-                                let text = read_opt("${cwd}/${lock}")
-                                if text is .Some(t) {
-                                    if t.contains("\"${base_pkg}\"") ||
-                                        t.contains("name = \"${base_pkg}\"") ||
-                                        t.contains("${base_pkg} ") ||
-                                        t.contains("${base_pkg}/") {
-                                        locked = true
-                                    }
-                                }
-                            }
-                            li += 1
-                        }
-                    }
-                    if locked == false {
-                        decision = dep_decision
-                    }
+                    i += 1
                 }
             }
         }
@@ -2055,8 +2282,8 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     let trifecta_armed_now = cfg.guard_trifecta &&
         cfg.injection_mode != bloodwall.policy.INJECTION_OFF &&
         bloodwall.guard2.trifecta_armed(log_text)
-    let persistence = bloodwall.guard3.decide_persistence(tool,
-        input_raw, trifecta_armed_now)
+    let persistence = bloodwall.guard3.decide_persistence_with_install(tool,
+        input_raw, bloodwall.guard3.PersistenceOptions { trifecta_armed: trifecta_armed_now, guard_install: cfg.guard_install })
     if persistence.action == bloodwall.policy.DENY {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: tool.clone(), kind: persistence.kind.clone(), detail: persistence.reason.clone() })
         return .Some(decision_output(persistence))
@@ -2104,6 +2331,7 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     // in the session cannot be priced by date the USD cap is
     // NOT enforced (spend unknown, not zero) and doctor/report
     // say so. Token cap below is independent.
+    let budget_warning = ""
     if cfg.session_cap_usd_micro > 0 {
         let transcript_usd = field_or(payload, "transcript_path", "")
         if transcript_usd.len() > 0 {
@@ -2128,8 +2356,8 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
                         if log_text.contains("budget-usd-warned") == false {
                             append_line(log_path, "budget-usd-warned ${cost.micro_usd}")
                             record_event(EventRecord { home: home.clone(), session: session.clone(), event: "budget_warn", tool: tool.clone(), kind: "usd-cap", detail: "used_micro_usd ${cost.micro_usd} cap_micro_usd ${cfg.session_cap_usd_micro}" })
-                            append_line(log_path, "call ${fp}")
-                            return .Some("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"bloodwall budget warning: this session has used ${bloodwall.report.format_usd(cost.micro_usd)} of your ${bloodwall.report.format_usd(cfg.session_cap_usd_micro)} cap at your prices.toml rates. Wrap up or raise the cap in ~/.bloodwall/config.toml.\"}}\n")
+                            let warning = "bloodwall budget warning: this session has used ${bloodwall.report.format_usd(cost.micro_usd)} of your ${bloodwall.report.format_usd(cfg.session_cap_usd_micro)} cap at your prices.toml rates. Wrap up or raise the cap in ~/.bloodwall/config.toml."
+                            budget_warning = if budget_warning.len() > 0 { "${budget_warning} ${warning}" } else { warning }
                         }
                     }
                 }
@@ -2151,8 +2379,8 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
                     if log_text.contains("budget-warned") == false {
                         append_line(log_path, "budget-warned ${used}")
                         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "budget_warn", tool: tool.clone(), kind: "token-cap", detail: "used ${used} cap ${cfg.session_cap_tokens}" })
-                        append_line(log_path, "call ${fp}")
-                        return .Some("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"bloodwall budget warning: this session has used ${used} of your ${cfg.session_cap_tokens} token cap. Wrap up or raise the cap in ~/.bloodwall/config.toml.\"}}\n")
+                        let warning = "bloodwall budget warning: this session has used ${used} of your ${cfg.session_cap_tokens} token cap. Wrap up or raise the cap in ~/.bloodwall/config.toml."
+                        budget_warning = if budget_warning.len() > 0 { "${budget_warning} ${warning}" } else { warning }
                     }
                 }
             }
@@ -2168,7 +2396,10 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     }
     if decision.action == bloodwall.policy.ASK {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "ask", tool: tool.clone(), kind: decision.kind.clone(), detail: decision.reason.clone() })
-        return .Some(decision_output(decision))
+        return .Some(decision_output_with_context(decision, budget_warning))
+    }
+    if budget_warning.len() > 0 {
+        return .Some(decision_output_with_context(decision, budget_warning))
     }
     .None
 }
@@ -2797,4 +3028,25 @@ test "recall invocation excluded from dedup" {
     // 31 hex chars plus a two-byte char: slicing 32 bytes would
     // split the char; validate hex bytes before any slice.
     assert is_dedup_recall("{\"tool_input\":{\"command\":\"bloodwall recall aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé\"}}", "Bash") == false
+}
+
+test "install exemptions use package identities and lock entries" {
+    assert dependency_name("@scope/pkg@1.2.3", "npm") == "@scope/pkg"
+    assert dependency_name("My_Package[extra]==2.32.0", "pip") == "my-package"
+    assert dependency_name("pkg@npm:alternate", "npm") == ""
+    let npm = "{\"packages\":{\"node_modules/left-pad\":{\"resolved\":\"https://registry.example/left-pad/-/left-pad.tgz\"},\"node_modules/@scope/pkg\":{\"version\":\"1.2.3\"}}}"
+    assert npm_lock_entry(npm, "pad") == false
+    assert npm_lock_entry(npm, "left-pad")
+    assert npm_lock_entry(npm, "@scope/pkg")
+    assert toml_lock_entry("[[packages]]\nname = \"My.Package\"\nversion = \"2.32.0\"", "my-package", "pip")
+    assert toml_lock_entry("[metadata]\nname = \"requests\"", "requests", "uv") == false
+    assert line_lock_entry("packages:\n  '@scope/pkg@1.2.3':\n    resolution: {}\n", "@scope/pkg", "pnpm")
+    assert line_lock_entry("left-pad@^1.0.0:\n  version \"1.2.3\"\n", "pad", "yarn") == false
+}
+
+test "budget warning retains pending permission decision" {
+    let json = decision_output_with_context(bloodwall.policy.ask("new-dependency-install", "confirm"), "budget warning")
+    let output = bloodwall.hook.extract_field(json, "hookSpecificOutput")
+    assert output is .Some(fields) && bloodwall.hook.extract_string_field_unescaped(fields, "permissionDecision") is .Some(value) && value == "ask"
+    assert output is .Some(fields) && bloodwall.hook.extract_string_field_unescaped(fields, "additionalContext") is .Some(value) && value == "budget warning"
 }

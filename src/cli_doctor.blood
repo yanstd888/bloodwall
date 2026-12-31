@@ -184,9 +184,7 @@ fn allow_paths_broad(value: str) -> bool {
                 while (entry.len() > 1 && entry.ends_with("/")) {
                     entry = entry[0..entry.len() - 1].clone()
                 }
-                if entry == "/" || entry == "/*" || entry == "/**" ||
-                    entry == "~" || entry == "~/*" || entry == "~/**" ||
-                    entry == "*" || entry == "**" || entry == "." ||
+                if entry == "/" || entry == "~" || entry == "." ||
                     entry == ".." || entry == "/home" ||
                     entry == "/Users" || entry == "/root" ||
                     entry == "\\" || entry == "\\\\" ||

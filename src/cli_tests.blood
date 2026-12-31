@@ -85,6 +85,7 @@ test "reaudit3 command absolutize config weakening backup name" {
     // config weakening is a doctor problem; comments are not
     assert config_problems("[loop]\nmax_identical_calls = 0\n").len() == 1
     assert config_problems("[budget]\nwarn_at_percent = 250\n").len() == 1
+    assert config_problems("allow_paths = [\"*\", \"/**\", \"~/*\"]\n").len() == 0
     assert config_problems("allow_paths = [\"/\"]\n").len() == 1
     assert config_problems("allow_paths = [\"~\"]\n").len() == 1
     assert config_problems("allow_paths = [\".env.local\", \"fixtures/\"]\n").len() == 0
@@ -283,6 +284,12 @@ test "pr41 sibling package ancestor dirs" {
     assert nested.len() == 2
     assert nested.get_view(0) is .Some(d) && d == "proto/tests"
     assert nested.get_view(1) is .Some(d) && d == "proto"
+    let file = "/repo/proto/tests/x.blood"
+    assert audit_package_dirs(file, ["/repo/proto/tests", "/repo/proto"], []).len() == 2
+    assert audit_package_dirs(file, ["/repo/proto", "/repo/proto/tests"], []).len() == 2
+    assert audit_package_dirs(file, ["/repo/proto"], []).len() == 2
+    assert audit_package_dirs(file, ["/repo"], ["/repo"]).len() == 2
+    assert audit_package_dirs(file, ["/repo-other"], []).len() == 1
     // Root package never exempts its own fixtures/.
     assert ancestor_package_dirs_bounded("fixtures/x.blood", "").len() == 1
     assert ancestor_package_dirs_bounded("x.blood", "").len() == 0
