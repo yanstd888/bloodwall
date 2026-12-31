@@ -11,6 +11,8 @@ pub struct ScanArgs {
     pub caps_json: bool
     pub false_green: bool
     pub ci: bool
+    pub skills: bool
+    pub as_consumer: bool
     pub paths: Vec<str>
 }
 
@@ -21,6 +23,8 @@ pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
     let caps_json = false
     let false_green = false
     let ci = false
+    let skills = false
+    let as_consumer = false
     let pin_seen = false
     let paths: Vec<str> = []
     let after_terminator = false
@@ -34,52 +38,62 @@ pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
                 after_terminator = true
             } else if arg == "--json" {
                 if json_out {
-                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
                 }
                 json_out = true
             } else if arg == "--cap-diff" {
                 if cap_diff {
-                    return ScanArgs { problem: "duplicate flag --cap-diff", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --cap-diff", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
                 }
                 cap_diff = true
             } else if arg == "--caps-json" {
                 if caps_json {
-                    return ScanArgs { problem: "duplicate flag --caps-json", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --caps-json", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
                 }
                 caps_json = true
             } else if arg == "--false-green" {
                 if false_green {
-                    return ScanArgs { problem: "duplicate flag --false-green", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --false-green", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
                 }
                 false_green = true
             } else if arg == "--ci" {
                 if ci {
-                    return ScanArgs { problem: "duplicate flag --ci", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --ci", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
                 }
                 ci = true
+            } else if arg == "--skills" {
+                if skills {
+                    return ScanArgs { problem: "duplicate flag --skills", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
+                }
+                skills = true
+            } else if arg == "--as-consumer" {
+                if as_consumer {
+                    return ScanArgs { problem: "duplicate flag --as-consumer", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
+                }
+                as_consumer = true
             } else if arg == "--pin" || arg == "--accept-pins" {
                 if pin_seen {
-                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
                 }
                 pin_seen = true
                 accept_pins = true
-            } else if arg.starts_with("--json=") || arg.starts_with("--accept-pins=") || arg.starts_with("--pin=") || arg.starts_with("--cap-diff=") || arg.starts_with("--caps-json=") || arg.starts_with("--false-green=") || arg.starts_with("--ci=") {
+            } else if arg.starts_with("--json=") || arg.starts_with("--accept-pins=") || arg.starts_with("--pin=") || arg.starts_with("--cap-diff=") || arg.starts_with("--caps-json=") || arg.starts_with("--false-green=") || arg.starts_with("--ci=") || arg.starts_with("--skills=") || arg.starts_with("--as-consumer=") {
                 let eq = try arg.find("=")
                 let at: u64 = 0
                 if eq is .Ok(pos) {
                     at = pos
                 }
                 let name = arg[0..at].clone()
-                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
             } else if arg.starts_with("-") && arg != "-" {
-                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
             } else {
                 paths.push(arg.to_owned())
             }
         }
         i += 1
     }
-    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, paths: paths }
+    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, caps_json: caps_json, false_green: false_green, ci: ci, skills: skills, as_consumer: as_consumer, paths: paths }
 }
 
 fn cap_list_json(caps: Vec<str>) -> str {
@@ -110,6 +124,27 @@ fn caps_or_null(declared: bool, caps: Vec<str>) -> str {
         return "null"
     }
     json_str_list(caps)
+}
+
+// Ancestor directories that could claim a .blood file for a
+// sibling package, nearest first. The scan root itself ("."
+// or "/") is excluded: the root package claims its src/, not
+// every test batch under it, so a root package.blood must not
+// exempt fixtures/ (PR41 CodeRabbit sibling-package
+// exemption). A subpackage (proto/package.blood) claims its
+// subtree, including proto/tests/*.blood.
+pub fn ancestor_package_dirs(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let dir = parent_dir_of(path)
+    while (dir != "." && dir != "/") {
+        out.push(dir.clone())
+        let parent = parent_dir_of(dir)
+        if parent == dir {
+            break
+        }
+        dir = parent
+    }
+    out
 }
 
 fn parent_dir_of(path: str) -> str {
@@ -184,7 +219,7 @@ fn run_caps_json(paths: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
             while (di < m.deps.len()) {
                 let dep = m.deps.get_view(di)
                 if dep is .Some(d) {
-                    deps_json.push("{\"name\":${json_opt_str(d.name)},\"source\":\"${hook.json_escape(d.source)}\",\"caps_declared\":${d.caps_declared},\"caps\":${caps_or_null(d.caps_declared, d.caps)},\"allow_ffi\":${d.allow_ffi},\"allow_callbacks\":${d.allow_callbacks},\"test_only\":${d.test_only}}")
+                    deps_json.push("{\"name\":${json_opt_str(d.name)},\"source\":\"${hook.json_escape(d.source)}\",\"source_kind\":\"${hook.json_escape(d.source_kind)}\",\"git\":{\"url\":${json_opt_str(d.git_url)},\"rev\":${json_opt_str(d.git_rev)},\"tag\":${json_opt_str(d.git_tag)},\"branch\":${json_opt_str(d.git_branch)}},\"caps_declared\":${d.caps_declared},\"caps\":${caps_or_null(d.caps_declared, d.caps)},\"allow_ffi\":${d.allow_ffi},\"allow_callbacks\":${d.allow_callbacks},\"test_only\":${d.test_only}}")
                 }
                 di += 1
             }
@@ -229,6 +264,24 @@ pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         return usage_error_json("scan", parsed.problem, parsed.json_out || parsed.caps_json || wants_json(args))
     }
 
+    if parsed.skills || parsed.as_consumer {
+        if parsed.cap_diff || parsed.caps_json || parsed.false_green ||
+            parsed.ci || (parsed.skills && parsed.as_consumer) ||
+            (parsed.as_consumer && parsed.accept_pins) {
+            return usage_error_json("scan", "scan --skills and --as-consumer are standalone audits (no --cap-diff/--caps-json/--false-green/--ci, not both at once; --accept-pins only with --skills)", parsed.json_out)
+        }
+        if parsed.as_consumer {
+            return run_consumer_scan(parsed)
+        }
+        let broken_skills = state_problem()
+        if broken_skills.len() > 0 {
+            return error_exit("scan", "scan: ${broken_skills}", parsed.json_out)
+        }
+        let skills_lock = acquire_state_lock()
+        let skills_rc = run_skills_scan(parsed)
+        release_state_lock(skills_lock)
+        return skills_rc
+    }
     if parsed.false_green || parsed.ci {
         if parsed.cap_diff || parsed.caps_json || parsed.accept_pins ||
             (parsed.false_green && parsed.ci) {
@@ -902,7 +955,7 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
         let cand_opt = candidates.get_view(c)
         if cand_opt is .Some(path) {
             if contains_str(scanned, path.to_owned()) == false {
-                let read = state.read_lossy(path.to_owned()); if read is .None { return error_exit("scan", "scan: cannot read '${path}' for --${mode}", json_out)}
+                let read = state.read_lossy(path.to_owned())
                 if read is .Some(lossy) {
                     let relevant = mode == "ci" ||
                         scan.false_green_relevant(path.to_owned(), lossy.text)
@@ -917,12 +970,29 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
                         while (k < file_findings.len()) {
                             let item = file_findings.get_view(k)
                             if item is .Some(finding) {
-                                // A sibling package.blood claims
-                                // the file for its own package
-                                // (e.g. proto/): not unclaimed.
-                                let claimed_by_sibling = finding.kind ==
-                                    "false-green-unclaimed-blood-tests" &&
-                                    state.read_opt("${parent_dir_of(path.to_owned())}/package.blood") is .Some(_)
+                                // A sibling package claims the
+                                // file for its own package (e.g.
+                                // proto/package.blood claims
+                                // proto/tests/*.blood): not
+                                // unclaimed. The root package
+                                // does not exempt (see
+                                // ancestor_package_dirs).
+                                let claimed_by_sibling = false
+                                if finding.kind ==
+                                    "false-green-unclaimed-blood-tests" {
+                                    let dirs = ancestor_package_dirs(path.to_owned())
+                                    let di: u64 = 0
+                                    while (di < dirs.len() &&
+                                        claimed_by_sibling == false) {
+                                        let dir_opt = dirs.get_view(di)
+                                        if dir_opt is .Some(dir) {
+                                            claimed_by_sibling =
+                                                state.read_opt("${dir}/package.blood") is .Some(_) ||
+                                                state.read_opt("${dir}/workspace.blood") is .Some(_)
+                                        }
+                                        di += 1
+                                    }
+                                }
                                 if claimed_by_sibling {
                                     k += 1
                                     continue
@@ -1035,6 +1105,506 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
             out.push_str("  scanned ${path}\n")
         }
         sidx += 1
+    }
+    let fj: u64 = 0
+    while (fj < findings.len()) {
+        let item = findings.get_view(fj)
+        if item is .Some(finding) {
+            out.push_str("[${scan.severity_name(finding.severity)}] ${finding.kind} ${finding.source}: ${finding.detail}\n")
+        }
+        fj += 1
+    }
+    let n: u64 = 0
+    while (n < notes.len()) {
+        let item = notes.get_view(n)
+        if item is .Some(note) {
+            out.push_str("note: ${note}\n")
+        }
+        n += 1
+    }
+    out.push_str("summary: ${high} high, ${medium} medium, ${low_count} low\n")
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            if ok { return 0 }
+            return 1
+        }
+    }
+    error_exit("scan", "scan: could not write output", false)
+}
+
+// ---- scan --skills / --as-consumer ----
+
+fn findings_json(findings: Vec<scan.Finding>) -> str {
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while (i < findings.len()) {
+        let item = findings.get_view(i)
+        if item is .Some(f) {
+            parts.push("{\"severity\":\"${scan.severity_name(f.severity)}\",\"kind\":\"${hook.json_escape(f.kind.clone())}\",\"source\":\"${hook.json_escape(f.source.clone())}\",\"detail\":\"${hook.json_escape(f.detail.clone())}\"}")
+        }
+        i += 1
+    }
+    std.text.join(parts, ",")
+}
+
+fn severity_counts(findings: Vec<scan.Finding>) -> (u64, u64, u64) {
+    let high: u64 = 0
+    let medium: u64 = 0
+    let low_count: u64 = 0
+    let i: u64 = 0
+    while (i < findings.len()) {
+        let item = findings.get_view(i)
+        if item is .Some(f) {
+            if f.severity == scan.HIGH {
+                high += 1
+            } else if f.severity == scan.MEDIUM {
+                medium += 1
+            } else {
+                low_count += 1
+            }
+        }
+        i += 1
+    }
+    (high, medium, low_count)
+}
+
+fn has_skill_md(dir: str) -> bool needs { std.sys.Fs } {
+    let info = state.path_info("${dir}/SKILL.md")
+    info.kind == "file" || info.kind == "symlink"
+}
+
+fn discover_bundles(root: str, explicit: bool, depth: u64,
+    mut out: Vec<str>) needs { std.sys.Fs } {
+    if has_skill_md(root) {
+        if contains_str(out, root) == false {
+            out.push(root.clone())
+        }
+        return
+    }
+    if depth < 2 {
+        let listing: Option<Vec<std.sys.DirEntry>> =
+            try std.sys.Fs.list(root)
+        if listing is .Some(entries) {
+            let i: u64 = 0
+            while (i < entries.len()) {
+                let entry = entries.get_view(i)
+                if entry is .Some(e) {
+                    if e.kind != .Symlink && e.name != ".git" &&
+                        e.name != "node_modules" {
+                        let child = "${root}/${e.name}"
+                        if is_dir(child) {
+                            discover_bundles(child, false, depth + 1,
+                                mut out)
+                        }
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    if out.len() == 0 && explicit && depth == 0 {
+        out.push(root.clone())
+    }
+}
+
+// Skill-bundle audit: SKILL.md + every script in the bundle,
+// node_modules read (not skipped), symlinks judged by target,
+// capability summary per bundle, and the whole bundle
+// hash-pinned as one unit in pins.json (id skill:<path>).
+// A changed bundle is a high pin-changed finding until
+// --accept-pins; a first-seen bundle with high findings is
+// never pinned. Exit 1 on high/medium or nothing scanned.
+fn run_skills_scan(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let json_out = parsed.json_out
+    let bundles: Vec<str> = []
+    if parsed.paths.len() == 0 {
+        let roots: Vec<str> = [".claude/skills", "skills"]
+        let home = state.user_home()
+        if home.len() > 0 {
+            roots.push("${home}/.claude/skills")
+        }
+        let i: u64 = 0
+        while (i < roots.len()) {
+            let item = roots.get_view(i)
+            if item is .Some(root) {
+                if is_dir(root.to_owned()) {
+                    discover_bundles(root.to_owned(), false, 0,
+                        mut bundles)
+                }
+            }
+            i += 1
+        }
+    } else {
+        let i: u64 = 0
+        while (i < parsed.paths.len()) {
+            let item = parsed.paths.get_view(i)
+            if item is .Some(path) {
+                let p = path.to_owned()
+                if is_dir(p) && state.is_symlink(p) == false {
+                    discover_bundles(p, true, 0, mut bundles)
+                } else if policy.basename(p) == "SKILL.md" &&
+                    state.read_lossy(p) is .Some(_) {
+                    let parent = parent_dir_of(p)
+                    if contains_str(bundles, parent) == false {
+                        bundles.push(parent)
+                    }
+                } else {
+                    return error_exit("scan",
+                        "scan: cannot read skill bundle '${p}' (give a bundle directory or its SKILL.md)",
+                        json_out)
+                }
+            }
+            i += 1
+        }
+    }
+    let home = state.home_dir()
+    state.ensure_dirs(home)
+    let pins: Vec<scan.Pin> = []
+    let notes: Vec<str> = []
+    notes.push("heuristic bundle audit: scripts and node_modules read as text, nothing executed; a clean result means no known-bad shape matched, not that the bundle is safe")
+    notes.push("coverage: depth 6, at most 500 files per bundle, 2 MiB read per file, .git skipped, symlinks judged by resolved target and not descended")
+    if bundles.len() > 0 {
+        let pins_info = state.path_info("${home}/pins.json")
+        if pins_info.kind != "missing" && pins_info.kind != "file" {
+            return error_exit("scan",
+                "scan: ${home}/pins.json is not a regular file (${pins_info.kind}); refusing to read or replace it",
+                json_out)
+        }
+        let pins_text = state.read_opt("${home}/pins.json")
+        let pins_corrupt = pins_info.kind == "file" &&
+            pins_text is .None
+        if pins_text is .Some(text) {
+            let parsed_pins = scan.pins_parse_valid(text)
+            if parsed_pins is .Some(valid) {
+                pins = valid
+            } else {
+                pins_corrupt = true
+            }
+        }
+        if pins_corrupt {
+            if parsed.accept_pins {
+                let aside = "${home}/pins.json.corrupt-${state.now_iso()}"
+                let moved = try std.sys.Fs.rename("${home}/pins.json", aside)
+                if moved is .Err(_) {
+                    return error_exit("scan",
+                        "scan: ${home}/pins.json is corrupt and could not be moved aside; refusing to overwrite it",
+                        json_out)
+                }
+                notes.push("warning: corrupt pins.json moved to ${aside}; starting with empty pins because --accept-pins was given")
+            } else {
+                return error_exit("scan",
+                    "scan: ${home}/pins.json is corrupt or has an unknown schema; refusing to reset rug-pull pins silently. Inspect it, or re-run with --accept-pins to move it aside and start fresh",
+                    json_out)
+            }
+        }
+    }
+    let findings: Vec<scan.Finding> = []
+    let bundle_json: Vec<str> = []
+    let bundle_lines: Vec<str> = []
+    let pins_changed = false
+    let b: u64 = 0
+    while (b < bundles.len()) {
+        let item = bundles.get_view(b)
+        if item is .Some(bundle) {
+            let root = canonical_pin_path(bundle.to_owned())
+            let (files, skipped) = guard3.collect_skill_files(root)
+            if skipped > 0 {
+                notes.push("warning: ${skipped} directorie(s) not descended in ${root} (depth/file bound or .git)")
+            }
+            let audit = guard3.audit_skill_bundle(root, files)
+            let pin_id = "skill:${root}"
+            let existing = scan.pin_lookup(pins, pin_id)
+            let status = ""
+            if existing is .Some(pin) {
+                if pin.hash == audit.bundle_hash {
+                    status = "pinned-unchanged"
+                } else if parsed.accept_pins {
+                    pins = scan.pins_upsert(pins, scan.Pin {
+                        id: pin_id.clone(), hash: audit.bundle_hash.clone(),
+                        source: root.clone(),
+                        pinned_at: state.now_iso(),
+                    })
+                    pins_changed = true
+                    status = "pin-accepted"
+                    notes.push("pin accepted (bundle changed): ${pin_id}")
+                } else {
+                    status = "pin-changed"
+                    findings.push(scan.Finding {
+                        severity: scan.HIGH, kind: "pin-changed",
+                        source: root.clone(),
+                        detail: "${pin_id} changed since it was pinned at ${pin.pinned_at}; review the bundle diff, then re-run with --accept-pins to approve it",
+                    })
+                }
+            } else if audit.has_high {
+                status = "not-pinned-high"
+                notes.push("not pinned (high findings present): ${pin_id}")
+            } else {
+                pins = scan.pins_upsert(pins, scan.Pin {
+                    id: pin_id.clone(), hash: audit.bundle_hash.clone(),
+                    source: root.clone(), pinned_at: state.now_iso(),
+                })
+                pins_changed = true
+                status = "pinned-new"
+                notes.push("pinned: ${pin_id}")
+            }
+            let f: u64 = 0
+            while (f < audit.findings.len()) {
+                let fi = audit.findings.get_view(f)
+                if fi is .Some(finding) {
+                    findings.push(scan.Finding {
+                        severity: finding.severity,
+                        kind: finding.kind.clone(),
+                        source: finding.source.clone(),
+                        detail: finding.detail.clone(),
+                    })
+                }
+                f += 1
+            }
+            bundle_json.push("{\"path\":\"${hook.json_escape(root)}\",\"files\":${audit.files},\"scripts\":${audit.scripts},\"capabilities\":${json_str_list(audit.capabilities)},\"pin_status\":\"${status}\",\"bundle_hash\":\"${audit.bundle_hash}\"}")
+            let caps_text = if audit.capabilities.len() > 0 {
+                std.text.join(audit.capabilities, ", ")
+            } else {
+                "none seen"
+            }
+            bundle_lines.push("  bundle ${root}: ${audit.files} file(s), ${audit.scripts} script(s), capabilities: ${caps_text}, pin: ${status}")
+        }
+        b += 1
+    }
+    if pins_changed {
+        if write_text_file("${home}/pins.json",
+            scan.pins_render(pins)) == false {
+            return error_exit("scan",
+                "scan: could not write ${home}/pins.json", json_out)
+        }
+    }
+    if bundles.len() == 0 {
+        notes.push("nothing scanned: no skill bundles found (looked in .claude/skills, skills, ~/.claude/skills, or the given paths); this is not a clean result")
+    }
+    let (high, medium, low_count) = severity_counts(findings)
+    let ok = high + medium == 0 && bundles.len() > 0
+    if json_out {
+        let out = "{\"ok\":${ok},\"command\":\"scan\",\"mode\":\"skills\",\"heuristic\":true,\"label\":\"heuristic skill-bundle audit; scripts read as text, nothing executed\",\"bundles\":[${std.text.join(bundle_json, ",")}],\"findings\":[${findings_json(findings)}],\"notes\":${json_str_list(notes)},\"nothing_scanned\":${bundles.len() == 0},\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n"
+        let written = try std.sys.Stdio.write_out(out)
+        if written is .Ok(_) {
+            if ok { return 0 }
+            return 1
+        }
+        return error_exit("scan", "scan: could not write output", true)
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodwall scan --skills (heuristic): ${bundles.len()} bundle(s) scanned\n")
+    let l: u64 = 0
+    while (l < bundle_lines.len()) {
+        let item = bundle_lines.get_view(l)
+        if item is .Some(line) {
+            out.push_str("${line}\n")
+        }
+        l += 1
+    }
+    let fj: u64 = 0
+    while (fj < findings.len()) {
+        let item = findings.get_view(fj)
+        if item is .Some(finding) {
+            out.push_str("[${scan.severity_name(finding.severity)}] ${finding.kind} ${finding.source}: ${finding.detail}\n")
+        }
+        fj += 1
+    }
+    let n: u64 = 0
+    while (n < notes.len()) {
+        let item = notes.get_view(n)
+        if item is .Some(note) {
+            out.push_str("note: ${note}\n")
+        }
+        n += 1
+    }
+    out.push_str("summary: ${high} high, ${medium} medium, ${low_count} low\n")
+    let rendered = try out.to_str()
+    if rendered is .Ok(text) {
+        let written = try std.sys.Stdio.write_out(text)
+        if written is .Ok(_) {
+            if ok { return 0 }
+            return 1
+        }
+    }
+    error_exit("scan", "scan: could not write output", false)
+}
+
+fn collect_blood_sources(dir: str, depth: u64,
+    mut out: Vec<guard3.ConsumerSource>) needs { std.sys.Fs } {
+    if depth > 6 || out.len() >= 500 {
+        return
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .Some(entries) {
+        let i: u64 = 0
+        while (i < entries.len() && out.len() < 500) {
+            let entry = entries.get_view(i)
+            if entry is .Some(e) {
+                let child = "${dir}/${e.name}"
+                if e.kind != .Symlink {
+                    if is_dir(child) {
+                        if e.name != ".git" && e.name != "node_modules" &&
+                            e.name != "target" && e.name != "dist" {
+                            collect_blood_sources(child, depth + 1,
+                                mut out)
+                        }
+                    } else if ends_with_ci(child, ".blood") &&
+                        e.name != "package.blood" &&
+                        e.name != "workspace.blood" {
+                        let read = state.read_lossy(child)
+                        if read is .Some(lossy) {
+                            out.push(guard3.ConsumerSource {
+                                path: child, text: lossy.text,
+                            })
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+// As-consumer authority heuristic: pub fn needs vs manifest
+// caps, broad needs, unused caps, and the allow_ffi edge
+// (FFI bypasses the needs model). No pins, no state.
+fn run_consumer_scan(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let json_out = parsed.json_out
+    let roots: Vec<str> = []
+    if parsed.paths.len() == 0 {
+        roots.push(".")
+    } else {
+        let i: u64 = 0
+        while (i < parsed.paths.len()) {
+            let item = parsed.paths.get_view(i)
+            if item is .Some(path) {
+                roots.push(path.to_owned())
+            }
+            i += 1
+        }
+    }
+    let findings: Vec<scan.Finding> = []
+    let package_json: Vec<str> = []
+    let package_lines: Vec<str> = []
+    let notes: Vec<str> = ["heuristic text audit of pub fn signatures vs manifest caps, not the Blood compiler; verify with blood check. Caller-passed needs are not bounded by package caps, which is exactly the authority a consumer hands over."]
+    let r: u64 = 0
+    while (r < roots.len()) {
+        let item = roots.get_view(r)
+        if item is .Some(root) {
+            let manifest_path = ""
+            let source_root = ""
+            let single_source = ""
+            if is_dir(root.to_owned()) {
+                manifest_path = "${root}/package.blood"
+                source_root = if is_dir("${root}/src") {
+                    "${root}/src"
+                } else {
+                    root.to_owned()
+                }
+            } else if policy.basename(root.to_owned()) ==
+                "package.blood" {
+                manifest_path = root.to_owned()
+                let dir = parent_dir_of(root.to_owned())
+                source_root = if is_dir("${dir}/src") {
+                    "${dir}/src"
+                } else {
+                    dir
+                }
+            } else if ends_with_ci(root.to_owned(), ".blood") {
+                single_source = root.to_owned()
+                let dir = parent_dir_of(root.to_owned())
+                let hops: u64 = 0
+                while (hops < 4 && manifest_path.len() == 0) {
+                    if state.read_opt("${dir}/package.blood") is .Some(_) {
+                        manifest_path = "${dir}/package.blood"
+                    } else {
+                        let parent = parent_dir_of(dir)
+                        if parent == dir {
+                            break
+                        }
+                        dir = parent
+                    }
+                    hops += 1
+                }
+            }
+            if manifest_path.len() == 0 {
+                return error_exit("scan",
+                    "scan: cannot find package.blood for --as-consumer '${root}'",
+                    json_out)
+            }
+            let manifest_read = state.read_lossy(manifest_path)
+            if manifest_read is .None {
+                return error_exit("scan",
+                    "scan: cannot read '${manifest_path}' for --as-consumer",
+                    json_out)
+            }
+            let manifest_text = ""
+            if manifest_read is .Some(mr) {
+                manifest_text = mr.text
+            }
+            let sources: Vec<guard3.ConsumerSource> = []
+            if single_source.len() > 0 {
+                let read = state.read_lossy(single_source)
+                if read is .Some(lossy) {
+                    sources.push(guard3.ConsumerSource {
+                        path: single_source, text: lossy.text,
+                    })
+                }
+            } else {
+                collect_blood_sources(source_root, 0, mut sources)
+            }
+            let report = guard3.consumer_report(manifest_path,
+                manifest_text, sources)
+            let f: u64 = 0
+            while (f < report.findings.len()) {
+                let fi = report.findings.get_view(f)
+                if fi is .Some(finding) {
+                    findings.push(scan.Finding {
+                        severity: finding.severity,
+                        kind: finding.kind.clone(),
+                        source: finding.source.clone(),
+                        detail: finding.detail.clone(),
+                    })
+                }
+                f += 1
+            }
+            package_json.push("{\"manifest\":\"${hook.json_escape(manifest_path)}\",\"sources\":${sources.len()},\"pub_fns\":${json_str_list(report.pub_fns)},\"needs\":${json_str_list(report.needs)},\"caps_declared\":${report.caps_declared},\"declared_caps\":${caps_or_null(report.caps_declared, report.declared)},\"allow_ffi\":${report.allow_ffi}}")
+            let needs_text = if report.needs.len() > 0 {
+                std.text.join(report.needs, ", ")
+            } else {
+                "none"
+            }
+            let caps_text = if report.caps_declared {
+                std.text.join(report.declared, ", ")
+            } else {
+                "omitted (all locally, none fetched)"
+            }
+            package_lines.push("  package ${manifest_path}: ${sources.len()} source(s), ${report.pub_fns.len()} pub fn(s), needs: ${needs_text}; declared caps: ${caps_text}; allow_ffi: ${report.allow_ffi}")
+        }
+        r += 1
+    }
+    let (high, medium, low_count) = severity_counts(findings)
+    let ok = high + medium == 0 && package_lines.len() > 0
+    if json_out {
+        let out = "{\"ok\":${ok},\"command\":\"scan\",\"mode\":\"as-consumer\",\"heuristic\":true,\"label\":\"heuristic pub-fn needs vs manifest caps; not the Blood compiler\",\"packages\":[${std.text.join(package_json, ",")}],\"findings\":[${findings_json(findings)}],\"notes\":${json_str_list(notes)},\"nothing_scanned\":${package_lines.len() == 0},\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n"
+        let written = try std.sys.Stdio.write_out(out)
+        if written is .Ok(_) {
+            if ok { return 0 }
+            return 1
+        }
+        return error_exit("scan", "scan: could not write output", true)
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodwall scan --as-consumer (heuristic): ${package_lines.len()} package(s)\n")
+    let l: u64 = 0
+    while (l < package_lines.len()) {
+        let item = package_lines.get_view(l)
+        if item is .Some(line) {
+            out.push_str("${line}\n")
+        }
+        l += 1
     }
     let fj: u64 = 0
     while (fj < findings.len()) {
