@@ -902,7 +902,7 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
         let cand_opt = candidates.get_view(c)
         if cand_opt is .Some(path) {
             if contains_str(scanned, path.to_owned()) == false {
-                let read = state.read_lossy(path.to_owned())if read is .None {return error_exit("scan", "scan: cannot read '${path}' for --${mode}", json_out)}
+                let read = state.read_lossy(path.to_owned()); if read is .None { return error_exit("scan", "scan: cannot read '${path}' for --${mode}", json_out)}
                 if read is .Some(lossy) {
                     let relevant = mode == "ci" ||
                         scan.false_green_relevant(path.to_owned(), lossy.text)
