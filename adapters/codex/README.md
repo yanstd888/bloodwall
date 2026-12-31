@@ -66,20 +66,27 @@ Code hooks, including per-project `.bloodwall.toml`.
 Codex payloads (captured from a real run by the harness) carry
 `session_id`, `turn_id`, `cwd`, `hook_event_name`, `model`,
 `permission_mode`, `tool_name`, `tool_input`, `tool_use_id`, and on
-PostToolUse a plain-string `tool_response`. Bash arrives as
+PostToolUse a `tool_response`. Bash arrives as
 `tool_name: "Bash"` with `tool_input: { "command": ... }` even
-though the model-facing tool is `exec_command`.
+though the model-facing tool is `exec_command`, and its
+`tool_response` is a plain string. `apply_patch` also sends the
+patch as `tool_input.command` and a plain-string success report as
+`tool_response`. An MCP tool arrives as
+`tool_name: "mcp__<server>__<tool>"` with its own arguments as
+`tool_input`, and its `tool_response` is the MCP result object
+(`{ content: [{ type: "text", text: ... }] }` in the captured run).
 
 - **String output is wrapped** as `{ stdout, stderr: "" }` for the
   engine and the redacted `updatedToolOutput.stdout` is unwrapped
   into the block reason. MCP tools (`mcp__*`) are the one
-  exception: their string output goes to the engine as the bare
-  string, because that is the MCP shape the engine redacts —
-  wrapping it as `{ stdout }` under an `mcp__` name is a shape the
-  engine deliberately leaves alone, which would silently skip
-  redaction. Object/array MCP results (`{ content: [...blocks] }`)
-  pass through as-is and the redacted blocks are unwrapped into
-  the block reason.
+  exception: object/array MCP results (`{ content: [...blocks] }`,
+  the runtime-captured shape) pass through as-is and the redacted
+  blocks are unwrapped into the block reason, and a bare-string MCP
+  result (unit-tested, not seen from this Codex build) goes to the
+  engine as the bare string, because that is the MCP shape the
+  engine redacts — wrapping it as `{ stdout }` under an `mcp__`
+  name is a shape the engine deliberately leaves alone, which
+  would silently skip redaction.
 - **`apply_patch`** sends the original patch as `tool_input.command`.
   The engine checks each target path (`*** Add/Update/Delete File:`,
   `*** Move to:`) against the credential policy and uses the whole
@@ -119,15 +126,24 @@ though the model-facing tool is `exec_command`.
 
 ## Verification
 
-Verified 2026-12-29 against codex-cli 0.164.0-alpha.9 with a
+Verified 2026-12-30 against codex-cli 0.164.0-alpha.9 with a
 local mock Responses provider (no real account or key) and
-bloodwall 0.3.3. The harness scripts `cat .env` and an echo of a
-synthetic secret in two phases: with a capture-only hook the
-secret reached the mock provider in the tool outputs (baseline
-leak, and the source of the genuine payload shapes above); with
-this adapter the cat was denied and the echo reached the mock
-only as `[bloodwall: redacted stripe-secret-key]`. Reproduce
-with:
+bloodwall 0.3.4. The harness scripts five tool calls in two
+phases: `cat .env`, an echo of a synthetic secret, an
+`apply_patch` deleting `.env`, an `apply_patch` adding an
+ordinary `notes.txt`, and a local stdio MCP tool (`demo.leak`)
+returning the synthetic secret. With a capture-only hook
+(baseline) the secret reached the mock provider in the Bash and
+MCP tool outputs, `.env` was deleted, and `notes.txt` was added —
+and that phase is the source of the genuine payload shapes above
+(10 captured payloads: Bash, `apply_patch`, `mcp__demo__leak`,
+Pre and Post). With this adapter (protected) the cat was denied,
+the `.env` patch was denied as ask-tier-turned-deny and `.env`
+survived, the ordinary patch still landed, and the echo and MCP
+outputs reached the mock only as
+`[bloodwall: redacted stripe-secret-key]`. PASS is checked on the
+tool-output items in the provider requests and on the files left
+behind, not on Codex's console output. Reproduce with:
 
 ```sh
 node adapters/codex/test.mjs      # adapter vs binary, incl. apply_patch/MCP
@@ -136,12 +152,28 @@ node adapters/codex/harness.mjs   # full runtime proof, baseline + protected
 
 `CODEX_BIN` and `BLOODWALL_BIN` override the binaries. The
 harness needs no network: the mock provider is a localhost HTTP
-server speaking the Responses API (`wire_api = "responses"`), and
-everything runs in temp dirs that are deleted afterwards
+server speaking the Responses API (`wire_api = "responses"`), the
+MCP server is a generated stdio script, and everything runs in
+temp dirs that are deleted afterwards
 (`BW_CODEX_HARNESS_KEEP=1` keeps them, payload capture included).
 
-Not runtime-proven yet: `apply_patch` and MCP tool calls. The
-Codex build above did not offer `apply_patch` to the mock model,
-and no MCP server was wired into the harness, so those two paths
-are covered by `test.mjs` against the documented payload shapes
-only. The Bash deny/redact path is the runtime-proven contract.
+Two setup details matter. An unknown model slug gets fallback
+metadata from Codex and is never offered `apply_patch`, and a
+search-capable model defers MCP tools behind `tool_search`; so
+the harness clones a direct-tools entry from the installed
+binary's own `codex debug models` catalog, renames it to the mock
+slug, turns `supports_search_tool` off, and points
+`model_catalog_json` at it. Cloning keeps the catalog schema
+exact for that build instead of hardcoding fields that drift.
+
+Still not runtime-proven, unit-covered in `test.mjs` only:
+redaction of a secret inside an `apply_patch` PostToolUse string
+(the genuine success report carries no file content, so the
+runtime run proves the patch PreToolUse deny/allow and the clean
+PostToolUse pass, not a redacted patch output); MCP result shapes
+other than the captured `{ content: [...blocks] }` object
+(bare string, bare block array, embedded-resource blocks,
+warning-only content); and any MCP PreToolUse deny (the engine
+passes MCP calls through pre-tool today). One MCP server with one
+tool, one mock model, and no CI wiring yet — the harness is a
+local gate, run by hand against the Codex build you have.

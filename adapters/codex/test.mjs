@@ -96,6 +96,16 @@ const patchMove =
 r = run(payload("PreToolUse", "apply_patch", { command: patchMove }));
 assert.strictEqual(r.json.hookSpecificOutput.permissionDecision, "deny");
 
+// Deleting a credential file is the runtime-proven harness case:
+// ask tier, so the adapter denies it with the note attached.
+const patchDeleteEnv =
+  "*** Begin Patch\n*** Delete File: .env\n*** End Patch\n";
+r = run(payload("PreToolUse", "apply_patch", { command: patchDeleteEnv }));
+assert.strictEqual(r.json.hookSpecificOutput.permissionDecision, "deny");
+assert.match(r.json.hookSpecificOutput.permissionDecisionReason,
+  /writing to a credential file/);
+assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /ask tier/);
+
 // Different patches to one path do not share a counter. A changed
 // result resets the counter for the exact same patch.
 for (let i = 0; i < 6; i++) {
@@ -140,6 +150,13 @@ assert.strictEqual(r.json.decision, "block");
 assert.ok(!r.json.reason.includes("codexfixture"));
 assert.ok(r.json.reason.includes("[bloodwall: redacted stripe-secret-key]"));
 assert.ok(r.json.reason.includes("clean"));
+
+// The exact runtime-captured MCP shape has no isError field.
+r = run(payload("PostToolUse", "mcp__demo__leak", {},
+  { content: [{ type: "text", text: `KEY=${secret}` }] }));
+assert.strictEqual(r.json.decision, "block");
+assert.ok(!r.json.reason.includes("codexfixture"));
+assert.ok(r.json.reason.includes("[bloodwall: redacted stripe-secret-key]"));
 
 // PostToolUse MCP bare block-array form is redacted too.
 r = run(payload("PostToolUse", "mcp__demo__lookup", { q: "x" },
@@ -190,6 +207,12 @@ assert.ok(r.json.reason.includes("[bloodwall]"));
 r = run(payload("PostToolUse", "apply_patch", { command: patchOk }, `KEY=${secret}`));
 assert.strictEqual(r.json.decision, "block");
 assert.ok(!r.json.reason.includes("codexfixture"));
+
+// The genuine apply_patch success string passes untouched.
+r = run(payload("PostToolUse", "apply_patch", { command: patchOk },
+  "Exit code: 0\nWall time: 0 seconds\nOutput:\n" +
+  "Success. Updated the following files:\nA notes.txt\n"));
+assert.deepStrictEqual(r.json, {});
 
 // Injection flag mode: warning reaches the model with the text.
 r = run(payload(
