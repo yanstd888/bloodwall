@@ -1772,7 +1772,7 @@ fn skill_bundle_root(script: str, cwd: str) -> str needs { std.sys.Fs, std.sys.E
     }
     dir = dir[0..slash].clone()
     let hops: u64 = 0
-    while (hops <= 6 && dir.len() > 1) {
+    while (hops < 6 && dir.len() > 1) {
         let info = path_info("${dir}/SKILL.md")
         if info.kind == "file" || info.kind == "symlink" {
             let resolved = try std.sys.Fs.resolve(dir)
@@ -1984,6 +1984,46 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             let install_decision = bloodwall.guard2.blood_install_decision(c)
             if install_decision.action == bloodwall.policy.ASK {
                 decision = install_decision
+            } else if cfg.guard_install {
+                let dep_decision = bloodwall.guard3.install_decision(c)
+                if dep_decision.action == bloodwall.policy.ASK {
+                    // Already-locked packages are not new
+                    // trust boundaries: check local lockfiles.
+                    let pkg = bloodwall.guard3.install_package_name(c)
+                    let base_pkg = pkg.clone()
+                    let at = try pkg.find("@")
+                    if at is .Ok(pos) && pos > 0 {
+                        base_pkg = pkg[0..pos].clone()
+                    }
+                    let locked = false
+                    if cwd.len() > 0 && base_pkg.len() > 0 {
+                        let locks: Vec<str> = ["package-lock.json",
+                            "yarn.lock", "pnpm-lock.yaml",
+                            "Cargo.lock", "go.sum", "poetry.lock",
+                            "uv.lock", "Pipfile.lock",
+                            "composer.lock", "Gemfile.lock",
+                            "package.lock"]
+                        let li: u64 = 0
+                        while (li < locks.len() && locked == false) {
+                            let lock_opt = locks.get_view(li)
+                            if lock_opt is .Some(lock) {
+                                let text = read_opt("${cwd}/${lock}")
+                                if text is .Some(t) {
+                                    if t.contains("\"${base_pkg}\"") ||
+                                        t.contains("name = \"${base_pkg}\"") ||
+                                        t.contains("${base_pkg} ") ||
+                                        t.contains("${base_pkg}/") {
+                                        locked = true
+                                    }
+                                }
+                            }
+                            li += 1
+                        }
+                    }
+                    if locked == false {
+                        decision = dep_decision
+                    }
+                }
             }
         }
     }

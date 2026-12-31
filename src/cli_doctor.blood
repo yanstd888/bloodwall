@@ -131,7 +131,8 @@ pub fn config_problems_scoped(text: str, project: bool) -> Vec<str> {
                         } else if key == "trifecta" || key == "guard_trifecta" ||
                             key == "outbound" || key == "guard_outbound" ||
                             key == "snapshot" || key == "guard_snapshot" ||
-                            key == "prompt" || key == "guard_prompt" {
+                            key == "prompt" || key == "guard_prompt" ||
+                            key == "install" || key == "guard_install" {
                             if (bare == "\"off\"" || bare == "'off'" || bare == "false") && project == false {
                                 problems.push("config line ${i + 1}: guard ${key} = \"off\" disables that guard (weakening; user config only, project config cannot turn it off)")
                             } else if bare != "\"on\"" && bare != "'on'" && bare != "true" &&
@@ -183,9 +184,9 @@ fn allow_paths_broad(value: str) -> bool {
                 while (entry.len() > 1 && entry.ends_with("/")) {
                     entry = entry[0..entry.len() - 1].clone()
                 }
-                if entry == "/" ||
-                    entry == "~" ||
-                    entry == "." ||
+                if entry == "/" || entry == "/*" || entry == "/**" ||
+                    entry == "~" || entry == "~/*" || entry == "~/**" ||
+                    entry == "*" || entry == "**" || entry == "." ||
                     entry == ".." || entry == "/home" ||
                     entry == "/Users" || entry == "/root" ||
                     entry == "\\" || entry == "\\\\" ||

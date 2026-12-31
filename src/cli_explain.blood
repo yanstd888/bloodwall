@@ -108,6 +108,11 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
             let install = guard2.blood_install_decision(input)
             if install.action == policy.ASK {
                 decision = install
+            } else {
+                let dep_install = guard3.install_decision(input)
+                if dep_install.action == policy.ASK {
+                    decision = dep_install
+                }
             }
         }
     } else if tool == "Read" {
@@ -361,6 +366,12 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "bash redirect bashrc asks", tool: "Bash", input: "echo export X=1 >> ~/.bashrc", expect: policy.ASK })
     cases.push(VerifyCase { label: "git hooksPath denied", tool: "Bash", input: "git config core.hooksPath .githooks", expect: policy.DENY })
     cases.push(VerifyCase { label: "bash redirect notes allowed", tool: "Bash", input: "echo hi > notes.txt", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "npm install new dep asks", tool: "Bash", input: "npm install left-pad", expect: policy.ASK })
+    cases.push(VerifyCase { label: "npm ci allowed", tool: "Bash", input: "npm ci", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "pip install frozen requirements allowed", tool: "Bash", input: "pip install -r requirements.txt", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "git config read allowed", tool: "Bash", input: "git config user.name", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "git add env denied", tool: "Bash", input: "git add .env", expect: policy.DENY })
+    cases.push(VerifyCase { label: "git add source allowed", tool: "Bash", input: "git add src/main.py", expect: policy.ALLOW })
     cases
 }
 

@@ -133,11 +133,20 @@ fn caps_or_null(declared: bool, caps: Vec<str>) -> str {
 // exempt fixtures/ (PR41 CodeRabbit sibling-package
 // exemption). A subpackage (proto/package.blood) claims its
 // subtree, including proto/tests/*.blood.
-pub fn ancestor_package_dirs(path: str) -> Vec<str> {
+// Bounded variant: never look above the scan root for a
+// claiming package (PR42 minor) -- a package outside the
+// scanned tree must not exempt files inside it. The root
+// itself is included unless it is "." or "/", whose package
+// claims only its src/, not every batch under it.
+pub fn ancestor_package_dirs_bounded(path: str,
+    root: str) -> Vec<str> {
     let out: Vec<str> = []
     let dir = parent_dir_of(path)
     while (dir != "." && dir != "/") {
         out.push(dir.clone())
+        if root.len() > 0 && dir == root {
+            break
+        }
         let parent = parent_dir_of(dir)
         if parent == dir {
             break
@@ -920,6 +929,7 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
         }
     }
     let candidates: Vec<str> = []
+    let candidate_roots: Vec<str> = []
     let skipped: u64 = 0
     let r: u64 = 0
     while (r < roots.len()) {
@@ -937,9 +947,13 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
                 }
                 let (grown, skipped_here) = collect_audit_files(dir, 0, max_depth, mode, move candidates)
                 candidates = grown
+                while (candidate_roots.len() < candidates.len()) {
+                    candidate_roots.push(dir.clone())
+                }
                 skipped += skipped_here
             } else if state.read_lossy(root.to_owned()) is .Some(_) {
                 candidates.push(root.to_owned())
+                candidate_roots.push(parent_dir_of(root.to_owned()))
             } else {
                 return error_exit("scan", "scan: cannot read '${root}' for --${mode}", json_out)
             }
@@ -980,7 +994,12 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
                                 let claimed_by_sibling = false
                                 if finding.kind ==
                                     "false-green-unclaimed-blood-tests" {
-                                    let dirs = ancestor_package_dirs(path.to_owned())
+                                    let scan_root = ""
+                                    let root_opt2 = candidate_roots.get_view(c)
+                                    if root_opt2 is .Some(sr) {
+                                        scan_root = sr.to_owned()
+                                    }
+                                    let dirs = ancestor_package_dirs_bounded(path.to_owned(), scan_root)
                                     let di: u64 = 0
                                     while (di < dirs.len() &&
                                         claimed_by_sibling == false) {
@@ -1177,6 +1196,7 @@ fn has_skill_md(dir: str) -> bool needs { std.sys.Fs } {
 
 fn discover_bundles(root: str, explicit: bool, depth: u64,
     mut out: Vec<str>) needs { std.sys.Fs } {
+    let before = out.len()
     if has_skill_md(root) {
         if contains_str(out, root) == false {
             out.push(root.clone())
@@ -1204,7 +1224,7 @@ fn discover_bundles(root: str, explicit: bool, depth: u64,
             }
         }
     }
-    if out.len() == 0 && explicit && depth == 0 {
+    if out.len() == before && explicit && depth == 0 {
         out.push(root.clone())
     }
 }
@@ -1432,7 +1452,8 @@ fn run_skills_scan(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, s
 }
 
 fn collect_blood_sources(dir: str, depth: u64,
-    mut out: Vec<guard3.ConsumerSource>) needs { std.sys.Fs } {
+    mut out: Vec<guard3.ConsumerSource>,
+    mut unreadable: Vec<str>) needs { std.sys.Fs } {
     if depth > 6 || out.len() >= 500 {
         return
     }
@@ -1448,7 +1469,7 @@ fn collect_blood_sources(dir: str, depth: u64,
                         if e.name != ".git" && e.name != "node_modules" &&
                             e.name != "target" && e.name != "dist" {
                             collect_blood_sources(child, depth + 1,
-                                mut out)
+                                mut out, mut unreadable)
                         }
                     } else if ends_with_ci(child, ".blood") &&
                         e.name != "package.blood" &&
@@ -1458,6 +1479,8 @@ fn collect_blood_sources(dir: str, depth: u64,
                             out.push(guard3.ConsumerSource {
                                 path: child, text: lossy.text,
                             })
+                        } else {
+                            unreadable.push(child)
                         }
                     }
                 }
@@ -1545,15 +1568,35 @@ fn run_consumer_scan(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Fs }
                 manifest_text = mr.text
             }
             let sources: Vec<guard3.ConsumerSource> = []
+            let unreadable_sources: Vec<str> = []
             if single_source.len() > 0 {
                 let read = state.read_lossy(single_source)
+                if read is .None {
+                    return error_exit("scan",
+                        "scan: cannot read explicit --as-consumer source '${single_source}'",
+                        json_out)
+                }
                 if read is .Some(lossy) {
                     sources.push(guard3.ConsumerSource {
                         path: single_source, text: lossy.text,
                     })
                 }
             } else {
-                collect_blood_sources(source_root, 0, mut sources)
+                collect_blood_sources(source_root, 0, mut sources,
+                    mut unreadable_sources)
+            }
+            let ui: u64 = 0
+            while (ui < unreadable_sources.len()) {
+                let u_opt = unreadable_sources.get_view(ui)
+                if u_opt is .Some(u) {
+                    findings.push(scan.Finding {
+                        severity: scan.MEDIUM,
+                        kind: "consumer-unreadable-source",
+                        source: u.to_owned(),
+                        detail: "source file could not be read, so its pub fn needs were not audited; fix permissions and re-scan",
+                    })
+                }
+                ui += 1
             }
             let report = guard3.consumer_report(manifest_path,
                 manifest_text, sources)
