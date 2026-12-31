@@ -92,7 +92,7 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
     let scan_skipped: u64 = 0
     if paths.len() == 0 {
         let home = state.user_home()
-        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json"]
+        let candidates: Vec<str> = [".mcp.json", "SKILL.md", "AGENTS.md", ".claude/settings.json", "package.blood", "workspace.blood"]
         if home.len() > 0 {
             candidates.push("${home}/.claude/settings.json")
         }
@@ -228,7 +228,7 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
     if scan_skipped > 0 {
         notes.push("warning: ${scan_skipped} directorie(s) not descended (depth limit or symlinked directory); scan them explicitly to cover them")
     }
-    notes.push("coverage: directory scans read .json/.md/.toml/.txt files (case-insensitive) to depth 3, skipping .git and node_modules; pass other files explicitly to scan them")
+    notes.push("coverage: directory scans read .json/.md/.toml/.txt/.blood files (case-insensitive) to depth 3, skipping .git and node_modules; pass other files explicitly to scan them")
     if files.len() == 0 {
         notes.push("nothing scanned: no target files were found, so this is not a clean result")
     }
