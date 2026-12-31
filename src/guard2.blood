@@ -1013,18 +1013,33 @@ test "guard2 manifest caps statement parse" {
 }
 
 
-// Code view: comments stripped, string contents blanked (quotes and
-// newlines preserved) so detectors only see real code.
+
+// Code view: comments stripped, literal string text blanked (quotes
+// and newlines preserved), ${...} interpolation code retained.
 pub fn blood_code_view(text: str) -> str {
-        let bytes = std.bytes.of_str(text)
+    let bytes = std.bytes.of_str(text)
     let out = std.bytes.Bytes.new()
     let n = bytes.len()
     let i: u64 = 0
     let in_str = false
+    let interp: u64 = 0
     while (i < n) {
         let b = text.byte(i)
         if b is .Some(byte) {
             if in_str {
+                if byte == 36 {
+                    let nb = text.byte(i + 1)
+                    if nb is .Some(next) {
+                        if next == 123 {
+                            out.push_byte(36)
+                            out.push_byte(123)
+                            in_str = false
+                            interp = 1
+                            i += 2
+                            continue
+                        }
+                    }
+                }
                 if byte == 92 {
                     out.push_byte(32)
                     let nb = text.byte(i + 1)
@@ -1043,6 +1058,19 @@ pub fn blood_code_view(text: str) -> str {
                     continue
                 }
                 if byte == 10 { out.push_byte(10) } else { out.push_byte(32) }
+                i += 1
+                continue
+            }
+            if interp > 0 {
+                out.push_byte(byte)
+                if byte == 34 {
+                    in_str = true
+                }
+                if byte == 123 { interp += 1 }
+                if byte == 125 {
+                    interp -= 1
+                    if interp == 0 { in_str = true }
+                }
                 i += 1
                 continue
             }
