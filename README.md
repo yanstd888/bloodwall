@@ -216,6 +216,21 @@ decisions. How this compares with destructive_command_guard,
 Guardrails AI, caveman, and headroom — including where they
 are stronger — is in [COMPARISON.md](COMPARISON.md).
 
+**Session-level guards.** After a session both reads private
+data and receives injection-flagged content, outbound calls
+(WebFetch, MCP, network commands) are denied — the
+lethal-trifecta exfiltration shape. A destructive-command ask
+first saves a bounded worktree snapshot under
+`~/.bloodwall/snapshots/` (credential names skipped; a file
+copy, not a git stash). `init` also installs a
+UserPromptSubmit hook that blocks a pasted literal secret
+before it lands in a transcript. `blood pkg add` and
+`blood toolchain install` ask first, since Blood has no
+central registry. `bloodwall scan --cap-diff OLD NEW` lists
+capabilities a manifest update adds; `doctor` checks the
+manifest toolchain pin. MCP scan also joins tool descriptions
+to catch instruction phrases split across them.
+
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, agent settings, and Blood packages
 (`package.blood` / `workspace.blood` / `.blood` sources: missing

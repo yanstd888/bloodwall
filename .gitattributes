@@ -1,0 +1,27 @@
+# bloodwall engine is written in Blood (src/*.blood, proto/*.blood).
+# GitHub Linguist does not know Blood yet: github-linguist/linguist PR #8427
+# (opened 2026-12-23) adds it, but until that merges and ships, the override
+# below is ignored by the language bar (Linguist docs: languages not in
+# languages.yml are excluded even with linguist-language + linguist-detectable).
+# It is kept so the bar corrects itself the day Blood lands in Linguist,
+# with no further change needed here. Do NOT remap .blood to a known language
+# (Rust/C/etc.) to fake the bar: that would mislabel the source.
+*.blood linguist-language=Blood linguist-detectable=true
+
+# Measurement tooling, not the shipped product: benchmark scripts measure the
+# engine, they are not part of it. Excluded so the bar reflects the product.
+benchmark/** linguist-documentation=true
+
+# Generated measurement output and captured harness payloads.
+benchmark/results*.json linguist-generated=true
+tests/harness/capture-*.json linguist-generated=true
+
+# Adapter test/harness glue is measurement tooling; the adapter runtime files
+# (adapters/*/bloodwall-hook.mjs, adapters/opencode/bloodwall.js) stay counted
+# because they are shipped product code in JavaScript.
+adapters/**/test.mjs linguist-documentation=true
+adapters/**/harness.mjs linguist-documentation=true
+tests/** linguist-documentation=true
+
+# Project site is documentation.
+docs/** linguist-documentation=true

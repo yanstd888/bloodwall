@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Seven guard deepenings: `scan --cap-diff OLD NEW` reports
+  capabilities added between two Blood manifests (exit 1 when
+  any added, broad Net/Process/Db/FFI/TLS/Crypto named);
+  `blood pkg add` / `blood toolchain install` asks before
+  downloading unreviewed Git code; `doctor` compares the
+  `package.blood` toolchain pin with `BLOOD_VERSION`/PATH
+  presence (binary not executed: no Process capability);
+  MCP split-payload scan joins tool descriptions and flags
+  instruction phrases split across them; lethal-trifecta
+  tracking denies outbound calls after a session both read
+  private data and received injection-flagged content;
+  destructive asks first save a bounded worktree snapshot
+  under `~/.bloodwall/snapshots/` (depth 2, <=200 files,
+  <=8 MiB, credential names skipped, not a git stash);
+  UserPromptSubmit hook (installed by `init`) blocks prompts
+  containing a literal secret, kinds only, value unrecorded.
+
 - Blood ecosystem audit in `scan`: `package.blood` /
   `workspace.blood` / `.blood` sources are checked for missing
   caps (omitted caps allow all host access locally), broad
