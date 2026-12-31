@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- Static audit scans + doctor/explain/completions hardening
+  (181 tests, verify corpus 42 cases): `scan --false-green
+  [PATH...]` heuristically audits test weakening (test files
+  without tests/assertions, skip/xfail/todo, `exit(0)` in
+  tests, unclaimed `.blood` test batches outside `src/` unless
+  a sibling `package.blood` claims them, tautological or
+  swallowed assertions); `scan --ci [PATH...]` heuristically
+  lints GitHub Actions workflows (`pull_request_target`/
+  `workflow_run` checking out PR code, event title/body/
+  head_ref interpolated into `run:`, `permissions: write-all`,
+  actions pinned to tags/branches instead of full SHAs,
+  `secrets: inherit`, stale Blood cache paths
+  `~/.cache/blood/pkgs` and `v1/ws`, toolchain cache/download
+  without pin/checksum). Both are labelled heuristic, support
+  `--json`, write no pins/state, and exit 1 on medium-or-higher
+  findings or when nothing was scanned; this repo scans clean
+  under both. Instruction-file integrity is integrated into
+  the normal `scan` (AGENTS/CLAUDE/GEMINI/cursor rules/agent
+  settings, also default candidates): hidden bidi/tag/
+  zero-width unicode, sandbox/approval disabling,
+  `disableAllHooks`, base-URL redirection, dangerous hook
+  commands, unpinned MCP fetch. `doctor` validates the
+  UserPromptSubmit hook binary like Pre/PostToolUse, flags
+  unknown config keys/sections, reads project
+  `.bloodwall.toml` (tighten-only; ignored keys named,
+  weakening values there are ignored, not problems), and
+  reports dedup-store status (mode, blocks, bytes, hash
+  verification, corrupt/stray entries). `explain` discloses
+  that stateful guards (loop/budget/trifecta/snapshot) and
+  config are not evaluated, warns on unknown tools, and gives
+  safer alternatives for unparseable/budget/trifecta kinds;
+  `verify` adds apply_patch/WebFetch/NotebookEdit/unparseable
+  cases (42 total). Completions for bash/zsh/fish/powershell
+  cover the same flags (zsh/fish/powershell gained
+  explain/verify parity).
+
 - Tier1 wiring + guard valves + Blood caps statement:
   the Claude Code matcher now covers
   `Write|Edit|NotebookEdit` (secret-embed writes actually

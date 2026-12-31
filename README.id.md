@@ -157,7 +157,7 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   pengulangan identik.
 - `bloodwall explain -- rm -rf src` mencetak keputusan, jenis
   rule, dan alternatif yang lebih aman tanpa mengeksekusi apa pun.
-- `bloodwall verify` menjalankan corpus guard bawaan (20 kasus
+- `bloodwall verify` menjalankan corpus guard bawaan (42 kasus, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable;
   serangan + bersih) lewat keputusan yang sama.
 - Audit scan paket Blood (`package.blood` / `workspace.blood` /
   source `.blood`: `caps` hilang, caps Net/Process/Db dan Grants
@@ -182,6 +182,32 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
 - Hook UserPromptSubmit memblokir secret literal yang ditempel
   sebelum masuk transkrip (hanya jenis secret yang dilaporkan,
   tidak pernah nilainya).
+- Audit integritas file instruksi (AGENTS/CLAUDE/GEMINI/cursor
+  rules/settings agen) di scan yang sama: unicode tersembunyi
+  (bidi/tag/zero-width), penonaktifan sandbox/approval,
+  pengalihan base URL dari endpoint resmi, dan bentuk hook/MCP
+  berbahaya.
+- `scan --false-green [PATH...]`: audit statis heuristik
+  pelemahan test (file test tanpa test/assertion, skip/xfail/
+  todo, `exit(0)` di test, batch test `.blood` tak diklaim di
+  luar `src/`, assertion tautologi). `scan --ci [PATH...]`:
+  lint heuristik GitHub Actions (`pull_request_target`/
+  `workflow_run` checkout kode PR, interpolasi title/body/
+  head_ref event ke `run:`, `permissions: write-all`, action
+  terpin tag/branch bukan SHA penuh, `secrets: inherit`, path
+  cache Blood usang, cache/download toolchain tanpa
+  pin/checksum). Keduanya berlabel heuristik, tidak menulis
+  pin/state, mendukung `--json`, exit 1 pada temuan medium ke
+  atas atau bila tidak ada yang terpindai.
+- `doctor` kini juga memvalidasi binary hook UserPromptSubmit,
+  menandai key/section config tak dikenal, membaca
+  `.bloodwall.toml` proyek (merge tighten-only; key yang
+  diabaikan disebutkan), dan melaporkan status dedup store
+  (mode, blok, byte, verifikasi hash). `explain` menyatakan
+  guard stateful (loop/budget/trifecta/snapshot) dan config
+  tidak dievaluasi, serta memperingatkan tool tak dikenal.
+  Completion shell (bash/zsh/fish/powershell) mencakup flag
+  yang sama. Suite Unreleased: 181 test.
 
 Perbandingan dengan destructive_command_guard, Guardrails AI,
 caveman, dan headroom — termasuk di mana mereka lebih kuat — ada
