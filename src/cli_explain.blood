@@ -104,7 +104,9 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
             } else {
                 decision = read_decision
                 
-    } else if tool == "Grep" || tool == "Glob" {
+    
+    }
+    }} else if tool == "Grep" || tool == "Glob" {
         let candidates = guard2.search_path_candidates(tool, input)
         let i: u64 = 0
         while (i < candidates.len()) {
