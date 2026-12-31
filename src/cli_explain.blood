@@ -111,7 +111,7 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
             if embed_decision.action == policy.DENY {
             decision = embed_decision
         }
-        decision
+        decision = decision
     }} else if tool == "Grep" || tool == "Glob" {
         let candidates = guard2.search_path_candidates(tool, input)
         let i: u64 = 0
