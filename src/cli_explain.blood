@@ -42,7 +42,7 @@ fn safer_alternative(kind: str) -> str {
     "no safer alternative needed"
 }
 
-pub fn explain_decision(tool: str, input: str) -> policy.Decision needs { std.sys.Fs } {
+pub fn explain_decision(tool: str, input: str) -> policy.Decision {
     let cfg = policy.default_config()
     let decision = policy.allow()
     if tool == "Bash" {
