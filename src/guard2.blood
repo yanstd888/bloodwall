@@ -468,6 +468,12 @@ pub fn toolchain_pin(text: str) -> str {
 
 pub struct DepCaps {
     pub name: str
+    pub source_kind: str
+    pub git_url: str
+    pub git_rev: str
+    pub git_tag: str
+    pub git_branch: str
+    
     pub source: str
     pub caps_declared: bool
     pub caps: Vec<str>
@@ -791,6 +797,12 @@ pub fn parse_manifest_caps(raw_text: str) -> ManifestCaps {
             let deps_at = last_index_before(low, "deps", offset)
             deps.push(DepCaps {
                 name: field_string(body, "name"),
+                source_kind: source_kind_of(body),
+                git_url: field_string(body, "url"),
+                git_rev: field_string(body, "rev"),
+                git_tag: field_string(body, "tag"),
+                git_branch: field_string(body, "branch"),
+                
                 source: source_desc(body),
                 caps_declared: dep_declared,
                 caps: dep_caps,
@@ -1004,7 +1016,7 @@ test "guard2 manifest caps statement parse" {
 // Code view: comments stripped, string contents blanked (quotes and
 // newlines preserved) so detectors only see real code.
 pub fn blood_code_view(text: str) -> str {
-    let bytes = text.bytes()
+        let bytes = std.bytes.of_str(text)
     let out = std.bytes.Bytes.new()
     let n = bytes.len()
     let i: u64 = 0
@@ -1080,4 +1092,18 @@ pub fn blood_code_view(text: str) -> str {
         .Ok(s) => s,
         .Err(_) => text,
     }
+}
+
+fn source_kind_of(block: str) -> str {
+    let low = lower(block)
+    if low.contains(".git") {
+        return "git"
+    }
+    if low.contains(".path") {
+        return "path"
+    }
+    if low.contains(".blood") {
+        return "blood"
+    }
+    ""
 }
