@@ -46,10 +46,10 @@ runs only in a trusted workspace), replacing
       }
     ],
     "beforeReadFile": [
-      { "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"", "timeout": 15 }
+      { "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"", "timeout": 25 }
     ],
     "beforeTabFileRead": [
-      { "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"", "timeout": 15 }
+      { "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"", "timeout": 25 }
     ],
     "postToolUse": [
       { "command": "node \"/absolute/path/to/bloodwall/adapters/cursor/bloodwall-hook.mjs\"", "timeout": 15 }
@@ -57,6 +57,15 @@ runs only in a trusted workspace), replacing
   }
 }
 ```
+
+The file-read hooks get a longer timeout (25s) than the rest
+(15s): `beforeReadFile`/`beforeTabFileRead` run two sequential
+engine calls (path check, then content scan, up to 10s each), and
+the outer deadline must cover both plus Node startup — Cursor
+fails open on a hook timeout unless `failClosed` is set, which
+would let an unscanned secret-bearing read through. If an engine
+call for a read does time out, the adapter denies the read itself
+rather than passing unscanned contents.
 
 The `preToolUse` matcher deliberately excludes `Shell`:
 `beforeShellExecution` already judges shell commands (with a real
@@ -113,8 +122,10 @@ so it cannot override Cursor's own approval prompts.
   (verified against the binary), so this adapter does not deny
   them either. `postToolUse` still flags secrets in their output.
 - **Fail-open by default.** Missing/erroring binary lets the action
-  proceed, matching bloodwall's Claude Code default. Two
-  exceptions: bloodwall's `fail_closed = true` exit 2 passes
+  proceed, matching bloodwall's Claude Code default. Exceptions:
+  an engine timeout during a file read denies that read (the
+  content scan did not finish), and bloodwall's
+  `fail_closed = true` exit 2 passes
   through as exit 2 (Cursor blocks), and Cursor itself blocks
   permission hooks that return invalid JSON. Adding
   `"failClosed": true` to each hook in `hooks.json` makes crashes
