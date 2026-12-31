@@ -812,11 +812,11 @@ pub struct PostPlan {
     tool_name: str
     raw: str
     redacted_text: str
-    kinds: Vec<str>
+    pub kinds: Vec<str>
     changed: bool
-    inject_score: u64
+    pub inject_score: u64
     inject_signals: Vec<str>
-    inject_flagged: bool
+    pub inject_flagged: bool
     inject_mode: u64
     dedup_on: bool
     shape_known: bool

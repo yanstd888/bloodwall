@@ -51,6 +51,13 @@ pub struct Config {
     pub dedup_mode: u64
     pub retention_days: u64
     pub allow_paths: Vec<str>
+    // [guard] FP valves (user config may turn a guard off;
+    // project config may only turn it back on -- see
+    // merge_project_config). Default on.
+    pub guard_trifecta: bool
+    pub guard_outbound: bool
+    pub guard_snapshot: bool
+    pub guard_prompt: bool
 }
 
 // Retention default (item 5): guard events and per-session loop
@@ -76,6 +83,10 @@ pub fn default_config() -> Config {
         dedup_mode: DEDUP_OFF,
         retention_days: DEFAULT_RETENTION_DAYS,
         allow_paths: [],
+        guard_trifecta: true,
+        guard_outbound: true,
+        guard_snapshot: true,
+        guard_prompt: true,
     }
 }
 
@@ -308,6 +319,26 @@ pub fn parse_config(text: str, move base: Config) -> Config {
                             days = MAX_RETENTION_DAYS
                         }
                         cfg.retention_days = days
+                    } else if key == "trifecta" || key == "guard_trifecta" ||
+                        key == "outbound" || key == "guard_outbound" ||
+                        key == "snapshot" || key == "guard_snapshot" ||
+                        key == "prompt" || key == "guard_prompt" {
+                        // [guard] valves: exact "on"/"off" (or
+                        // true/false); unknown keeps the value
+                        // already in force, doctor names it.
+                        let on_value = value == "\"on\"" || value == "'on'" || value == "true"
+                        let off_value = value == "\"off\"" || value == "'off'" || value == "false"
+                        if on_value || off_value {
+                            if key == "trifecta" || key == "guard_trifecta" {
+                                cfg.guard_trifecta = on_value
+                            } else if key == "outbound" || key == "guard_outbound" {
+                                cfg.guard_outbound = on_value
+                            } else if key == "snapshot" || key == "guard_snapshot" {
+                                cfg.guard_snapshot = on_value
+                            } else {
+                                cfg.guard_prompt = on_value
+                            }
+                        }
                     } else if key == "allow_paths" {
                         let paths = quoted_strings(value)
                         let j: u64 = 0
@@ -343,6 +374,15 @@ pub fn merge_project_config(move base: Config, project_text: str) -> Config {
     // unknown value in the project file keeps the sentinel and
     // therefore changes nothing.
     sentinel.injection_mode = 99
+    // Guard valves: sentinel off, so a project "on" is the
+    // only project value that can move the merged config
+    // (tighten); project "off"/absent changes nothing, so a
+    // shipped repo file can never disable a guard the user
+    // left on, and only the user's own config turns one off.
+    sentinel.guard_trifecta = false
+    sentinel.guard_outbound = false
+    sentinel.guard_snapshot = false
+    sentinel.guard_prompt = false
     let project = parse_config(project_text, move sentinel)
     let cfg = base
     if project.max_identical_calls != std.u64.MAX && project.max_identical_calls > 0 && (cfg.max_identical_calls == 0 || project.max_identical_calls < cfg.max_identical_calls) {
@@ -374,6 +414,18 @@ pub fn merge_project_config(move base: Config, project_text: str) -> Config {
     // off, or disable the check the user enabled.
     if project.injection_mode <= INJECTION_WRAP && project.injection_mode > cfg.injection_mode {
         cfg.injection_mode = project.injection_mode
+    }
+    if project.guard_trifecta {
+        cfg.guard_trifecta = true
+    }
+    if project.guard_outbound {
+        cfg.guard_outbound = true
+    }
+    if project.guard_snapshot {
+        cfg.guard_snapshot = true
+    }
+    if project.guard_prompt {
+        cfg.guard_prompt = true
     }
     // dedup_mode is deliberately not merged in either direction:
     // a shipped repo file must not turn on local persistence of

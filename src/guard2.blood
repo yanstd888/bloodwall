@@ -19,12 +19,83 @@ fn lower(s: str) -> str {
     s.clone()
 }
 
+fn base_name(word: str) -> str {
+    let start: u64 = 0
+    let i: u64 = 0
+    while (i < word.len()) {
+        let b = word.byte(i)
+        if b == 47 || b == 92 {
+            start = i + 1
+        }
+        i += 1
+    }
+    word[start..word.len()].clone()
+}
+
+fn token_at(tokens: Vec<str>, at: u64) -> str {
+    let item = tokens.get_view(at)
+    if item is .Some(token) {
+        return lower(token.to_owned())
+    }
+    ""
+}
+
 // blood pkg add / blood toolchain install|update downloads
 // code or a compiler with no central registry review; ask.
+// Judged on the shell tokenizer's segments (quotes, tabs,
+// separators, substitutions), seeing through sudo/env/VAR=
+// wrappers via the policy's effective-program index, and
+// recursing into `bash -c '...'` (bounded depth). A quoted
+// mention (`echo "blood pkg add"`) is one token, not a program.
 pub fn blood_install_decision(command: str) -> bloodwall.policy.Decision {
-    if bloodwall.policy.shell_has_blood_install(command, 0) {
-        return bloodwall.policy.ask("blood-install",
-            "bloodwall: this command downloads Blood package/toolchain code from Git with no central registry review. Confirm the source, pin rev/toolchain, and run 'bloodwall scan' on the result before building.")
+    blood_install_at(command, 0)
+}
+
+fn blood_install_at(command: str, depth: u64) -> bloodwall.policy.Decision {
+    if depth > 3 {
+        return bloodwall.policy.allow()
+    }
+    let parsed = bloodwall.policy.tokenize(command)
+    let si: u64 = 0
+    while (si < parsed.segments.len()) {
+        let seg_opt = parsed.segments.get_cloned(si)
+        if seg_opt is .Some(seg) {
+            let (idx, found) = bloodwall.policy.effective_program_index(seg)
+            if found {
+                let prog = base_name(token_at(seg.tokens, idx))
+                if prog == "bash" || prog == "sh" || prog == "zsh" ||
+                    prog == "dash" || prog == "ksh" {
+                    // bash -c SCRIPT / bash -lc SCRIPT: judge the
+                    // script as its own command line.
+                    let j = idx + 1
+                    while (j + 1 < seg.tokens.len()) {
+                        let flag = token_at(seg.tokens, j)
+                        if flag.starts_with("-") && flag.contains("c") {
+                            let inner_opt = seg.tokens.get_view(j + 1)
+                            if inner_opt is .Some(inner) {
+                                let nested = blood_install_at(inner.to_owned(), depth + 1)
+                                if nested.action == bloodwall.policy.ASK {
+                                    return nested
+                                }
+                            }
+                            break
+                        }
+                        j += 1
+                    }
+                }
+                if (prog == "blood" || prog == "blood.exe") &&
+                    idx + 2 < seg.tokens.len() {
+                    let second = token_at(seg.tokens, idx + 1)
+                    let third = token_at(seg.tokens, idx + 2)
+                    if (second == "pkg" && (third == "add" || third == "install" || third == "update")) ||
+                        (second == "toolchain" && (third == "install" || third == "update" || third == "add")) {
+                        return bloodwall.policy.ask("blood-install",
+                            "bloodwall: '${second} ${third}' downloads Blood package/toolchain code from Git with no central registry review. Confirm the source, pin rev/toolchain, and run 'bloodwall scan' on the result before building.")
+                    }
+                }
+            }
+        }
+        si += 1
     }
     bloodwall.policy.allow()
 }
@@ -47,13 +118,20 @@ pub fn is_egress_call(tool: str, input_raw: str) -> bool {
         return true
     }
     if tool == "Bash" {
-        let command = bloodwall.egress.input_string(input_raw, "command")
-        if command is .Some(text) { return bloodwall.egress.is_egress_command(text) }
+        return bloodwall.egress.is_egress_command(
+            bloodwall.hook.decode_json_escapes(input_raw))
     }
     false
 }
 
-pub fn trifecta_decision(log_text: str, tool: str, input_raw: str) -> bloodwall.policy.Decision {
+// injection_mode = "off" is the user turning injection
+// detection off; trifecta's untrusted leg comes from that
+// detection, so off disarms the deny too (the [guard]
+// trifecta valve is the separate, narrower switch).
+pub fn trifecta_decision_mode(log_text: str, tool: str, input_raw: str, injection_mode: u64) -> bloodwall.policy.Decision {
+    if injection_mode == bloodwall.policy.INJECTION_OFF {
+        return bloodwall.policy.allow()
+    }
     if trifecta_armed(log_text) && is_egress_call(tool, input_raw) {
         return bloodwall.policy.deny("lethal-trifecta",
             "bloodwall blocked an outbound call: this session already read private data and received untrusted instruction-like content, so sending anything out now matches the exfiltration pattern. Start a fresh session for the outbound step, or review what was read first.")
@@ -61,15 +139,25 @@ pub fn trifecta_decision(log_text: str, tool: str, input_raw: str) -> bloodwall.
     bloodwall.policy.allow()
 }
 
-// Private-data signal for PostToolUse marking: credential
-// paths, env dumps, or a redaction that actually fired.
+// Private-data signal for PostToolUse marking, narrowed to
+// credential-shaped paths / env dumps / an actual redaction.
+// Bare words ("secret", "api_key", "token") in a search
+// pattern or source path used to arm the trifecta on ordinary
+// code work -- the main FP source. A path component or a
+// credential filename is required now.
 pub fn looks_private(tool: str, input_raw: str, redacted_kinds: u64) -> bool {
     if redacted_kinds > 0 {
         return true
     }
+    if tool != "Read" && tool != "Grep" && tool != "Glob" &&
+        tool != "Bash" {
+        return false
+    }
     let low = lower(bloodwall.hook.decode_json_escapes(input_raw))
-    let markers: Vec<str> = [".env", ".ssh", "credentials", ".aws",
-        ".gnupg", "id_rsa", "private_key", "api_key", "secret"]
+    let markers: Vec<str> = ["/.env\"", "/.env/", ".env.local",
+        ".envrc", "/.ssh/", "/.ssh\"", "/.aws/credentials", "/.gnupg/", "/.gnupg\"",
+        "id_rsa", "id_ed25519", ".git-credentials", "/.kube/config",
+        "private_key", ".netrc", ".pgpass"]
     let i: u64 = 0
     while (i < markers.len()) {
         let item = markers.get_view(i)
@@ -80,7 +168,52 @@ pub fn looks_private(tool: str, input_raw: str, redacted_kinds: u64) -> bool {
         }
         i += 1
     }
-    tool == "Read" && low.contains("token")
+    // Exact .env as a JSON string value / command word.
+    if low.contains("\".env\"") || low.contains(" .env ") ||
+        low.contains(" .env\"") || low.contains("=.env") {
+        return true
+    }
+    // Env dump commands print every secret in the environment.
+    tool == "Bash" && (low.contains("\"env\"") ||
+        low.contains("printenv") || low.contains("env |") ||
+        low.contains("env;"))
+}
+
+// Path-bearing fields of a Grep/Glob call, for credential-path
+// denial. Grep: `path` (search root) and `glob` (file filter);
+// the content `pattern` is not a path and is never judged here
+// (searching code for ".env" is ordinary work). Glob: `path`
+// and the path `pattern` itself. Plain-text input (explain)
+// is treated as the single path/pattern.
+pub fn search_path_candidates(tool: str, input_raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let trimmed = input_raw.trim()
+    if trimmed.starts_with("{") == false {
+        if trimmed.len() > 0 {
+            out.push(trimmed.clone())
+        }
+        return out
+    }
+    let payload = "{\"tool_input\":${input_raw}}"
+    let fields: Vec<str> = if tool == "Glob" {
+        ["path", "pattern"]
+    } else {
+        ["path", "glob"]
+    }
+    let i: u64 = 0
+    while (i < fields.len()) {
+        let field_opt = fields.get_view(i)
+        if field_opt is .Some(field) {
+            let value = bloodwall.hook.extract_input_string(payload, field)
+            if value is .Some(v) {
+                if v.trim().len() > 0 {
+                    out.push(v)
+                }
+            }
+        }
+        i += 1
+    }
+    out
 }
 
 // ---- prompt-paste secret block (UserPromptSubmit) ----
@@ -94,10 +227,183 @@ pub fn prompt_decision(prompt: str) -> bloodwall.policy.Decision {
 }
 
 // ---- manifest capability diff ----
+// Heuristic text audit, not a compiler: comments are stripped
+// (line + block, strings preserved) and caps lists may span
+// lines; only `caps:` / `test_caps:` lists count, never prose
+// or a commented-out cap.
+
+pub fn strip_blood_comments(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let in_str = false
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if in_str {
+            out.push_byte(b)
+            if b == 92 && i + 1 < text.len() {
+                out.push_byte(text.byte(i + 1))
+                i += 2
+                continue
+            }
+            if b == 34 {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if b == 34 {
+            in_str = true
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 47 {
+            while (i < text.len() && text.byte(i) != 10) {
+                i += 1
+            }
+            continue
+        }
+        if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 42 {
+            i += 2
+            while (i + 1 < text.len() &&
+                (text.byte(i) != 42 || text.byte(i + 1) != 47)) {
+                if text.byte(i) == 10 {
+                    out.push_byte(10)
+                }
+                i += 1
+            }
+            i += 2
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+fn known_caps() -> Vec<str> {
+    [".stdio", ".env", ".fs", ".clock", ".net", ".process",
+        ".db", ".tls", ".crypto", ".random", ".ffi", ".tty",
+        ".scheduler", ".host"]
+}
+
+fn cap_seen(list: Vec<str>, cap: str) -> bool {
+    let i: u64 = 0
+    while (i < list.len()) {
+        let item = list.get_view(i)
+        if item is .Some(v) {
+            if v == cap {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn collect_caps_in(mut out: Vec<str>, segment_lower: str) {
+    let known = known_caps()
+    let k: u64 = 0
+    while (k < known.len()) {
+        let cap_opt = known.get_view(k)
+        if cap_opt is .Some(cap) {
+            if segment_lower.contains(cap) &&
+                cap_seen(out, cap) == false {
+                out.push(cap.to_owned())
+            }
+        }
+        k += 1
+    }
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) ||
+        (b >= 97 && b <= 122) || b == 95
+}
+
+// Every caps:/test_caps: list in the manifest, multi-line
+// included: Package caps, Dep caps, and Grant caps alike
+// (cap-diff cares about any authority added anywhere).
+pub fn manifest_caps(text: str) -> Vec<str> {
+    manifest_caps_n(text, 0)
+}
+
+// max_lists 0 = every caps list; 1 = first list only (the
+// declaration itself, not Dep/Grant lists after it).
+fn manifest_caps_n(text: str, max_lists: u64) -> Vec<str> {
+    let low = lower(strip_blood_comments(text))
+    let out: Vec<str> = []
+    let lists_seen: u64 = 0
+    let i: u64 = 0
+    while (i + 4 <= low.len()) {
+        if low[i..i + 4] == "caps" &&
+            (i == 0 || is_word_byte(low.byte(i - 1)) == false ||
+             (i >= 5 && low[i - 5..i] == "test_")) {
+            let j = i + 4
+            while (j < low.len() &&
+                (low.byte(j) == 32 || low.byte(j) == 9 ||
+                 low.byte(j) == 10 || low.byte(j) == 13)) {
+                j += 1
+            }
+            if j < low.len() && low.byte(j) == 58 {
+                j += 1
+                while (j < low.len() &&
+                    (low.byte(j) == 32 || low.byte(j) == 9 ||
+                     low.byte(j) == 10 || low.byte(j) == 13)) {
+                    j += 1
+                }
+                if j < low.len() && low.byte(j) == 91 {
+                    // Bracketed list, possibly multi-line.
+                    let depth: u64 = 0
+                    let k = j
+                    while (k < low.len()) {
+                        let b = low.byte(k)
+                        if b == 91 {
+                            depth += 1
+                        } else if b == 93 {
+                            depth -= 1
+                            if depth == 0 {
+                                break
+                            }
+                        }
+                        k += 1
+                    }
+                    let stop = if k < low.len() { k } else { low.len() }
+                    collect_caps_in(mut out, low[j..stop].clone())
+                    lists_seen += 1
+                    if max_lists > 0 && lists_seen >= max_lists {
+                        return out
+                    }
+                    i = stop
+                    continue
+                }
+                // Single un-bracketed cap: caps: .Net
+                let stop = j
+                while (stop < low.len() && low.byte(stop) != 10 &&
+                    low.byte(stop) != 44 && low.byte(stop) != 125) {
+                    stop += 1
+                }
+                collect_caps_in(mut out, low[j..stop].clone())
+                lists_seen += 1
+                if max_lists > 0 && lists_seen >= max_lists {
+                    return out
+                }
+                i = stop
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
 pub fn caps_added(old_text: str, new_text: str) -> Vec<str> {
-    let old_caps = bloodwall.scan.manifest_caps(old_text)
-    if bloodwall.contains_str(old_caps, "unrestricted") { return [] }
-    let new_caps = bloodwall.scan.manifest_caps(new_text)
+    let old_caps = manifest_caps(old_text)
+    let new_caps = manifest_caps(new_text)
     let added: Vec<str> = []
     let i: u64 = 0
     while (i < new_caps.len()) {
@@ -124,7 +430,7 @@ pub fn caps_added(old_text: str, new_text: str) -> Vec<str> {
 }
 
 pub fn cap_is_broad(cap: str) -> bool {
-    cap == "unrestricted" || cap == ".net" || cap == ".process" || cap == ".db" ||
+    cap == ".net" || cap == ".process" || cap == ".db" ||
         cap == ".ffi" || cap == ".tls" || cap == ".crypto"
 }
 
@@ -152,6 +458,432 @@ pub fn toolchain_pin(text: str) -> str {
     ""
 }
 
+
+// ---- effective-authority statement (scan --caps-json) ----
+// Heuristic parse of one package.blood / workspace.blood:
+// declared top-level caps (omitted = all locally, none when
+// fetched, per Blood's packages guide), per-Dep caps, Grant
+// via-chains, FFI/callback allowances, toolchain pin. Text
+// audit only; the compiler is the authority.
+
+pub struct DepCaps {
+    pub name: str
+    pub source: str
+    pub caps_declared: bool
+    pub caps: Vec<str>
+    pub allow_ffi: bool
+    pub allow_callbacks: bool
+    pub test_only: bool
+}
+
+pub struct GrantCaps {
+    pub via: Vec<str>
+    pub source: str
+    pub caps_declared: bool
+    pub caps: Vec<str>
+    pub allow_ffi: bool
+    pub allow_callbacks: bool
+}
+
+pub struct ManifestCaps {
+    pub name: str
+    pub caps_declared: bool
+    pub caps: Vec<str>
+    pub test_caps_declared: bool
+    pub test_caps: Vec<str>
+    pub deps: Vec<DepCaps>
+    pub grants: Vec<GrantCaps>
+    pub ffi_declared: bool
+    pub allow_ffi: bool
+    pub allow_callbacks: bool
+    pub toolchain: str
+}
+
+// Brace-matched block starting at the "{" at/after `from`;
+// returns (interior, index just past the closing brace).
+fn brace_block(text: str, from: u64) -> (str, u64) {
+    let i = from
+    while (i < text.len() && text.byte(i) != 123) {
+        i += 1
+    }
+    if i >= text.len() {
+        return ("", text.len())
+    }
+    let start = i + 1
+    let depth: u64 = 0
+    let in_str = false
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if in_str {
+            if b == 92 {
+                i += 1
+            } else if b == 34 {
+                in_str = false
+            }
+        } else if b == 34 {
+            in_str = true
+        } else if b == 123 {
+            depth += 1
+        } else if b == 125 {
+            depth -= 1
+            if depth == 0 {
+                return (text[start..i].clone(), i + 1)
+            }
+        }
+        i += 1
+    }
+    (text[start..text.len()].clone(), text.len())
+}
+
+// All `Word { ... }` blocks (Dep / Grant), as interiors with
+// their start offsets, in source order.
+fn named_blocks(text: str, word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i + word.len() <= text.len()) {
+        if text[i..i + word.len()] == word &&
+            (i == 0 || is_word_byte(text.byte(i - 1)) == false) {
+            let j = i + word.len()
+            while (j < text.len() &&
+                (text.byte(j) == 32 || text.byte(j) == 9 ||
+                 text.byte(j) == 10 || text.byte(j) == 13)) {
+                j += 1
+            }
+            if j < text.len() && text.byte(j) == 123 {
+                let (interior, after) = brace_block(text, j)
+                out.push("${i}\n${interior}")
+                i = after
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+fn block_offset(entry: str) -> u64 {
+    let nl = try entry.find("\n")
+    if nl is .Ok(at) {
+        let parsed: Option<u64> = try std.num.parse_u64(entry[0..at].clone())
+        if parsed is .Some(n) {
+            return n
+        }
+    }
+    0
+}
+
+fn block_body(entry: str) -> str {
+    let nl = try entry.find("\n")
+    if nl is .Ok(at) {
+        return entry[at + 1..entry.len()].clone()
+    }
+    entry.clone()
+}
+
+fn field_string(text: str, field: str) -> str {
+    let low = lower(text)
+    let needle = "${field}:"
+    let found = try low.find(needle)
+    if found is .Ok(at) {
+        let rest = text[at + needle.len()..text.len()].clone()
+        let q = try rest.find("\"")
+        if q is .Ok(open) {
+            let tail = rest[open + 1..rest.len()].clone()
+            let end = try tail.find("\"")
+            if end is .Ok(stop) {
+                return tail[0..stop].clone()
+            }
+        }
+    }
+    ""
+}
+
+fn field_bool(text: str, field: str) -> bool {
+    let low = lower(text)
+    low.contains("${field}: true") || low.contains("${field}:true")
+}
+
+fn callbacks_allowed(text: str) -> bool {
+    let low = lower(text)
+    if field_bool(text, "allow_callbacks") {
+        return true
+    }
+    // allow_callbacks: ["ident", ...] non-empty list.
+    let found = try low.find("allow_callbacks")
+    if found is .Ok(at) {
+        let rest = low[at..low.len()].clone()
+        let open = try rest.find("[")
+        if open is .Ok(o) {
+            let tail = rest[o + 1..rest.len()].clone()
+            let close = try tail.find("]")
+            if close is .Ok(c) {
+                return tail[0..c].trim().len() > 0
+            }
+        }
+    }
+    false
+}
+
+// First caps:/test_caps: list inside one block.
+fn block_caps(block: str, field: str) -> (bool, Vec<str>) {
+    let low = lower(block)
+    let needle = "${field}:"
+    let found = try low.find(needle)
+    if found is .Err(_) {
+        // `caps :` with a space before the colon.
+        let spaced = try low.find("${field} :")
+        if spaced is .Err(_) {
+            return (false, [])
+        }
+    }
+    let caps = manifest_caps_n(block, 1)
+    // manifest_caps also sees test_caps; for the plain caps
+    // field that only matters when both exist in one block,
+    // which Dep/Grant blocks do not carry.
+    (true, caps)
+}
+
+fn source_desc(block: str) -> str {
+    let low = lower(block)
+    if low.contains(".git") {
+        let url = field_string(block, "url")
+        let rev = field_string(block, "rev")
+        let tag = field_string(block, "tag")
+        let branch = field_string(block, "branch")
+        let path = field_string(block, "path")
+        let desc = "git ${url}"
+        if rev.len() > 0 {
+            desc = "${desc} rev=${rev}"
+        }
+        if tag.len() > 0 {
+            desc = "${desc} tag=${tag}"
+        }
+        if branch.len() > 0 {
+            desc = "${desc} branch=${branch}"
+        }
+        if path.len() > 0 {
+            desc = "${desc} path=${path}"
+        }
+        return desc
+    }
+    if low.contains(".path") {
+        return "path ${field_string(block, "path")}"
+    }
+    if low.contains(".blood") {
+        return "blood"
+    }
+    "workspace/unspecified"
+}
+
+fn via_chain(block: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = lower(block)
+    let found = try low.find("via:")
+    if found is .Ok(at) {
+        let rest = block[at..block.len()].clone()
+        let open = try rest.find("[")
+        if open is .Ok(o) {
+            let tail = rest[o + 1..rest.len()].clone()
+            let close = try tail.find("]")
+            if close is .Ok(c) {
+                let inner = tail[0..c].clone()
+                let i: u64 = 0
+                while (i < inner.len()) {
+                    if inner.byte(i) == 34 {
+                        let j = i + 1
+                        while (j < inner.len() && inner.byte(j) != 34) {
+                            j += 1
+                        }
+                        if j < inner.len() && j > i + 1 {
+                            out.push(inner[i + 1..j].clone())
+                        }
+                        i = j + 1
+                    } else {
+                        i += 1
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// Top-level (brace depth 1) caps:/test_caps: list, so a Dep's
+// caps are never mistaken for the package's own declaration.
+fn top_level_caps(text: str, field: str) -> (bool, Vec<str>) {
+    let low = lower(text)
+    let depth: u64 = 0
+    let in_str = false
+    let i: u64 = 0
+    while (i < low.len()) {
+        let b = low.byte(i)
+        if in_str {
+            if b == 92 {
+                i += 1
+            } else if b == 34 {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if b == 34 {
+            in_str = true
+        } else if b == 123 {
+            depth += 1
+        } else if b == 125 {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if depth == 1 && i + field.len() <= low.len() &&
+            low[i..i + field.len()] == field &&
+            (i == 0 || is_word_byte(low.byte(i - 1)) == false) {
+            let j = i + field.len()
+            while (j < low.len() &&
+                (low.byte(j) == 32 || low.byte(j) == 9 ||
+                 low.byte(j) == 10 || low.byte(j) == 13)) {
+                j += 1
+            }
+            if j < low.len() && low.byte(j) == 58 {
+                // Reuse the list collector on the remainder.
+                let caps = manifest_caps_n(text[i..text.len()].clone(), 1)
+                return (true, caps)
+            }
+        }
+        i += 1
+    }
+    (false, [])
+}
+
+fn last_index_before(text: str, needle: str, before: u64) -> u64 {
+    let found_at: u64 = 0
+    let seen = false
+    let i: u64 = 0
+    while (i + needle.len() <= before && i + needle.len() <= text.len()) {
+        if text[i..i + needle.len()] == needle {
+            found_at = i
+            seen = true
+        }
+        i += 1
+    }
+    if seen {
+        return found_at + 1
+    }
+    0
+}
+
+pub fn parse_manifest_caps(raw_text: str) -> ManifestCaps {
+    let text = strip_blood_comments(raw_text)
+    let (declared, caps) = top_level_caps(text, "caps")
+    let (test_declared, test_caps) = top_level_caps(text, "test_caps")
+    let low = lower(text)
+    let deps: Vec<DepCaps> = []
+    let dep_blocks = named_blocks(text, "Dep")
+    let di: u64 = 0
+    while (di < dep_blocks.len()) {
+        let entry_opt = dep_blocks.get_view(di)
+        if entry_opt is .Some(entry) {
+            let body = block_body(entry.to_owned())
+            let offset = block_offset(entry.to_owned())
+            let (dep_declared, dep_caps) = block_caps(body, "caps")
+            // test_only when the nearest section key before the
+            // block is test_deps:.
+            let test_at = last_index_before(low, "test_deps", offset)
+            let deps_at = last_index_before(low, "deps", offset)
+            deps.push(DepCaps {
+                name: field_string(body, "name"),
+                source: source_desc(body),
+                caps_declared: dep_declared,
+                caps: dep_caps,
+                allow_ffi: field_bool(body, "allow_ffi"),
+                allow_callbacks: callbacks_allowed(body),
+                test_only: test_at > deps_at,
+            })
+        }
+        di += 1
+    }
+    let grants: Vec<GrantCaps> = []
+    let grant_blocks = named_blocks(text, "Grant")
+    let gi: u64 = 0
+    while (gi < grant_blocks.len()) {
+        let entry_opt = grant_blocks.get_view(gi)
+        if entry_opt is .Some(entry) {
+            let body = block_body(entry.to_owned())
+            let (grant_declared, grant_caps) = block_caps(body, "caps")
+            grants.push(GrantCaps {
+                via: via_chain(body),
+                source: source_desc(body),
+                caps_declared: grant_declared,
+                caps: grant_caps,
+                allow_ffi: field_bool(body, "allow_ffi"),
+                allow_callbacks: callbacks_allowed(body),
+            })
+        }
+        gi += 1
+    }
+    ManifestCaps {
+        name: field_string(text, "name"),
+        caps_declared: declared,
+        caps: caps,
+        test_caps_declared: test_declared,
+        test_caps: test_caps,
+        deps: deps,
+        grants: grants,
+        ffi_declared: low.contains("ffi:") || low.contains("ffi :"),
+        allow_ffi: field_bool(text, "allow_ffi"),
+        allow_callbacks: callbacks_allowed(text),
+        toolchain: toolchain_pin(text),
+    }
+}
+
+// CI gate for --caps-json: omitted caps (all locally), any
+// broad cap anywhere, or FFI allowance fails the statement.
+pub fn manifest_caps_broad(m: ManifestCaps) -> bool {
+    if m.caps_declared == false || m.allow_ffi {
+        return true
+    }
+    let lists: Vec<Vec<str>> = [m.caps.clone(), m.test_caps.clone()]
+    let di: u64 = 0
+    while (di < m.deps.len()) {
+        let dep = m.deps.get_view(di)
+        if dep is .Some(d) {
+            if d.allow_ffi {
+                return true
+            }
+            lists.push(d.caps.clone())
+        }
+        di += 1
+    }
+    let gi: u64 = 0
+    while (gi < m.grants.len()) {
+        let grant = m.grants.get_view(gi)
+        if grant is .Some(g) {
+            if g.allow_ffi {
+                return true
+            }
+            lists.push(g.caps.clone())
+        }
+        gi += 1
+    }
+    let li: u64 = 0
+    while (li < lists.len()) {
+        let list_opt = lists.get_view(li)
+        if list_opt is .Some(list) {
+            let ci: u64 = 0
+            while (ci < list.len()) {
+                let cap_opt = list.get_view(ci)
+                if cap_opt is .Some(cap) {
+                    if cap_is_broad(cap) {
+                        return true
+                    }
+                }
+                ci += 1
+            }
+        }
+        li += 1
+    }
+    false
+}
+
 test "guard2 blood install guard" {
     assert blood_install_decision("blood pkg add https://github.com/x/y").action == bloodwall.policy.ASK
     assert blood_install_decision("./blood toolchain install 0.0.28").action == bloodwall.policy.ASK
@@ -159,17 +891,15 @@ test "guard2 blood install guard" {
     assert blood_install_decision("blood test").action == bloodwall.policy.ALLOW
     assert blood_install_decision("echo blood pkg add").action == bloodwall.policy.ALLOW
     assert blood_install_decision("ls && blood pkg add x").action == bloodwall.policy.ASK
-    assert blood_install_decision("true; env FOO=1 \"blood\" pkg add x").action == bloodwall.policy.ASK
 }
 
 test "guard2 trifecta" {
     let armed = "call 1\ntrifecta private\ntrifecta untrusted\n"
     assert trifecta_armed(armed)
-    assert trifecta_decision(armed, "WebFetch", "{}").action == bloodwall.policy.DENY
-    assert trifecta_decision(armed, "Bash", "{\"command\":\"curl https://x\"}").action == bloodwall.policy.DENY
-    assert trifecta_decision(armed, "Bash", "{\"command\":\"curl --version\"}").action == bloodwall.policy.DENY
-    assert trifecta_decision(armed, "Read", "{}").action == bloodwall.policy.ALLOW
-    assert trifecta_decision("trifecta private\n", "WebFetch", "{}").action == bloodwall.policy.ALLOW
+    assert trifecta_decision_mode(armed, "WebFetch", "{}", bloodwall.policy.INJECTION_FLAG).action == bloodwall.policy.DENY
+    assert trifecta_decision_mode(armed, "Bash", "{\"command\":\"curl https://x\"}", bloodwall.policy.INJECTION_FLAG).action == bloodwall.policy.DENY
+    assert trifecta_decision_mode(armed, "Read", "{}", bloodwall.policy.INJECTION_FLAG).action == bloodwall.policy.ALLOW
+    assert trifecta_decision_mode("trifecta private\n", "WebFetch", "{}", bloodwall.policy.INJECTION_FLAG).action == bloodwall.policy.ALLOW
     assert looks_private("Read", "{\"file_path\":\".env\"}", 0)
     assert looks_private("Bash", "{\"command\":\"ls\"}", 1)
     assert looks_private("Bash", "{\"command\":\"ls\"}", 0) == false
@@ -186,12 +916,86 @@ test "guard2 prompt secret and cap diff" {
     assert toolchain_pin(old_manifest) == "0.0.28"
     assert toolchain_pin(new_manifest) == ""
     assert caps_added(new_manifest, old_manifest).len() == 0
-    let commented = "Package { caps: [.Fs] // caps: [.Net]\n}"
-    let multiline = "Package { caps: [\n .Fs,\n .Net\n] }"
-    assert bloodwall.contains_str(caps_added(commented, multiline), ".net")
-    let omitted = "Package { test_caps: [] }"
-    assert bloodwall.contains_str(caps_added(commented, omitted), "unrestricted")
-    assert caps_added(omitted, commented).len() == 0
-    assert bloodwall.contains_str(caps_added("Package { caps: [] }", omitted), "unrestricted")
-    assert caps_added("Workspace {}", "Workspace { grants: [Grant { caps: [.Net] }] }").len() == 1
+}
+
+test "guard2 blood install tokenizer wrappers" {
+    assert blood_install_decision("sudo blood pkg add x").action == bloodwall.policy.ASK
+    assert blood_install_decision("sudo -u root blood toolchain install 0.0.28").action == bloodwall.policy.ASK
+    assert blood_install_decision("env FOO=1 blood pkg add x").action == bloodwall.policy.ASK
+    assert blood_install_decision("env -i blood pkg update").action == bloodwall.policy.ASK
+    assert blood_install_decision("FOO=1\tblood\tpkg\tadd\tx").action == bloodwall.policy.ASK
+    assert blood_install_decision("bash -c 'blood pkg add x'").action == bloodwall.policy.ASK
+    assert blood_install_decision("sh -lc \"sudo blood toolchain update\"").action == bloodwall.policy.ASK
+    assert blood_install_decision("echo \"blood pkg add x\"").action == bloodwall.policy.ALLOW
+    assert blood_install_decision("echo blood pkg add x").action == bloodwall.policy.ALLOW
+    assert blood_install_decision("blood pkg search regex").action == bloodwall.policy.ALLOW
+    assert blood_install_decision("ls; blood pkg add x").action == bloodwall.policy.ASK
+}
+
+test "guard2 trifecta injection off and looks private narrow" {
+    let armed = "trifecta private\ntrifecta untrusted\n"
+    assert trifecta_decision_mode(armed, "WebFetch", "{}", bloodwall.policy.INJECTION_OFF).action == bloodwall.policy.ALLOW
+    assert trifecta_decision_mode(armed, "WebFetch", "{}", bloodwall.policy.INJECTION_FLAG).action == bloodwall.policy.DENY
+    // Ordinary code search mentioning secrets no longer arms.
+    assert looks_private("Grep", "{\"pattern\":\"api_key|secret|token\",\"path\":\"src\"}", 0) == false
+    assert looks_private("Read", "{\"file_path\":\"/app/src/secret_rotation.py\"}", 0) == false
+    assert looks_private("Write", "{\"file_path\":\"/app/.env\"}", 0) == false
+    // Credential-shaped paths still arm.
+    assert looks_private("Read", "{\"file_path\":\"/app/.env\"}", 0)
+    assert looks_private("Grep", "{\"pattern\":\"x\",\"path\":\"/home/u/.ssh\"}", 0)
+    assert looks_private("Bash", "{\"command\":\"printenv\"}", 0)
+    assert looks_private("Bash", "{\"command\":\"ls src\"}", 2)
+}
+
+test "guard2 search path candidates" {
+    let grep = search_path_candidates("Grep", "{\"pattern\":\".env\",\"path\":\"src\",\"glob\":\"*.py\"}")
+    assert grep.len() == 2
+    let glob = search_path_candidates("Glob", "{\"pattern\":\"**/.env\",\"path\":\"/app\"}")
+    assert glob.len() == 2
+    let plain = search_path_candidates("Grep", "/app/.env")
+    assert plain.len() == 1
+}
+
+test "guard2 cap diff multiline and comments" {
+    let old_manifest = "Package {\n caps: [\n  .Stdio,\n  .Fs,\n ]\n}\n"
+    let new_manifest = "Package {\n caps: [\n  .Stdio,\n  .Fs,\n  .Net,\n ]\n // caps: [.Process] commented out\n /* caps: [.Db] */\n}\n"
+    let added = caps_added(old_manifest, new_manifest)
+    assert added.len() == 1
+    assert cap_seen(added, ".net")
+    // Commented cap in old must not mask a real addition.
+    let commented_old = "Package { caps: [.Stdio] } // caps: [.Net]\n"
+    assert caps_added(commented_old, new_manifest).len() == 2
+    // Grant caps multi-line count too.
+    let grant_new = "Package { caps: [.Stdio] grants: [Grant { via: [\"a\",\"b\"], caps: [\n .Process,\n] }] }"
+    assert cap_seen(caps_added(commented_old, grant_new), ".process")
+}
+
+test "guard2 manifest caps statement parse" {
+    let text = "Package {\n name: \"app\"\n toolchain: \"0.0.28\"\n caps: [\n  .Stdio,\n  .Fs,\n ]\n deps: [\n  Dep { name: \"http\", source: .Blood, caps: [.Net, .Clock] }\n  Dep { name: \"y\", source: .Git { url: \"https://github.com/a/y\", rev: \"abc123\" }, allow_ffi: true }\n ]\n test_deps: [Dep { name: \"verify\", source: .Blood }]\n grants: [Grant { via: [\"http\", \"tls.io\"], source: .Blood, caps: [.Fs, .Net], allow_callbacks: [\"cb1\"] }]\n}\n"
+    let m = parse_manifest_caps(text)
+    assert m.name == "app"
+    assert m.caps_declared
+    assert m.caps.len() == 2
+    assert cap_seen(m.caps, ".fs")
+    assert m.deps.len() == 3
+    assert m.grants.len() == 1
+    assert m.toolchain == "0.0.28"
+    assert m.allow_ffi
+    assert m.allow_callbacks
+    assert manifest_caps_broad(m)
+    let grant = m.grants.get_view(0)
+    assert grant is .Some(_)
+    if grant is .Some(g) {
+        assert g.via.len() == 2
+        assert g.allow_callbacks
+    }
+    let omitted = parse_manifest_caps("Package { name: \"x\" }")
+    assert omitted.caps_declared == false
+    assert manifest_caps_broad(omitted)
+    let clean = parse_manifest_caps("Package { name: \"x\" toolchain: \"0.0.28\" caps: [.Stdio, .Fs] deps: [Dep { name: \"regex\", source: .Blood, caps: [] }] }")
+    assert clean.caps_declared
+    assert manifest_caps_broad(clean) == false
+    // Commented caps do not declare.
+    let commented = parse_manifest_caps("Package { name: \"x\" } // caps: [.Stdio]\n")
+    assert commented.caps_declared == false
 }

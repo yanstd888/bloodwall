@@ -928,3 +928,27 @@ test "pr32 coderabbit stdin scope exec pipe union" {
     assert decide_bash("cmd=echo; true | { cmd='cat .env'; }; cmd=echo; ${d}cmd", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("f=README; true | { f=.env; cat ${d}f; }", "/app", "/home/u", cfg).action == DENY
 }
+
+test "guard valves user only project tightens" {
+    let user = parse_config("[guard]\ntrifecta = \"off\"\noutbound = \"off\"\nsnapshot = \"off\"\nprompt = \"off\"\n", default_config())
+    assert user.guard_trifecta == false
+    assert user.guard_outbound == false
+    assert user.guard_snapshot == false
+    assert user.guard_prompt == false
+    // Project cannot turn a guard off.
+    let project_off = merge_project_config(default_config(),
+        "[guard]\ntrifecta = \"off\"\noutbound = \"off\"\nsnapshot = \"off\"\nprompt = \"off\"\n")
+    assert project_off.guard_trifecta
+    assert project_off.guard_outbound
+    assert project_off.guard_snapshot
+    assert project_off.guard_prompt
+    // Project can turn a user-disabled guard back on (tighten).
+    let project_on = merge_project_config(user,
+        "[guard]\ntrifecta = \"on\"\nprompt = \"on\"\n")
+    assert project_on.guard_trifecta
+    assert project_on.guard_prompt
+    assert project_on.guard_outbound == false
+    // Unknown value keeps the value in force.
+    let junk = parse_config("[guard]\ntrifecta = \"maybe\"\n", default_config())
+    assert junk.guard_trifecta
+}

@@ -457,7 +457,7 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     let home = state.home_dir()
     let config_path = if home.len() > 0 { "${home}/config.toml" } else { "" }
     let config_created = false
-    let retention = state.PruneResult { ran: false, reason: "", retention_days: 0, events_pruned: 0, session_logs_pruned: 0 }
+    let retention = state.PruneResult { ran: false, reason: "", retention_days: 0, events_pruned: 0, session_logs_pruned: 0, snapshots_pruned: 0 }
     if remove == false {
         state.ensure_dirs(home)
         if state_dir_usable(home) == false {
@@ -491,7 +491,7 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     }
     if json_out {
         let out = std.bytes.Bytes.new()
-        out.push_str("{\"ok\":true,\"action\":\"${action}\",\"removed\":${remove},\"already_absent\":false,\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"command\":\"${hook.json_escape(command)}\",\"config\":\"${hook.json_escape(config_path)}\",\"config_created\":${config_created},\"retention_days\":${retention.retention_days},\"retention_pruned_events\":${retention.events_pruned},\"retention_pruned_session_logs\":${retention.session_logs_pruned},\"warnings\":[")
+        out.push_str("{\"ok\":true,\"action\":\"${action}\",\"removed\":${remove},\"already_absent\":false,\"settings\":\"${hook.json_escape(path)}\",\"backup\":\"${hook.json_escape(backup)}\",\"command\":\"${hook.json_escape(command)}\",\"config\":\"${hook.json_escape(config_path)}\",\"config_created\":${config_created},\"retention_days\":${retention.retention_days},\"retention_pruned_events\":${retention.events_pruned},\"retention_pruned_session_logs\":${retention.session_logs_pruned},\"retention_pruned_snapshots\":${retention.snapshots_pruned},\"warnings\":[")
         let wi: u64 = 0
         while (wi < init_warnings.len()) {
             let warn = init_warnings.get_view(wi)
@@ -525,8 +525,8 @@ fn run_init_inner(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     if config_created {
         out.push_str("  config created: ${config_path}\n")
     }
-    if retention.events_pruned + retention.session_logs_pruned > 0 {
-        out.push_str("  retention: pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s) older than ${retention.retention_days} day(s)\n")
+    if retention.events_pruned + retention.session_logs_pruned + retention.snapshots_pruned > 0 {
+        out.push_str("  retention: pruned ${retention.events_pruned} expired event line(s), ${retention.session_logs_pruned} session log(s) and ${retention.snapshots_pruned} snapshot(s) older than ${retention.retention_days} day(s)\n")
     }
     let iw: u64 = 0
     while (iw < init_warnings.len()) {

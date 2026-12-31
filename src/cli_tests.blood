@@ -172,6 +172,12 @@ test "reaudit5 scan args and days zero" {
     assert parse_scan_args(["--pin", "--accept-pins"]).problem.contains("duplicate")
     assert parse_scan_args(["--json=true"]).problem.contains("does not take a value")
     assert parse_scan_args(["--bogus"]).problem.contains("unknown scan flag")
+    let caps = parse_scan_args(["--caps-json", "pkg/package.blood"])
+    assert caps.problem.len() == 0
+    assert caps.caps_json
+    assert caps.paths.len() == 1
+    assert parse_scan_args(["--caps-json", "--caps-json"]).problem.contains("duplicate")
+    assert parse_scan_args(["--caps-json=true"]).problem.contains("does not take a value")
     assert report_window_label(0, "2026-01-01") == "all recorded time (UTC day boundary)"
     assert report_window_label(7, "2026-01-01").contains("last 7")
 }

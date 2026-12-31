@@ -474,7 +474,7 @@ pub fn obj_get(value: Value, key: str) -> Option<Value> {
 
 // ---- Claude Code hook merge ----
 
-pub const MATCHER: str = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
+pub const MATCHER: str = "Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*"
 
 // Release binary names (re-audit 5, B1): the README install
 // flow downloads e.g. bloodwall-v0.2.0-linux-x86_64 and runs
@@ -1490,8 +1490,16 @@ pub fn hook_status(settings_text: str) -> HookStatus {
             }
             let prompt_arr = obj_get(h, "UserPromptSubmit")
             if prompt_arr is .Some(arr) {
-                if arr.kind == "array" {
-                    status.prompt = count_bloodwall_hooks(arr)
+                if arr.kind != "array" {
+                    status.parse_ok = false
+                    return status
+                }
+                status.prompt = count_bloodwall_hooks(arr)
+                if event_bad_prompt_matcher(arr) {
+                    status.bad_matcher = true
+                }
+                if event_bad_options(arr) {
+                    status.bad_options = true
                 }
             }
             let pre = obj_get(h, "PreToolUse")
@@ -1533,12 +1541,13 @@ pub fn hook_status(settings_text: str) -> HookStatus {
 }
 
 // The matcher must cover every tool bloodwall guards
-// (re-audit 3): "Bash" alone left Read/Grep/Glob/WebFetch/MCP
+// (re-audit 3): "Bash" alone left Read/Write/Edit/NotebookEdit/
+// Grep/Glob/WebFetch/MCP
 // output unredacted while doctor reported healthy. Token check
 // over the |-separated regex alternatives; a bare wildcard
 // covers everything.
 fn matcher_covers(matcher: str) -> bool {
-    let required: Vec<str> = ["Bash", "Read", "Grep", "Glob", "WebFetch"]
+    let required: Vec<str> = ["Bash", "Read", "Write", "Edit", "NotebookEdit", "Grep", "Glob", "WebFetch"]
     let tokens = matcher.split("|")
     let r: u64 = 0
     while (r < required.len()) {
@@ -1579,6 +1588,50 @@ fn matcher_covers(matcher: str) -> bool {
         t2 += 1
     }
     mcp_covered
+}
+
+// UserPromptSubmit is not a tool call: the installed entry
+// carries no matcher. A bloodwall prompt entry WITH a matcher
+// (or a non-command type) may never run for a pasted secret,
+// while doctor used to count it healthy.
+fn event_bad_prompt_matcher(event_value: Value) -> bool {
+    if event_value.kind != "array" {
+        return false
+    }
+    let i: u64 = 0
+    while (i < event_value.items.len()) {
+        let entry = event_value.items.get_view(i)
+        if entry is .Some(e) {
+            let has_matcher = obj_get(e, "matcher") is .Some(_)
+            let hooks = obj_get(e, "hooks")
+            if hooks is .Some(h) {
+                let j: u64 = 0
+                while (j < h.items.len()) {
+                    let item = h.items.get_view(j)
+                    if item is .Some(hi) {
+                        let cmd = obj_get(hi, "command")
+                        if cmd is .Some(c) {
+                            if c.kind == "string" && is_bloodwall_command(c.text) {
+                                let type_ok = false
+                                let ty = obj_get(hi, "type")
+                                if ty is .Some(t) {
+                                    if t.kind == "string" && t.text == "command" {
+                                        type_ok = true
+                                    }
+                                }
+                                if has_matcher || type_ok == false {
+                                    return true
+                                }
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 // A bloodwall command under a matcher that does not cover the
@@ -2107,7 +2160,7 @@ pub fn opencode_merge(config_text: str, schema: str, p: Preset, base_url: str, m
 }
 
 pub fn default_config_toml() -> str {
-    "# bloodwall config. All keys optional; defaults are safe.\n# Docs: https://github.com/yanstd888/bloodwall\n\n[budget]\n# session_cap_tokens = 0   # 0 or absent = no hard cap; warn at 80%\n# session_cap_usd = 0      # USD cap via your prices.toml; unenforced without a price row\n\n[report]\n# tz_offset_hours = +7     # report day boundary; absent = UTC\n\n[loop]\nmax_identical_calls = 4\n\n[hook]\nfail_closed = false\n# injection_mode = \"flag\"  # flag (default, warn only) | wrap (spotlight flagged output in untrusted markers) | off\n# dedup_mode = \"off\"  # off (default) | on: store redacted large blocks locally, replace repeats with hash references (bloodwall recall <hash>)\n\n[state]\nretention_days = 30  # prune events/session logs older than this; 0 disables pruning\n"
+    "# bloodwall config. All keys optional; defaults are safe.\n# Docs: https://github.com/yanstd888/bloodwall\n\n[budget]\n# session_cap_tokens = 0   # 0 or absent = no hard cap; warn at 80%\n# session_cap_usd = 0      # USD cap via your prices.toml; unenforced without a price row\n\n[report]\n# tz_offset_hours = +7     # report day boundary; absent = UTC\n\n[loop]\nmax_identical_calls = 4\n\n[hook]\nfail_closed = false\n# injection_mode = \"flag\"  # flag (default, warn only) | wrap (spotlight flagged output in untrusted markers) | off\n# dedup_mode = \"off\"  # off (default) | on: store redacted large blocks locally, replace repeats with hash references (bloodwall recall <hash>)\n\n[state]\nretention_days = 30  # prune events/session logs/snapshots older than this; 0 disables pruning\n\n[guard]\n# trifecta = \"on\"  # on (default) | off: lethal-trifecta egress deny (user config only; project can only turn back on)\n# outbound = \"on\"  # on (default) | off: literal-secret embed/egress guard\n# snapshot = \"on\"  # on (default) | off: pre-destructive worktree snapshot\n# prompt = \"on\"    # on (default) | off: UserPromptSubmit pasted-secret block\n"
 }
 
 test "json roundtrip keeps order and unknown keys" {
@@ -2349,22 +2402,22 @@ test "reaudit3 base url ipv6 env matcher collision" {
         assert st.bad_options == false
         assert st.disabled_all == false
     }
-    let disabled = "{\"disableAllHooks\":true,\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    let disabled = "{\"disableAllHooks\":true,\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
     assert hook_status(disabled).disabled_all
-    let async_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"async\":true}]}]}}"
+    let async_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"async\":true}]}]}}"
     assert hook_status(async_hook).bad_options
-    let zero_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":0}]}]}}"
+    let zero_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":0}]}]}}"
     assert hook_status(zero_timeout).bad_options
-    let ok_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":30}]}]}}"
+    let ok_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":30}]}]}}"
     assert hook_status(ok_timeout).bad_options == false
     // finding 14: mcp__ alone is not coverage; powershell shell
     let mcp_bare = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
     assert hook_status(mcp_bare).bad_matcher
-    let ps_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"powershell\"}]}]}}"
-    let win_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"C:\\\\tools\\\\bloodwall.exe hook\",\"shell\":\"powershell\"}]}]}}"
+    let ps_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"powershell\"}]}]}}"
+    let win_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"C:\\\\tools\\\\bloodwall.exe hook\",\"shell\":\"powershell\"}]}]}}"
     assert hook_status(win_hook).bad_options == false
     assert hook_status(ps_hook).bad_options
-    let bash_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"bash\"}]}]}}"
+    let bash_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"shell\":\"bash\"}]}]}}"
     assert hook_status(bash_hook).bad_options == false
     // provider collision states
     let p = preset("supertoken")
@@ -2387,7 +2440,7 @@ test "reaudit3 base url ipv6 env matcher collision" {
 }
 
 test "reaudit4 doctor if timeout setup ours" {
-    let matcher = "Bash|Read|Grep|Glob|WebFetch|mcp__.*"
+    let matcher = "Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*"
     let if_hook = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"${matcher}\",\"if\":\"Bash(rm *)\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
     assert hook_status(if_hook).bad_options
     let tiny_timeout = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"${matcher}\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\",\"timeout\":0.001}]}]}}"
@@ -2468,4 +2521,31 @@ test "item10 default config template dedup comment once" {
         i += 1
     }
     assert count == 1
+}
+
+test "tier1 matcher covers write edit notebook and prompt" {
+    assert MATCHER.contains("Write")
+    assert MATCHER.contains("Edit")
+    assert MATCHER.contains("NotebookEdit")
+    // Pre-Tier1 matcher (no Write/Edit/NotebookEdit) is now bad:
+    // secret-embed writes would never reach the hook.
+    let old = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Read|Grep|Glob|WebFetch|mcp__.*\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    assert hook_status(old).bad_matcher
+    let merged = merge_hooks("", "/opt/bloodwall hook")
+    assert merged is .Some(_)
+    if merged is .Some(text) {
+        let st = hook_status(text)
+        assert st.pre == 1
+        assert st.post == 1
+        assert st.prompt == 1
+        assert st.bad_matcher == false
+        assert text.contains("Write|Edit|NotebookEdit")
+    }
+    // Prompt entry carrying a matcher is bad (may never run).
+    let prompt_matcher = "{\"hooks\":{\"UserPromptSubmit\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    let pst = hook_status(prompt_matcher)
+    assert pst.prompt == 1
+    assert pst.bad_matcher
+    let prompt_ok = "{\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/bloodwall hook\"}]}]}}"
+    assert hook_status(prompt_ok).bad_matcher == false
 }
