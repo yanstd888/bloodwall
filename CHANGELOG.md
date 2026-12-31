@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Blood ecosystem audit in `scan`: `package.blood` /
+  `workspace.blood` / `.blood` sources are checked for missing
+  caps (omitted caps allow all host access locally), broad
+  Net/Process/Db caps and root Grants, unpinned/branch-pinned
+  Git deps and `file://` deps (Blood has no central registry),
+  `allow_ffi`/`allow_callbacks`, unaudited crypto/TLS deps,
+  early MCP-suite deps, unpinned toolchain, and
+  `std.Unsafe`/FFI in sources. Directory scans now read
+  `.blood` files; no-PATH scan also checks `package.blood`
+  and `workspace.blood`. Heuristic text audit with comments
+  stripped, not a compiler; clean manifests are hash-pinned
+  like other scanned files.
+
 - Outbound secret guard + loop-cycle detection + `explain` /
   `verify` commands. PreToolUse now denies writing a literal
   secret into a file (Write/Edit/NotebookEdit/apply_patch;

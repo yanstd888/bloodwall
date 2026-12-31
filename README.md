@@ -217,7 +217,13 @@ Guardrails AI, caveman, and headroom — including where they
 are stronger — is in [COMPARISON.md](COMPARISON.md).
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
-`SKILL.md`, `AGENTS.md`, and agent settings before install:
+`SKILL.md`, `AGENTS.md`, agent settings, and Blood packages
+(`package.blood` / `workspace.blood` / `.blood` sources: missing
+`caps` — omitted caps allow all host access locally in Blood —
+broad Net/Process/Db caps and Grants, unpinned or branch-pinned
+Git deps, `allow_ffi`/`allow_callbacks`, unaudited crypto/TLS
+deps, early MCP-suite deps, unpinned toolchain, `std.Unsafe` /
+FFI in sources) before install:
 embedded secrets (kind and location, never the value),
 instruction-override text, credential requests, likely
 exfiltration, download-to-shell, hidden zero-width instructions,
