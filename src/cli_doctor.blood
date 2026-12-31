@@ -345,6 +345,30 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         problems += 1
         lines.push("[problem] bloodwall hook is not installed anywhere; run 'bloodwall init'")
     }
+    // Blood toolchain pin vs installed blood binary. No
+    // Process capability, so the binary version cannot be
+    // executed here: BLOOD_VERSION env wins, else presence on
+    // PATH is reported and the pin is named for comparison.
+    let manifest_read = state.read_opt("package.blood")
+    if manifest_read is .Some(manifest_text) {
+        let pin = guard2.toolchain_pin(manifest_text)
+        if pin.len() > 0 {
+            let env_version = ""
+            let env_opt = std.sys.Env.var("BLOOD_VERSION")
+            if env_opt is .Some(v) { env_version = v }
+            if env_version.len() > 0 && env_version != pin {
+                problems += 1
+                lines.push("[problem] package.blood toolchain pin ${pin} != BLOOD_VERSION ${env_version}; Blood breaks compatibility between pre-1.0 releases")
+            } else if path_lookup("blood").len() == 0 && path_lookup("blood.exe").len() == 0 {
+                problems += 1
+                lines.push("[problem] package.blood pins toolchain ${pin} but no blood binary was found on PATH")
+            } else {
+                lines.push("[ok] package.blood toolchain pin ${pin}; blood binary found on PATH (version not executed: no Process capability in this build, set BLOOD_VERSION to compare exactly)")
+            }
+        } else {
+            lines.push("[ok] package.blood present without toolchain pin (scan reports this as low)")
+        }
+    }
     // Retention pruning (item 5): doctor prunes expired events
     // and session logs before checking state, so the counts
     // below describe what remains. This is doctor's only

@@ -7,12 +7,14 @@ pub struct ScanArgs {
     pub problem: str
     pub json_out: bool
     pub accept_pins: bool
+    pub cap_diff: bool
     pub paths: Vec<str>
 }
 
 pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
     let json_out = false
     let accept_pins = false
+    let cap_diff = false
     let pin_seen = false
     let paths: Vec<str> = []
     let after_terminator = false
@@ -26,12 +28,17 @@ pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
                 after_terminator = true
             } else if arg == "--json" {
                 if json_out {
-                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, paths: paths }
+                    return ScanArgs { problem: "duplicate flag --json", json_out: true, accept_pins: accept_pins, cap_diff: cap_diff, paths: paths }
                 }
                 json_out = true
+            } else if arg == "--cap-diff" {
+                if cap_diff {
+                    return ScanArgs { problem: "duplicate flag --cap-diff", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, paths: paths }
+                }
+                cap_diff = true
             } else if arg == "--pin" || arg == "--accept-pins" {
                 if pin_seen {
-                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, paths: paths }
+                    return ScanArgs { problem: "duplicate flag ${arg} (--pin and --accept-pins are the same flag)", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, paths: paths }
                 }
                 pin_seen = true
                 accept_pins = true
@@ -42,16 +49,27 @@ pub fn parse_scan_args(args: Vec<str>) -> ScanArgs {
                     at = pos
                 }
                 let name = arg[0..at].clone()
-                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, paths: paths }
+                return ScanArgs { problem: "${name} does not take a value; use ${name} on its own", json_out: json_out || name == "--json", accept_pins: accept_pins, cap_diff: cap_diff, paths: paths }
             } else if arg.starts_with("-") && arg != "-" {
-                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, paths: paths }
+                return ScanArgs { problem: "unknown scan flag '${arg}' (use '--' before a path that starts with '-')", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, paths: paths }
             } else {
                 paths.push(arg.to_owned())
             }
         }
         i += 1
     }
-    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, paths: paths }
+    ScanArgs { problem: "", json_out: json_out, accept_pins: accept_pins, cap_diff: cap_diff, paths: paths }
+}
+
+fn cap_list_json(caps: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while (i < caps.len()) {
+        let item = caps.get_view(i)
+        if item is .Some(cap) { parts.push("\"${hook.json_escape(cap)}\"") }
+        i += 1
+    }
+    std.text.join(parts, ",")
 }
 
 pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -61,6 +79,50 @@ pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     let parsed = parse_scan_args(args)
     if parsed.problem.len() > 0 {
         return usage_error_json("scan", parsed.problem, parsed.json_out || wants_json(args))
+    }
+    if parsed.cap_diff {
+        if parsed.paths.len() != 2 || parsed.accept_pins {
+            return usage_error_json("scan", "scan --cap-diff takes exactly two manifest paths (old new) and no --accept-pins", parsed.json_out)
+        }
+        let old_path = ""
+        let new_path = ""
+        let first = parsed.paths.get_view(0)
+        if first is .Some(v) { old_path = v.to_owned() }
+        let second = parsed.paths.get_view(1)
+        if second is .Some(v) { new_path = v.to_owned() }
+        let old_read = state.read_lossy(old_path)
+        let new_read = state.read_lossy(new_path)
+        if old_read is .None || new_read is .None {
+            return error_exit("scan", "scan: cannot read a --cap-diff manifest", parsed.json_out)
+        }
+        let old_text = ""
+        let new_text = ""
+        if old_read is .Some(r) { old_text = r.text }
+        if new_read is .Some(r) { new_text = r.text }
+        let added = guard2.caps_added(old_text, new_text)
+        let broad = false
+        let lines: Vec<str> = []
+        let ai: u64 = 0
+        while (ai < added.len()) {
+            let item = added.get_view(ai)
+            if item is .Some(cap) {
+                if guard2.cap_is_broad(cap) { broad = true }
+                lines.push("added capability ${cap}${if guard2.cap_is_broad(cap) { " (broad)" } else { "" }}")
+            }
+            ai += 1
+        }
+        if parsed.json_out {
+            let written = try std.sys.Stdio.write_out("{\"ok\":${added.len() == 0},\"command\":\"scan\",\"cap_diff\":{\"old\":\"${hook.json_escape(old_path)}\",\"new\":\"${hook.json_escape(new_path)}\",\"added\":[${cap_list_json(added)}],\"broad_added\":${broad}}}\n")
+            if written is .Ok(_) {}
+        } else if added.len() == 0 {
+            let written = try std.sys.Stdio.write_out("cap-diff: no capability added (${old_path} -> ${new_path})\n")
+            if written is .Ok(_) {}
+        } else {
+            let written = try std.sys.Stdio.write_out("cap-diff: ${added.len()} capability(ies) added (${old_path} -> ${new_path})\n${std.text.join(lines, "\n")}\n")
+            if written is .Ok(_) {}
+        }
+        if added.len() > 0 { return 1 }
+        return 0
     }
     let broken = state_problem()
     if broken.len() > 0 {

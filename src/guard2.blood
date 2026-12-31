@@ -1,0 +1,197 @@
+namespace bloodwall.guard2
+
+// Second guard layer (pure decisions): Blood install guard,
+// lethal-trifecta session tracking, prompt-paste secret block,
+// manifest capability diff, toolchain pin parsing. State I/O
+// stays in state.blood; this module only decides.
+
+fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < s.len()) {
+        out.push_byte(bloodwall.redact.lower_byte(s.byte(i)))
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(text) {
+        return text
+    }
+    s.clone()
+}
+
+// blood pkg add / blood toolchain install|update downloads
+// code or a compiler with no central registry review; ask.
+pub fn blood_install_decision(command: str) -> bloodwall.policy.Decision {
+    if bloodwall.policy.shell_has_blood_install(command, 0) {
+        return bloodwall.policy.ask("blood-install",
+            "bloodwall: this command downloads Blood package/toolchain code from Git with no central registry review. Confirm the source, pin rev/toolchain, and run 'bloodwall scan' on the result before building.")
+    }
+    bloodwall.policy.allow()
+}
+
+// ---- lethal trifecta ----
+// Session log markers written by state: "trifecta private"
+// after a credential-adjacent/private read is allowed through
+// PostToolUse, "trifecta untrusted" after injection-flagged
+// output. Egress after both is denied: private data plus
+// untrusted instructions plus an outbound channel is the
+// exfiltration shape, even when each step looked benign.
+
+pub fn trifecta_armed(log_text: str) -> bool {
+    log_text.contains("trifecta private") &&
+        log_text.contains("trifecta untrusted")
+}
+
+pub fn is_egress_call(tool: str, input_raw: str) -> bool {
+    if tool == "WebFetch" || tool.starts_with("mcp__") {
+        return true
+    }
+    if tool == "Bash" {
+        let command = bloodwall.egress.input_string(input_raw, "command")
+        if command is .Some(text) { return bloodwall.egress.is_egress_command(text) }
+    }
+    false
+}
+
+pub fn trifecta_decision(log_text: str, tool: str, input_raw: str) -> bloodwall.policy.Decision {
+    if trifecta_armed(log_text) && is_egress_call(tool, input_raw) {
+        return bloodwall.policy.deny("lethal-trifecta",
+            "bloodwall blocked an outbound call: this session already read private data and received untrusted instruction-like content, so sending anything out now matches the exfiltration pattern. Start a fresh session for the outbound step, or review what was read first.")
+    }
+    bloodwall.policy.allow()
+}
+
+// Private-data signal for PostToolUse marking: credential
+// paths, env dumps, or a redaction that actually fired.
+pub fn looks_private(tool: str, input_raw: str, redacted_kinds: u64) -> bool {
+    if redacted_kinds > 0 {
+        return true
+    }
+    let low = lower(bloodwall.hook.decode_json_escapes(input_raw))
+    let markers: Vec<str> = [".env", ".ssh", "credentials", ".aws",
+        ".gnupg", "id_rsa", "private_key", "api_key", "secret"]
+    let i: u64 = 0
+    while (i < markers.len()) {
+        let item = markers.get_view(i)
+        if item is .Some(marker) {
+            if low.contains(marker) {
+                return true
+            }
+        }
+        i += 1
+    }
+    tool == "Read" && low.contains("token")
+}
+
+// ---- prompt-paste secret block (UserPromptSubmit) ----
+pub fn prompt_decision(prompt: str) -> bloodwall.policy.Decision {
+    let kinds = bloodwall.egress.secret_kinds(prompt)
+    if kinds.len() == 0 {
+        return bloodwall.policy.allow()
+    }
+    bloodwall.policy.deny("prompt-secret",
+        "bloodwall blocked this prompt: it contains a literal secret (${std.text.join(kinds, ", ")}). Remove the value and reference it by environment-variable name instead; pasted secrets land in transcripts. The value was not recorded.")
+}
+
+// ---- manifest capability diff ----
+pub fn caps_added(old_text: str, new_text: str) -> Vec<str> {
+    let old_caps = bloodwall.scan.manifest_caps(old_text)
+    if bloodwall.contains_str(old_caps, "unrestricted") { return [] }
+    let new_caps = bloodwall.scan.manifest_caps(new_text)
+    let added: Vec<str> = []
+    let i: u64 = 0
+    while (i < new_caps.len()) {
+        let item = new_caps.get_view(i)
+        if item is .Some(cap) {
+            let seen = false
+            let s: u64 = 0
+            while (s < old_caps.len()) {
+                let existing = old_caps.get_view(s)
+                if existing is .Some(v) {
+                    if v == cap {
+                        seen = true
+                    }
+                }
+                s += 1
+            }
+            if seen == false {
+                added.push(cap.to_owned())
+            }
+        }
+        i += 1
+    }
+    added
+}
+
+pub fn cap_is_broad(cap: str) -> bool {
+    cap == "unrestricted" || cap == ".net" || cap == ".process" || cap == ".db" ||
+        cap == ".ffi" || cap == ".tls" || cap == ".crypto"
+}
+
+// toolchain: "0.0.28" pin from a manifest, "" when absent.
+pub fn toolchain_pin(text: str) -> str {
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let item = lines.get_view(i)
+        if item is .Some(line) {
+            let low = lower(line.to_owned())
+            if low.contains("toolchain") {
+                let q = try line.find("\"")
+                if q is .Ok(at) {
+                    let rest = line[at + 1..line.len()].clone()
+                    let end = try rest.find("\"")
+                    if end is .Ok(stop) {
+                        return rest[0..stop].clone()
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+test "guard2 blood install guard" {
+    assert blood_install_decision("blood pkg add https://github.com/x/y").action == bloodwall.policy.ASK
+    assert blood_install_decision("./blood toolchain install 0.0.28").action == bloodwall.policy.ASK
+    assert blood_install_decision("blood build").action == bloodwall.policy.ALLOW
+    assert blood_install_decision("blood test").action == bloodwall.policy.ALLOW
+    assert blood_install_decision("echo blood pkg add").action == bloodwall.policy.ALLOW
+    assert blood_install_decision("ls && blood pkg add x").action == bloodwall.policy.ASK
+    assert blood_install_decision("true; env FOO=1 \"blood\" pkg add x").action == bloodwall.policy.ASK
+}
+
+test "guard2 trifecta" {
+    let armed = "call 1\ntrifecta private\ntrifecta untrusted\n"
+    assert trifecta_armed(armed)
+    assert trifecta_decision(armed, "WebFetch", "{}").action == bloodwall.policy.DENY
+    assert trifecta_decision(armed, "Bash", "{\"command\":\"curl https://x\"}").action == bloodwall.policy.DENY
+    assert trifecta_decision(armed, "Bash", "{\"command\":\"curl --version\"}").action == bloodwall.policy.DENY
+    assert trifecta_decision(armed, "Read", "{}").action == bloodwall.policy.ALLOW
+    assert trifecta_decision("trifecta private\n", "WebFetch", "{}").action == bloodwall.policy.ALLOW
+    assert looks_private("Read", "{\"file_path\":\".env\"}", 0)
+    assert looks_private("Bash", "{\"command\":\"ls\"}", 1)
+    assert looks_private("Bash", "{\"command\":\"ls\"}", 0) == false
+}
+
+test "guard2 prompt secret and cap diff" {
+    assert prompt_decision("please refactor this function").action == bloodwall.policy.ALLOW
+    let old_manifest = "Package { caps: [.Stdio, .Fs] toolchain: \"0.0.28\" }"
+    let new_manifest = "Package {\n caps: [.Stdio, .Fs, .Net, .Process]\n}"
+    let added = caps_added(old_manifest, new_manifest)
+    assert added.len() == 2
+    assert cap_is_broad(".net")
+    assert cap_is_broad(".fs") == false
+    assert toolchain_pin(old_manifest) == "0.0.28"
+    assert toolchain_pin(new_manifest) == ""
+    assert caps_added(new_manifest, old_manifest).len() == 0
+    let commented = "Package { caps: [.Fs] // caps: [.Net]\n}"
+    let multiline = "Package { caps: [\n .Fs,\n .Net\n] }"
+    assert bloodwall.contains_str(caps_added(commented, multiline), ".net")
+    let omitted = "Package { test_caps: [] }"
+    assert bloodwall.contains_str(caps_added(commented, omitted), "unrestricted")
+    assert caps_added(omitted, commented).len() == 0
+    assert bloodwall.contains_str(caps_added("Package { caps: [] }", omitted), "unrestricted")
+    assert caps_added("Workspace {}", "Workspace { grants: [Grant { caps: [.Net] }] }").len() == 1
+}

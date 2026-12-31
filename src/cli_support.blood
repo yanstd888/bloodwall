@@ -97,7 +97,7 @@ priv fn validate_args(args: Vec<str>, bool_flags: Vec<str>, value_flags: Vec<str
     prepare_args(args, bool_flags, value_flags).problem
 }
 
-fn contains_str(list: Vec<str>, needle: str) -> bool {
+pub fn contains_str(list: Vec<str>, needle: str) -> bool {
     let i: u64 = 0
     while (i < list.len()) {
         let item = list.get_view(i)

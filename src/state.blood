@@ -1471,13 +1471,19 @@ pub fn payload_malformed(raw_payload: str) -> bool {
             if v.kind == "string" && (v.text == "PreToolUse" || v.text == "PostToolUse") {
                 return false
             }
+            if v.kind == "string" && v.text == "UserPromptSubmit" {
+                return bloodwall.egress.input_string(trimmed, "prompt") is .None
+            }
         }
         return true
     }
     true
 }
 
-fn fail_closed_deny() -> str {
+fn fail_closed_deny(event: str) -> str {
+    if event == "UserPromptSubmit" {
+        return "{\"decision\":\"block\",\"reason\":\"bloodwall fail_closed: the prompt payload could not be parsed or classified.\"}\n"
+    }
     decision_output(bloodwall.policy.deny("fail-closed", "bloodwall fail_closed: the hook payload could not be parsed or classified, so the tool call is blocked instead of passing unchecked. Fix the payload or set fail_closed = false in ~/.bloodwall/config.toml."))
 }
 
@@ -1504,6 +1510,123 @@ pub struct HookCall {
     pub tool: str
 }
 
+
+// Pre-destructive snapshot: bounded worktree copy under
+// ~/.bloodwall/snapshots/<session>-<ts>/ taken when a
+// destructive ask is issued, so approving it still leaves a
+// recoverable copy. Not a git stash (no Process capability):
+// regular files only, depth 2, <=256 KiB each, <=8 MiB and
+// <=200 files total, credential-looking names skipped so the
+// snapshot never becomes a secret copy. Fail-open: a failed
+// snapshot never changes the ask decision.
+fn snapshot_skip(name: str) -> bool {
+    name == ".git" || name == "node_modules" || name == ".bloodwall" ||
+        name == ".env" || name.starts_with(".env.") ||
+        name.contains("credential") || name.ends_with(".pem") ||
+        name.ends_with(".key") || name == "id_rsa" || name == "id_ed25519"
+}
+
+
+// Read at most limit + 1 bytes from a regular file, without
+// following a symlink or blocking on a replacement FIFO.
+fn snapshot_read(path: str, limit: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open(path, .ReadNonBlockNoFollow)
+    let .Ok(fd) = opened else { return .None }
+    let stat = try std.sys.Fs.stat_fd(fd)
+    let data = std.bytes.Bytes.new()
+    let complete = false
+    if stat is .Ok(m) {
+        if m.kind == .File && m.len <= limit {
+            while (data.len() <= limit) {
+                let got = try std.sys.Fs.read_at(fd, data.len(), limit + 1 - data.len(), mut data)
+                if got is .Ok(n) {
+                    if n == 0 {
+                        complete = data.len() == m.len
+                        break
+                    }
+                } else { break }
+            }
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if complete { return .Some(data) }
+    .None
+}
+
+fn snapshot_copy(target: str, data: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let created = try std.sys.AtomicFile.create(target, 384)
+    let .Ok(file) = created else {
+        return false
+    }
+    let written = try std.sys.AtomicFile.write_all(file, data.view_of())
+    if written is .Err(_) {
+        std.sys.AtomicFile.abort(move file)
+        return false
+    }
+    let committed = try std.sys.AtomicFile.commit(move file)
+    committed is .Ok(_)
+}
+
+fn snapshot_walk(dir: str, dest: str, depth: u64, mut count: u64, mut bytes: u64, mut manifest: Vec<str>) needs { std.sys.Fs } {
+    if depth > 2 || count >= 200 || bytes >= 8388608 { return }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if listing is .Some(entries) {
+        let i: u64 = 0
+        while (i < entries.len() && count < 200 && bytes < 8388608) {
+            let entry = entries.get_view(i)
+            if entry is .Some(e) {
+                if snapshot_skip(e.name) == false && e.kind != .Symlink {
+                    let child = "${dir}/${e.name}"
+                    let target = "${dest}/${e.name}"
+                    let sub: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(child)
+                    if sub is .Some(_) {
+                        let made = try std.sys.Fs.make_dir_all(target)
+                        if made is .Ok(_) {
+                            snapshot_walk(child, target, depth + 1, mut count, mut bytes, mut manifest)
+                        }
+                    } else if path_info(child).kind == "file" {
+                        let remaining = 8388608 - bytes
+                        let limit = if remaining < 262144 { remaining } else { 262144 }
+                        let read = snapshot_read(child, limit)
+                        if read is .Some(data) {
+                            if snapshot_copy(target, data) {
+                                count += 1
+                                bytes += data.len()
+                                manifest.push("${child} ${data.len()}")
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+pub fn take_snapshot(home: str, session: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if home.len() == 0 || cwd.len() == 0 { return "" }
+    ensure_dirs(home)
+    let stamp = now_iso().replace(":", "").replace("-", "")
+    let dest = "${home}/snapshots/${sanitize_session(session)}-${stamp}"
+    let made = try std.sys.Fs.make_dir_all(dest)
+    if made is .Err(_) { return "" }
+    tighten_dir("${home}/snapshots")
+    tighten_dir(dest)
+    let count: u64 = 0
+    let bytes: u64 = 0
+    let manifest: Vec<str> = []
+    snapshot_walk(cwd, dest, 0, mut count, mut bytes, mut manifest)
+    if count == 0 { return "" }
+    append_line("${dest}/MANIFEST.txt", "bloodwall pre-destructive snapshot ${now_iso()} files ${count} bytes ${bytes} (bounded copy, credential names skipped, not a git stash)")
+    let i: u64 = 0
+    while (i < manifest.len()) {
+        let item = manifest.get_view(i)
+        if item is .Some(line) { append_line("${dest}/MANIFEST.txt", line) }
+        i += 1
+    }
+    dest
+}
+
 fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let payload = call.payload
     let home = call.home
@@ -1519,15 +1642,15 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     // 1) credential path / destructive policy
     let decision = bloodwall.policy.allow()
     let input_missing = tool.len() == 0 || input_raw.len() == 0
+    let command: Option<str> = if tool == "Bash" { bloodwall.egress.input_string(input_raw, "command") } else { .None }
     if tool == "Read" {
-        let path = bloodwall.hook.extract_input_string(payload, "file_path")
+        let path = bloodwall.egress.input_string(input_raw, "file_path")
         if path is .Some(p) {
             decision = decide_path_resolved(p, cwd, user_home(), cfg)
         } else {
             input_missing = true
         }
     } else if tool == "Bash" {
-        let command = bloodwall.egress.input_string(input_raw, "command")
         if command is .None {
             input_missing = true
         }
@@ -1564,13 +1687,21 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             decision = outbound
         }
     }
+    if tool == "Bash" && decision.action == bloodwall.policy.ALLOW {
+        if command is .Some(c) {
+            let install_decision = bloodwall.guard2.blood_install_decision(c)
+            if install_decision.action == bloodwall.policy.ASK {
+                decision = install_decision
+            }
+        }
+    }
     if decision.action == bloodwall.policy.DENY {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: tool.clone(), kind: decision.kind.clone(), detail: decision.reason.clone() })
         return .Some(decision_output(decision))
     }
     if input_missing && cfg.fail_closed {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: tool.clone(), kind: "fail-closed", detail: "tool input missing or unclassifiable" })
-        return .Some(fail_closed_deny())
+        return .Some(fail_closed_deny("PreToolUse"))
     }
     // 2) loop guard
     let fp = bloodwall.policy.call_fingerprint(tool, input_raw)
@@ -1583,6 +1714,11 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
         if existing is .Some(text) {
             log_text = text
         }
+    }
+    let trifecta = bloodwall.guard2.trifecta_decision(log_text, tool, input_raw)
+    if trifecta.action == bloodwall.policy.DENY {
+        record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: tool.clone(), kind: trifecta.kind.clone(), detail: trifecta.reason.clone() })
+        return .Some(decision_output(trifecta))
     }
     if cfg.max_identical_calls > 0 &&
         bloodwall.egress.cycle_count(log_text, fp) >= cfg.max_identical_calls {
@@ -1601,7 +1737,7 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
     // in the session cannot be priced by date the USD cap is
     // NOT enforced (spend unknown, not zero) and doctor/report
     // say so. Token cap below is independent. Defer warnings on ASK
-    // so the permission decision reaches the host and both caps still run.
+    // so additionalContext cannot replace a permission decision.
     if cfg.session_cap_usd_micro > 0 {
         let transcript_usd = field_or(payload, "transcript_path", "")
         if transcript_usd.len() > 0 {
@@ -1657,6 +1793,13 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
         }
     }
     append_line(log_path, "call ${fp}")
+    if decision.action == bloodwall.policy.ASK && decision.kind == "destructive" {
+        let snap = take_snapshot(home, session, cwd)
+        if snap.len() > 0 {
+            decision = bloodwall.policy.ask(decision.kind, "${decision.reason} A bounded pre-destructive snapshot was saved to ${snap} (credential names skipped).")
+            record_event(EventRecord { home: home.clone(), session: session.clone(), event: "snapshot", tool: tool.clone(), kind: "pre-destructive", detail: snap })
+        }
+    }
     if decision.action == bloodwall.policy.ASK {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "ask", tool: tool.clone(), kind: decision.kind.clone(), detail: decision.reason.clone() })
         return .Some(decision_output(decision))
@@ -1888,6 +2031,20 @@ fn handle_post(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.C
         let result_hash = bloodwall.policy.fingerprint(response_raw)
         append_line(session_path(home, session), "result ${fp} ${result_hash}")
     }
+    if home.len() > 0 {
+        let processed_peek = bloodwall.hook.process_full(payload, bloodwall.policy.INJECTION_FLAG)
+        let log_now = read_opt(session_path(home, session))
+        let log_text_now = ""
+        if log_now is .Some(t) { log_text_now = t }
+        if bloodwall.guard2.looks_private(tool, input_raw, processed_peek.kinds.len()) &&
+            log_text_now.contains("trifecta private") == false {
+            append_line(session_path(home, session), "trifecta private")
+        }
+        if processed_peek.inject_score >= bloodwall.inject.threshold() &&
+            log_text_now.contains("trifecta untrusted") == false {
+            append_line(session_path(home, session), "trifecta untrusted")
+        }
+    }
     let cfg_post = load_config(home, field_or(payload, "cwd", ""))
     // Reversible dedup (opt-in, default off): plan once, verify
     // candidates against the local store, finish, then store
@@ -1966,7 +2123,7 @@ pub fn handle(raw_payload: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, 
             if event == "PostToolUse" {
                 return .Some(fail_closed_withheld(tool))
             }
-            return .Some(fail_closed_deny())
+            return .Some(fail_closed_deny(event))
         }
         return .None
     }
@@ -1975,17 +2132,27 @@ pub fn handle(raw_payload: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, 
         if event == "PostToolUse" {
             return .Some(fail_closed_withheld(tool))
         }
-        return .Some(fail_closed_deny())
+        return .Some(fail_closed_deny(event))
+    }
+    if event == "UserPromptSubmit" {
+        let prompt_opt = bloodwall.egress.input_string(payload, "prompt")
+        let .Some(prompt) = prompt_opt else { return .None }
+        let decision = bloodwall.guard2.prompt_decision(prompt)
+        if decision.action == bloodwall.policy.DENY {
+            record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: "UserPromptSubmit", kind: decision.kind.clone(), detail: decision.reason.clone() })
+            return .Some("{\"decision\":\"block\",\"reason\":\"${bloodwall.hook.json_escape(decision.reason)}\"}\n")
+        }
+        return .None
     }
     if event == "PreToolUse" {
-        return handle_pre(move HookCall { payload: payload, home: home, session: session, tool: tool })
+        return handle_pre(move HookCall { payload: raw_payload.clone(), home: home, session: session, tool: tool })
     }
     if event == "PostToolUse" {
         return handle_post(move HookCall { payload: payload, home: home, session: session, tool: tool })
     }
     if fc {
         record_event(EventRecord { home: home.clone(), session: session.clone(), event: "deny", tool: tool.clone(), kind: "fail-closed", detail: "unknown hook event blocked" })
-        return .Some(fail_closed_deny())
+        return .Some(fail_closed_deny(event))
     }
     .None
 }
@@ -2011,6 +2178,8 @@ test "reaudit3 payload malformed classification" {
     assert payload_malformed("{broken")
     assert payload_malformed("[1,2]")
     assert payload_malformed("{\"hook_event_name\":\"SomethingElse\"}")
+    assert payload_malformed("{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hello\"}") == false
+    assert payload_malformed("{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":null}")
     assert payload_malformed("{\"tool_name\":\"Bash\"}")
     assert payload_malformed("{\"hook_event_name\":\"PreToolUse\",\"hook_event_name\":\"PreToolUse\"}")
     assert payload_malformed("{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}") == false

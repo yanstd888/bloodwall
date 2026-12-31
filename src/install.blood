@@ -1366,7 +1366,7 @@ pub fn merge_hooks(settings_text: str, command: str) -> Option<str> {
             return .None
         }
     }
-    let events: Vec<str> = ["PreToolUse", "PostToolUse"]
+    let events: Vec<str> = ["PreToolUse", "PostToolUse", "UserPromptSubmit"]
     let i: u64 = 0
     while (i < events.len()) {
         let name = events.get_view(i)
@@ -1381,7 +1381,16 @@ pub fn merge_hooks(settings_text: str, command: str) -> Option<str> {
                 }
             }
             let items = current.items
-            items.push(hook_entry(command))
+            if event_name == "UserPromptSubmit" {
+                // No matcher: prompt events are not tool calls.
+                let inner = v_obj([
+                    Pair { key: "type", value: v_str("command") },
+                    Pair { key: "command", value: v_str(command) },
+                ])
+                items.push(v_obj([Pair { key: "hooks", value: v_arr([inner]) }]))
+            } else {
+                items.push(hook_entry(command))
+            }
             hooks = obj_set(hooks, event_name, v_arr(items))
         }
         i += 1
@@ -1411,7 +1420,7 @@ pub fn remove_hooks(settings_text: str) -> Option<str> {
             return .None
         }
         let hooks = h
-        let events: Vec<str> = ["PreToolUse", "PostToolUse"]
+        let events: Vec<str> = ["PreToolUse", "PostToolUse", "UserPromptSubmit"]
         let i: u64 = 0
         while (i < events.len()) {
             let name = events.get_view(i)
@@ -1434,6 +1443,7 @@ pub fn remove_hooks(settings_text: str) -> Option<str> {
 pub struct HookStatus {
     pub pre: u64
     pub post: u64
+    pub prompt: u64
     pub command: str
     pub command2: str
     pub bad_matcher: bool
@@ -1444,7 +1454,7 @@ pub struct HookStatus {
 }
 
 pub fn hook_status(settings_text: str) -> HookStatus {
-    let status = HookStatus { pre: 0, post: 0, command: "", command2: "", bad_matcher: false, bad_options: false, disabled_all: false, parse_ok: true, duplicate: "" }
+    let status = HookStatus { pre: 0, post: 0, prompt: 0, command: "", command2: "", bad_matcher: false, bad_options: false, disabled_all: false, parse_ok: true, duplicate: "" }
     if settings_text.trim().len() == 0 {
         return status
     }
@@ -1477,6 +1487,12 @@ pub fn hook_status(settings_text: str) -> HookStatus {
             if h.kind != "object" {
                 status.parse_ok = false
                 return status
+            }
+            let prompt_arr = obj_get(h, "UserPromptSubmit")
+            if prompt_arr is .Some(arr) {
+                if arr.kind == "array" {
+                    status.prompt = count_bloodwall_hooks(arr)
+                }
             }
             let pre = obj_get(h, "PreToolUse")
             if pre is .Some(arr) {
