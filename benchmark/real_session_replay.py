@@ -2,14 +2,25 @@
 """Real-session inventory + counterfactual replay (anonymised).
 
 Inventories the local transcript stores of common coding agents and,
-for Claude Code-format sessions, replays each recorded tool output
-through the real `bloodwall hook` PostToolUse path (flag mode) to
-price the counterfactual against no bloodwall.
+for Claude Code, Codex, and OpenCode sessions, replays each recorded
+tool output through the real `bloodwall hook` PostToolUse path (flag
+mode) to price the counterfactual against no bloodwall.
+
+Store locations honour the agents' own overrides:
+$CLAUDE_CONFIG_DIR/projects, $CODEX_HOME/{sessions,
+archived_sessions}, and $XDG_DATA_HOME/opencode (OpenCode keeps
+storage/{session,message,part}/**/*.json and, in newer builds, an
+opencode.db SQLite store; both are read). Other known stores are
+inventoried (counts only) but not replayed: their formats are not
+parsed here, and an unparsed store is never silently counted as
+replayed.
 
 Privacy contract: the output contains aggregates only -- counts,
 byte/char totals, distributions. No transcript content, no file
 paths, no session ids, no project names, no timestamps ever leave
 this script. Run it on your own machine; publish only the JSON.
+For a guided, consent-gated run see
+benchmark/consented_collection_kit.py and benchmark/COLLECTION_KIT.md.
 
 Labels, honestly:
 - inventory counts are MEASURED (files present on this machine);
@@ -24,14 +35,19 @@ Labels, honestly:
   real-model runs with and without bloodwall (spec 24.5).
 - distributions are suppressed below 5 sessions: a per-session
   distribution of 1-4 sessions is not anonymised enough to publish.
+- mock/harness transcripts are not real sessions: a transcript
+  directory inside this repository is refused, and individual
+  files resolving into the repository are excluded and counted.
 
 Usage:
   python3 benchmark/real_session_replay.py [path-to-bloodwall]
       [--transcript-dir DIR] [--out FILE]
 
---transcript-dir replays Claude Code-format .jsonl files from an
-owner-supplied directory instead of the default store (the path is
-never written to the output). Default output:
+--transcript-dir replays owner-supplied transcripts instead of the
+default stores (the path is never written to the output): Claude
+Code / Codex .jsonl files anywhere under DIR, and/or an OpenCode
+store directory (DIR itself, or DIR/opencode, containing storage/
+or opencode.db). Default output:
 benchmark/results-real-sessions.json. Exit 0 even when no eligible
 sessions exist: "0 found" is a result, recorded as a blocker, not
 an error and never rounded up.
@@ -39,6 +55,7 @@ an error and never rounded up.
 import glob
 import json
 import os
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -49,30 +66,55 @@ HOME = os.path.expanduser("~")
 MIN_PUBLISH_SESSIONS = 5
 FLAG_MARKER = "prompt-injection attempt"
 
-# label -> (store dir, session-file glob). Generic product locations;
-# only the label and aggregate counts are ever reported.
-STORES = {
-    "claude-code": (".claude/projects", "*/*.jsonl"),
-    "codex": (".codex/sessions", "**/*.jsonl"),
-    "codex-archived": (".codex/archived_sessions", "**/*.jsonl"),
-    "opencode": (".local/share/opencode", "**/*.jsonl"),
-    "continue": (".continue/sessions", "*.json"),
-    "cline": (".config/Code/User/globalStorage/"
-              "saoudrizwan.claude-dev/tasks", "**/*.json"),
-    "roo-code": (".config/Code/User/globalStorage/"
-                 "rooveterinaryinc.roo-cline/tasks", "**/*.json"),
-    "gemini-cli": (".gemini/tmp", "**/*.json"),
-    "qwen-code": (".qwen/tmp", "**/*.json"),
-    "cursor": (".cursor/projects", "**/*.jsonl"),
-}
+
+def _env_dir(name, fallback):
+    value = os.environ.get(name)
+    return os.path.expanduser(value) if value else fallback
+
+
+def store_dirs():
+    """label -> (store dir, session-file glob), env overrides applied.
+
+    Generic product locations; only the label and aggregate counts
+    are ever reported. OpenCode's glob is its storage session
+    records; its SQLite store is inventoried separately.
+    """
+    claude = _env_dir("CLAUDE_CONFIG_DIR", os.path.join(HOME, ".claude"))
+    codex = _env_dir("CODEX_HOME", os.path.join(HOME, ".codex"))
+    xdg_data = _env_dir("XDG_DATA_HOME",
+                        os.path.join(HOME, ".local", "share"))
+    return {
+        "claude-code": (os.path.join(claude, "projects"), "*/*.jsonl"),
+        "codex": (os.path.join(codex, "sessions"), "**/*.jsonl"),
+        "codex-archived": (os.path.join(codex, "archived_sessions"),
+                           "**/*.jsonl"),
+        "opencode": (os.path.join(xdg_data, "opencode"),
+                     "storage/session/**/*.json"),
+        "continue": (os.path.join(HOME, ".continue", "sessions"),
+                     "*.json"),
+        "cline": (os.path.join(
+            HOME, ".config", "Code", "User", "globalStorage",
+            "saoudrizwan.claude-dev", "tasks"), "**/*.json"),
+        "roo-code": (os.path.join(
+            HOME, ".config", "Code", "User", "globalStorage",
+            "rooveterinaryinc.roo-cline", "tasks"), "**/*.json"),
+        "gemini-cli": (os.path.join(HOME, ".gemini", "tmp"),
+                       "**/*.json"),
+        "qwen-code": (os.path.join(HOME, ".qwen", "tmp"), "**/*.json"),
+        "cursor": (os.path.join(HOME, ".cursor", "projects"),
+                   "**/*.jsonl"),
+    }
+
+
+# Back-compat name: resolved once at import (env of this process).
+STORES = store_dirs()
 CLASSES = ["input", "cache_write_5m", "cache_write_1h",
            "cache_read", "output"]
 
 
 def inventory():
     out = {}
-    for label, (rel, pattern) in STORES.items():
-        store = os.path.join(HOME, rel)
+    for label, (store, pattern) in store_dirs().items():
         files = sorted(glob.glob(os.path.join(store, pattern),
                                   recursive=True))
         entry = {
@@ -83,6 +125,11 @@ def inventory():
         }
         if label == "claude-code":
             entry["projects"] = len({os.path.dirname(f) for f in files})
+        if label == "opencode":
+            db = os.path.join(store, "opencode.db")
+            entry["sqlite_store_present"] = os.path.isfile(db)
+            entry["sqlite_store_bytes"] = (
+                os.path.getsize(db) if os.path.isfile(db) else 0)
         out[label] = entry
     return out
 
@@ -113,8 +160,15 @@ def text_of(content):
     return None
 
 
+def _usage_dict():
+    return {k: 0 for k in ("input_tokens",
+                            "cache_creation_input_tokens",
+                            "cache_read_input_tokens",
+                            "output_tokens")}
+
+
 def parse_session(path):
-    """Return (tool_outputs, usage_totals) from one transcript.
+    """Return (tool_outputs, usage_totals) from one Claude transcript.
 
     tool_outputs: [(tool_name, text, later_assistant_turns)].
     Only structure and lengths are kept by callers; text is used
@@ -123,8 +177,7 @@ def parse_session(path):
     tool_names = {}
     outputs = []          # [name, text, assistant_turns_seen_at_insert]
     assistant_turns = 0
-    usage = {k: 0 for k in ("input_tokens", "cache_creation_input_tokens",
-                             "cache_read_input_tokens", "output_tokens")}
+    usage = _usage_dict()
     usage_seen = False
     usage_ids = set()
     turn_ids = set()
@@ -180,6 +233,303 @@ def parse_session(path):
     return result, (usage if usage_seen else None)
 
 
+def parse_codex_session(path):
+    """Return (tool_outputs, usage_totals) from one Codex rollout.
+
+    Codex records response_item lines: function_call /
+    custom_tool_call (name + call_id), function_call_output /
+    custom_tool_call_output (call_id + output), assistant messages,
+    and event_msg token_count with cumulative usage. Output may be
+    a string or a list of content blocks. Unknown line shapes are
+    skipped, never guessed.
+    """
+    tool_names = {}
+    outputs = []
+    assistant_turns = 0
+    usage = _usage_dict()
+    usage_seen = False
+    with open(path, errors="ignore") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            payload = obj.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            kind = payload.get("type")
+            if obj.get("type") == "event_msg" and kind == "token_count":
+                info = payload.get("info")
+                total = (info.get("total_token_usage")
+                         if isinstance(info, dict) else None)
+                if isinstance(total, dict):
+                    # Cumulative: keep the latest, do not sum.
+                    usage_seen = True
+                    usage["input_tokens"] = total.get("input_tokens", 0) \
+                        if isinstance(total.get("input_tokens"), int) else 0
+                    usage["cache_read_input_tokens"] = \
+                        total.get("cached_input_tokens", 0) \
+                        if isinstance(total.get("cached_input_tokens"),
+                                      int) else 0
+                    usage["output_tokens"] = total.get("output_tokens", 0) \
+                        if isinstance(total.get("output_tokens"), int) else 0
+                continue
+            if obj.get("type") != "response_item":
+                continue
+            if kind in ("function_call", "custom_tool_call"):
+                tool_names[payload.get("call_id")] = \
+                    payload.get("name") or "tool"
+            elif kind in ("function_call_output",
+                          "custom_tool_call_output"):
+                text = text_of(payload.get("output"))
+                if text is None and isinstance(payload.get("output"), list):
+                    parts = [b.get("text") for b in payload["output"]
+                             if isinstance(b, dict)
+                             and isinstance(b.get("text"), str)]
+                    text = "\n".join(parts) if parts else None
+                if text is not None:
+                    outputs.append([
+                        tool_names.get(payload.get("call_id"), "tool"),
+                        text, assistant_turns])
+            elif kind == "message" and payload.get("role") == "assistant":
+                assistant_turns += 1
+    result = [(name, text, assistant_turns - seen)
+              for name, text, seen in outputs]
+    return result, (usage if usage_seen else None)
+
+
+def _opencode_sessions_from_records(sessions, messages, parts):
+    """Assemble sessions from OpenCode session/message/part records.
+
+    sessions: iterable of session ids. messages: {id: record} with
+    sessionID/role/time/tokens. parts: iterable of part records
+    with messageID/type/tool/state. Ids are used only to join
+    records on this machine; they never reach the output.
+    """
+    by_session = {sid: [] for sid in sessions}
+    for msg in messages.values():
+        if msg.get("sessionID") in by_session:
+            by_session[msg["sessionID"]].append(msg)
+    result = []
+    for sid in sessions:
+        msgs = sorted(
+            by_session.get(sid, []),
+            key=lambda m: ((m.get("time") or {}).get("created") or 0,
+                           str(m.get("id") or "")))
+        assistant_ids = [m.get("id") for m in msgs
+                         if m.get("role") == "assistant"]
+        assistant_index = {mid: i for i, mid in enumerate(assistant_ids)}
+        usage = _usage_dict()
+        usage_seen = False
+        for msg in msgs:
+            tokens = msg.get("tokens")
+            if msg.get("role") == "assistant" and isinstance(tokens, dict):
+                usage_seen = True
+                cache = tokens.get("cache") or {}
+                for key, value in (
+                        ("input_tokens", tokens.get("input")),
+                        ("output_tokens", tokens.get("output")),
+                        ("cache_read_input_tokens", cache.get("read")),
+                        ("cache_creation_input_tokens", cache.get("write"))):
+                    if isinstance(value, int):
+                        usage[key] += value
+        outputs = []
+        for part in parts:
+            if part.get("type") != "tool":
+                continue
+            msg = messages.get(part.get("messageID"))
+            if not msg or msg.get("sessionID") != sid:
+                continue
+            state = part.get("state") or {}
+            text = state.get("output")
+            if not isinstance(text, str):
+                continue
+            seen = assistant_index.get(msg.get("id"),
+                                       len(assistant_ids))
+            outputs.append((part.get("tool") or "tool", text,
+                            len(assistant_ids) - seen))
+        result.append((outputs, usage if usage_seen else None))
+    return result
+
+
+def _load_json_records(pattern):
+    records = {}
+    for path in sorted(glob.glob(pattern, recursive=True)):
+        try:
+            with open(path, errors="ignore") as fh:
+                record = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(record, dict) and isinstance(record.get("id"), str):
+            records[record["id"]] = record
+    return records
+
+
+def parse_opencode_store(store):
+    """Return [(tool_outputs, usage), ...] for one OpenCode store.
+
+    Reads storage/{session,message,part}/**/*.json when present,
+    else opencode.db (session/message/part tables with a JSON
+    `data` column). An unrecognised database schema yields no
+    sessions rather than a guess; the store is still inventoried.
+    The database is opened read-only.
+    """
+    storage = os.path.join(store, "storage")
+    if os.path.isdir(storage):
+        sessions = _load_json_records(
+            os.path.join(storage, "session", "**", "*.json"))
+        if sessions:
+            messages = _load_json_records(
+                os.path.join(storage, "message", "**", "*.json"))
+            parts = list(_load_json_records(
+                os.path.join(storage, "part", "**", "*.json")).values())
+            return _opencode_sessions_from_records(
+                list(sessions), messages, parts)
+    db = os.path.join(store, "opencode.db")
+    if not os.path.isfile(db):
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"session", "message", "part"} <= tables:
+                return []
+
+            def rows(table):
+                records = {}
+                for (data,) in conn.execute(
+                        f"SELECT data FROM {table}"):  # fixed names
+                    try:
+                        record = json.loads(data)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    if (isinstance(record, dict)
+                            and isinstance(record.get("id"), str)):
+                        records[record["id"]] = record
+                return records
+
+            sessions = rows("session")
+            messages = rows("message")
+            parts = list(rows("part").values())
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    return _opencode_sessions_from_records(list(sessions), messages, parts)
+
+
+def _inside_repo(path):
+    real = os.path.realpath(path)
+    return os.path.commonpath([real, REPO]) == REPO
+
+
+def _sniff_jsonl_format(path):
+    """'claude-code', 'codex', or None, from line structure only."""
+    try:
+        with open(path, errors="ignore") as fh:
+            for _ in range(50):
+                line = fh.readline()
+                if not line:
+                    break
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if isinstance(obj.get("message"), dict) and \
+                        obj["message"].get("role") in ("user", "assistant"):
+                    return "claude-code"
+                if obj.get("type") in ("response_item", "event_msg",
+                                       "session_meta", "turn_context"):
+                    return "codex"
+    except OSError:
+        return None
+    return None
+
+
+def discover_sessions(transcript_dir=None):
+    """Return (sessions_by_format, excluded_mock_files).
+
+    sessions_by_format: {format: [(tool_outputs, usage), ...]} for
+    claude-code / codex / opencode. With no transcript_dir the
+    default stores are used; with one, .jsonl files under it are
+    sniffed per file and an OpenCode store is recognised at DIR or
+    DIR/opencode. Files resolving into this repository (mock /
+    harness transcripts) are excluded and counted.
+    """
+    by_format = {"claude-code": [], "codex": [], "opencode": []}
+    excluded = 0
+    if transcript_dir:
+        if _inside_repo(transcript_dir):
+            raise ValueError(
+                "transcript dir inside the repository refused: "
+                "mock/harness transcripts are not real sessions")
+        files = sorted(glob.glob(
+            os.path.join(transcript_dir, "**", "*.jsonl"),
+            recursive=True))
+        for path in files:
+            if _inside_repo(path):
+                excluded += 1
+                continue
+            fmt = _sniff_jsonl_format(path)
+            if fmt == "claude-code":
+                by_format[fmt].append(parse_session(path))
+            elif fmt == "codex":
+                by_format[fmt].append(parse_codex_session(path))
+        for candidate in (transcript_dir,
+                          os.path.join(transcript_dir, "opencode")):
+            if os.path.isdir(os.path.join(candidate, "storage")) or \
+                    os.path.isfile(os.path.join(candidate,
+                                                 "opencode.db")):
+                if _inside_repo(candidate):
+                    excluded += 1
+                else:
+                    by_format["opencode"].extend(
+                        parse_opencode_store(candidate))
+                break
+        return by_format, excluded
+    stores = store_dirs()
+    for label, parser in (("claude-code", parse_session),
+                          ("codex", parse_codex_session),
+                          ("codex-archived", parse_codex_session)):
+        store, pattern = stores[label]
+        fmt = "claude-code" if label == "claude-code" else "codex"
+        for path in sorted(glob.glob(os.path.join(store, pattern),
+                                     recursive=True)):
+            if _inside_repo(path):
+                excluded += 1
+                continue
+            by_format[fmt].append(parser(path))
+    opencode_store = stores["opencode"][0]
+    if not _inside_repo(opencode_store):
+        by_format["opencode"].extend(parse_opencode_store(opencode_store))
+    return by_format, excluded
+
+
+# Tool-name aliases across agents, mapped to the Claude Code shape
+# names payload_for reconstructs. Unknown tools keep their name and
+# replay as a bare string, counted as-is.
+TOOL_ALIASES = {
+    "bash": "Bash", "shell": "Bash", "exec_command": "Bash",
+    "read": "Read", "grep": "Grep", "webfetch": "WebFetch",
+    "web_fetch": "WebFetch",
+}
+
+
+def canonical_tool(tool):
+    if tool in ("Bash", "Read", "Grep", "WebFetch") \
+            or tool.startswith("mcp__"):
+        return tool
+    return TOOL_ALIASES.get(tool.lower(), tool)
+
+
 def payload_for(tool, text):
     """Reconstruct the tool_response shape the hook saw live.
 
@@ -188,6 +538,7 @@ def payload_for(tool, text):
     string, which the hook may pass through untouched -- counted
     as-is, never assumed redacted.
     """
+    tool = canonical_tool(tool)
     if tool == "Bash":
         return {"stdout": text, "stderr": "", "interrupted": False,
                 "isImage": False}
@@ -218,7 +569,8 @@ def string_chars(value):
 
 
 def run_hook(binary, home, cwd, tool, response):
-    payload = {"hook_event_name": "PostToolUse", "tool_name": tool,
+    payload = {"hook_event_name": "PostToolUse",
+               "tool_name": canonical_tool(tool),
                "session_id": "real-session-replay", "cwd": cwd,
                "tool_input": {}, "tool_response": response}
     env = dict(os.environ, BLOODWALL_HOME=home)
@@ -254,6 +606,7 @@ def distribution(values):
     if not values:
         return None
     s = sorted(values)
+
     def pct(p):
         return s[min(len(s) - 1, int(p * len(s)))]
     return {"n": len(s), "min": s[0], "p10": pct(0.10),
@@ -264,7 +617,8 @@ def distribution(values):
             "sessions_unchanged": sum(1 for v in s if v == 0)}
 
 
-def replay(binary, files, prices):
+def replay_sessions(binary, sessions, prices):
+    """Replay parsed sessions: [(tool_outputs, usage), ...]."""
     per_session = {p: [] for p in ("no-cache", "cache-5m", "cache-1h")}
     agg = {"sessions": 0, "sessions_with_tool_outputs": 0,
            "tool_outputs": 0, "raw_chars": 0, "updated_chars": 0,
@@ -275,8 +629,7 @@ def replay(binary, files, prices):
     with tempfile.TemporaryDirectory() as tmp:
         home = os.path.join(tmp, "home")
         os.makedirs(home)
-        for path in files:
-            outputs, usage = parse_session(path)
+        for outputs, usage in sessions:
             agg["sessions"] += 1
             if usage is not None:
                 usage_sum = usage if usage_sum is None else {
@@ -327,6 +680,12 @@ def replay(binary, files, prices):
     return agg
 
 
+def replay(binary, files, prices):
+    """Back-compat wrapper: replay Claude-format files by path."""
+    return replay_sessions(binary, [parse_session(f) for f in files],
+                           prices)
+
+
 def main(argv):
     binary = os.path.abspath("./bloodwall")
     transcript_dir = None
@@ -336,24 +695,28 @@ def main(argv):
     while args:
         a = args.pop(0)
         if a == "--transcript-dir":
+            if not args:
+                print("--transcript-dir needs a value", file=sys.stderr)
+                return 2
             transcript_dir = args.pop(0)
         elif a == "--out":
+            if not args:
+                print("--out needs a value", file=sys.stderr)
+                return 2
             out_path = args.pop(0)
         else:
             binary = os.path.abspath(a)
     prices = parse_prices(os.path.join(REPO, "benchmark",
                                        "prices.fixture.toml"))
     inv = inventory()
-    if transcript_dir:
-        files = sorted(glob.glob(os.path.join(transcript_dir,
-                                              "**", "*.jsonl"),
-                                 recursive=True))
-        source = "owner-supplied-dir"
-    else:
-        store = os.path.join(HOME, STORES["claude-code"][0])
-        files = sorted(glob.glob(os.path.join(
-            store, STORES["claude-code"][1])))
-        source = "claude-code-store"
+    try:
+        by_format, excluded_mock = discover_sessions(transcript_dir)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    sessions = [s for fmt in ("claude-code", "codex", "opencode")
+                for s in by_format[fmt]]
+    source = "owner-supplied-dir" if transcript_dir else "default-stores"
     result = {
         "benchmark": "real-session inventory + replay (anonymised)",
         "labels": {
@@ -365,11 +728,15 @@ def main(argv):
         },
         "replay_source": source,
         "inventory_by_store": inv,
-        "eligible_claude_format_sessions": len(files),
+        "eligible_sessions_by_format": {
+            fmt: len(by_format[fmt]) for fmt in by_format},
+        "eligible_sessions": len(sessions),
+        "eligible_claude_format_sessions": len(by_format["claude-code"]),
+        "excluded_mock_files": excluded_mock,
         "prices_source": "benchmark/prices.fixture.toml (illustrative)",
     }
-    if files:
-        agg = replay(binary, files, prices)
+    if sessions:
+        agg = replay_sessions(binary, sessions, prices)
         result["replay"] = agg
         result["task_success_proxy"] = {
             "label": "proxy, not task success",
@@ -389,16 +756,21 @@ def main(argv):
             "no eligible real sessions on this machine: "
             f"{total_files} session files across "
             f"{len(inv)} known local transcript stores, "
-            "0 in the Claude Code store. Cost delta and task "
-            "success on real sessions remain unmeasured; synthetic "
-            "Q3 / mock Q4 numbers must not be quoted as real-session "
-            "results. Unblock: run this script where consented, "
-            "anonymised real sessions exist.")
+            "0 replayable Claude Code / Codex / OpenCode sessions "
+            "(env overrides $CLAUDE_CONFIG_DIR, $CODEX_HOME, "
+            "$XDG_DATA_HOME honoured; mock/harness transcripts "
+            "excluded). Cost delta and task success on real "
+            "sessions remain unmeasured; synthetic Q3 / mock Q4 "
+            "numbers must not be quoted as real-session results. "
+            "Unblock: run benchmark/consented_collection_kit.py "
+            "where consented real sessions exist (see "
+            "benchmark/COLLECTION_KIT.md).")
     with open(out_path, "w") as fh:
         json.dump(result, fh, indent=2)
         fh.write("\n")
     print(json.dumps({k: result[k] for k in
-                      ("eligible_claude_format_sessions", "blocker")},
+                      ("eligible_sessions",
+                       "eligible_sessions_by_format", "blocker")},
                      indent=2))
     return 0
 
