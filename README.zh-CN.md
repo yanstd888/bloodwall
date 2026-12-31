@@ -1,312 +1,274 @@
 ![bloodwall](assets/banner.png)
 
-[English](README.md) | [Bahasa Indonesia](README.id.md) | [हिन्दी](README.hi.md) | **简体中文** | [Português](README.pt-BR.md) | [日本語](README.ja.md)
+[🇬🇧 English](README.md) | [🇮🇩 Bahasa Indonesia](README.id.md) | [🇮🇳 हिन्दी](README.hi.md) | **🇨🇳 简体中文** | [🇧🇷 Português](README.pt-BR.md) | [🇯🇵 日本語](README.ja.md) | [🇪🇸 Español](README.es.md) | [🇫🇷 Français](README.fr.md) | [🇩🇪 Deutsch](README.de.md) | [🇷🇺 Русский](README.ru.md) | [🇰🇷 한국어](README.ko.md) | [🇸🇦 العربية](README.ar.md) | [🇧🇩 বাংলা](README.bn.md) | [🇵🇰 اردو](README.ur.md) | [🇹🇷 Türkçe](README.tr.md) | [🇻🇳 Tiếng Việt](README.vi.md) | [🇮🇹 Italiano](README.it.md) | [🇺🇦 Українська](README.uk.md) | [🇵🇱 Polski](README.pl.md) | [🇳🇱 Nederlands](README.nl.md)
 
 # bloodwall
 
 [![Release](https://img.shields.io/github/v/release/yanstd888/bloodwall)](https://github.com/yanstd888/bloodwall/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE) [![CI](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/ci.yml) [![Harness](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml/badge.svg)](https://github.com/yanstd888/bloodwall/actions/workflows/harness.yml)
 
-网站：[yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
+Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 
-**bloodwall 是面向 Claude Code hooks 的 agent security firewall（智能体安全防火墙）**——
-位于你的 coding agent 与模型之间的防火墙。它使用
-[Blood programming language](https://github.com/anomalyco/blood) 编写，
-将 secret redaction、credential guard、MCP security
-scanning 和 token cost guard 结合在一个本地 binary 中。
+**bloodwall 是面向 Claude Code hook 的 agent 安全防火墙**——位于你的
+coding agent 与模型之间的防火墙。它用
+[Blood 编程语言](https://github.com/anomalyco/blood)编写，将 secret
+脱敏、credential 守卫、MCP 安全扫描和 token 成本守卫合在一个本地
+binary 中。
 
-bloodwall 是一个本地的、单 binary 的 coding agent hook。Tool output
-中的 secrets 会在模型读取之前被 redacted，credential
-files 会在 tool 打开它们之前被拒绝，失控的 loops 和
-session token 花费会得到一道刹车，而 MCP servers 和 skills 会在你
-安装之前被扫描并 hash-pinned。没有账号，没有
-telemetry，而且这个 build 完全不发起任何 network calls。
+工具输出中的 secret 在模型读取前被脱敏，credential 文件在工具打开前
+被拒绝，失控循环和会话 token 支出被刹住，MCP server 与 skill 在安装
+前被扫描并 hash-pin。无账号、无遥测，此 build 完全不发起网络调用。
 
-> 状态：**v0.3.1，四个平台。** 一个小版本：
-> 经过验证的 install scripts、release provenance
-> attestation、一个 demo GIF，以及每周在 CI 中运行的
-> Claude Code harness；这些都建立在 v0.3.0 中交付的五轮 re-audit
-> repetitions 之上（报告为 `REAUDIT-1.md`
-> 到 `REAUDIT-5.md`）。`bloodwall version` 报告
-> `0.3.1`。Linux x86_64 已通过
-> 真实的 Claude Code 2.1.358 加一个本地 mock Anthropic
-> server 验证。Linux arm64、macOS arm64 和 Windows x86_64 在 CI 中
-> build、test 和 smoke-run 均为 green，release binaries 就是
-> 那些 CI artifacts。Blood 在 upstream 将 Windows target
-> 称为 experimental。从 source build 需要 Blood
-> 0.0.28 和 Clang 16+。
+**Claude Code 优先，OpenCode 与 Codex 通过 adapter。** Hook 契约已在
+Claude Code 上验证；OpenCode（`adapters/opencode/`）与 Codex
+（`adapters/codex/`）运行同一引擎，各自用本地 mock provider 对真实
+runtime 验证。Cursor adapter（`adapters/cursor/`）仍是原型，仅
+mock 验证，尚未对真实 Cursor 安装验证。其他 agent 暂不支持。
 
-## 目录
+> 状态：**v0.3.4，2026-12-29 发布。** Codex adapter、可逆 dedup
+> （opt-in，默认关闭）以及 shell/scan 加固，基于 v0.3.3。由 162 个
+> package tests 覆盖。`bloodwall version` 报告 `0.3.4`。从源码构建
+> 需要 Blood 0.0.28 与 Clang 16+。
 
-- [看它如何工作](#see-it-work)
-- [安装](#install)
-- [它做什么](#what-it-does-secret-redaction-credential-guard-mcp-scan)
-- [它如何工作](#how-the-claude-code-hook-firewall-works)
-- [诚实的局限性](#honest-limitations-prompt-injection-budget-latency)
-- [配置预设](#setup-presets)
-- [FAQ](#faq)
-- [贡献](#contributing)
+| 平台 | 验证 |
+|---|---|
+| Linux x86_64 | 真实 Claude Code 2.1.358 对本地 mock Anthropic server |
+| Linux arm64 | CI 中 build、test、smoke-run 全绿 |
+| macOS arm64 | CI 中 build、test、smoke-run 全绿 |
+| Windows x86_64 | CI 中 build、test、smoke-run 全绿（Blood 在上游称 Windows target 为实验性） |
 
-<a id="see-it-work"></a>
+发布 binary 即这些 CI 产物。
 
-## 看它如何工作
+## Install
 
-![bloodwall demo](assets/demo.gif)
-
-`./demo.sh` 会在几秒钟内用 synthetic fixtures 运行整个流程
-（POSIX shell；在 Windows 上，改为将下面的示例 pipe 到
-`bloodwall.exe hook`）。核心时刻如下：
-
-```text
-$ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY: Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
-{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: generic-secret. ...","updatedToolOutput":{"stdout":"API_KEY: [bloodwall: redacted generic-secret] done", ...}}}
-```
-
-这种 replacement 就是全部诀窍，它也是约束所在：shape 必须与
-agent runtime 发送的内容相匹配，结构上要 byte for byte 一致，否则 Claude Code
-会忽略它，模型就会读到原文；这就是为什么每一种受支持的 shape 都有一个
-记录下来的真实 payload 作为依据，而不仅仅是 documentation，也是为什么未知的 plain shapes 会以 shape-preserving 的方式被 redacted，而只有
-bloodwall 无法安全重写的 shapes（image payloads）才会
-pass through；oversized payloads 会被 withheld，而不是被放行。
-
-<a id="install"></a>
-
-## 安装
-
-Linux/macOS，一行命令。该 script 会下载适合你的平台的 release
-binary，用 release 的
-`SHA256SUMS.txt` 对它进行验证（不匹配则什么都不安装），并将它
-放入 `~/.local/bin/bloodwall`。在将它 pipe 到
-shell 之前先阅读它；这个建议适用于每一个 installer，包括这一个。它以
-`install.sh` 的形式位于这个 repo 中，
-pinned-version 形式是 `sh install.sh v0.3.1`。加上 `--init`，
-如果你还想让它 merge hooks 并运行 `doctor`。
+Linux/macOS，一行命令。脚本下载你平台的发布 binary，用发布的
+`SHA256SUMS.txt` 验证（checksum 不符则什么都不安装），并放到
+`~/.local/bin/bloodwall`。把它 pipe 进 shell 前先读一遍；这条建议适
+用于所有 installer，包括这个。脚本在本仓库中为 `install.sh`，锁定版
+本形式为 `sh install.sh v0.3.4`。升级时重跑 installer；binary 原地
+替换，hook 与 config 不受影响。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
+bloodwall init    # 将 hook 合并进 Claude Code settings，带备份
+bloodwall doctor  # 检查一切是否接好（也会清理过期 state）
 ```
 
-Windows（PowerShell）：这个 repo 中的 `install.ps1` 会做
-同样的事，将它安装到 `%LOCALAPPDATA%\Programs\bloodwall`，并先做 checksum。
-下载它，阅读它，然后运行 `.\install.ps1`。
+Windows（PowerShell）：本仓库的 `install.ps1` 做同样的事，安装到
+`%LOCALAPPDATA%\Programs\bloodwall`，先校验 checksum。下载、阅读，
+然后运行 `.\install.ps1`。
 
-更喜欢手动操作？从 release page 下载适合你的
-平台的 binary（`linux-x86_64`、
-`linux-arm64`、`macos-arm64` 或 `windows-x86_64.exe`）以及
-`SHA256SUMS.txt`。验证你下载的那一个文件。从 v0.3.1 起的 releases
-还为每个 binary 附带 GitHub
-build-provenance attestation；如果安装了 GitHub
-CLI，在运行该文件之前先检查它是在哪里 build 的：
+手动安装：从发布页下载你平台的 binary（`linux-x86_64`、
+`linux-arm64`、`macos-arm64` 或 `windows-x86_64.exe`）加
+`SHA256SUMS.txt`，验证你下载的那个文件。自 v0.3.1 起的发布还为每个
+binary 附带 GitHub build-provenance attestation；装有 GitHub CLI
+时，可在运行前检查文件是在哪里构建的：
 
 ```sh
-gh attestation verify bloodwall-v0.3.1-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
-然后将它移到你的 `PATH` 上，使用普通名称
-`bloodwall`（这样 `init` 会在你的 hook
-settings 中记录那个稳定的名称，而不是带版本号的下载文件名），然后安装
-hook。
+然后把它以普通名字 `bloodwall` 放到 `PATH` 上（这样 `init` 在 hook
+settings 中记录的是这个稳定名字，而不是带版本的文件名），再用
+`bloodwall init` 与 `bloodwall doctor` 安装 hook。
 
-Linux：
+`init` 是幂等的，不动你的其他 hook，遇到无效 JSON settings 会拒绝
+而不是覆盖。`bloodwall init --remove` 只卸载 bloodwall 的条目。从源
+码构建：`blood test && BLOOD_CPU=generic blood build -o bloodwall`。
 
-```sh
-grep 'bloodwall-v0.3.1-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.1-linux-x86_64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-linux-x86_64 ~/.local/bin/bloodwall
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
-```
+## 功能：secret 脱敏、credential 守卫、MCP 扫描
 
-macOS（同样的流程，用 `shasum` 代替 `sha256sum`）：
-
-```sh
-grep 'bloodwall-v0.3.1-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.1-macos-arm64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-macos-arm64 ~/.local/bin/bloodwall
-bloodwall init && bloodwall doctor
-```
-
-Windows（PowerShell；将打印出的 hash 与
-`bloodwall-v0.3.1-windows-x86_64.exe` 那一行（在 `SHA256SUMS.txt` 中）进行比较，
-然后将文件重命名为 `bloodwall.exe`，放在你的
-`PATH` 上的一个文件夹中）：
-
-```powershell
-(Get-FileHash .\bloodwall-v0.3.1-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.1-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
-bloodwall init; bloodwall doctor
-```
-
-如果 `~/.local/bin`（或你的 Windows 文件夹）还不在 `PATH`
-上，先将它加上，或者用重命名后的 binary 的完整路径运行 `init`。
-
-所有 builds 都使用 generic CPU floor，因此较旧的 x86_64 和 arm64
-机器不会被 AVX2 或 Graviton2 要求拒之门外。
-Windows 会处理 `%USERPROFILE%` home resolution、backslash
-credential paths 和 `bloodwall.exe` hook entries。
-
-`init` 是 idempotent 的，不会动你的其他 hooks，并且会拒绝
-invalid JSON settings，而不是覆盖它们。
-`bloodwall init --remove` 只卸载 bloodwall 的 entries。
-从 source build：`blood test && BLOOD_CPU=generic blood build -o bloodwall`
-（release binaries 使用的 generic CPU floor；没有它，
-build 可能会要求比你复制到的机器更新的 CPU）。
-
-<a id="what-it-does-secret-redaction-credential-guard-mcp-scan"></a>
-
-## 它做什么：secret redaction、credential guard、MCP scan
-
-**Redaction。** Ruleset v1 覆盖 AI-provider keys（Anthropic、
-OpenAI、OpenRouter、Groq、Google、Hugging Face、xAI、Replicate、
-Fireworks）、dev/infra tokens（GitHub、GitLab、npm、PyPI、AWS、
+**脱敏。** Ruleset v1 覆盖 AI provider key（Anthropic、OpenAI、
+OpenRouter、Groq、Google、Hugging Face、xAI、Replicate、
+Fireworks）、dev/infra token（GitHub、GitLab、npm、PyPI、AWS、
 Stripe、Slack、SendGrid、Twilio、Telegram、Shopify、DigitalOcean、
-webhook secrets），以及结构性情况：private-key blocks、JWTs、
-connection-string passwords、bearer headers、high-entropy env
-assignments。Publishable keys 和像 `hf_model_name` 这样的 identifiers
-不会被动。在 frozen synthetic corpus 上，recall 是
-35/35（跨 tiers），有 0 false positives（每 10k clean lines）；
-见 [BENCHMARK.md](BENCHMARK.md)，了解这能证明什么、不能证明什么。
+webhook secret），以及结构性情形：private-key 块、JWT、连接字符串
+密码、bearer header、高熵 env 赋值。Publishable key 和
+`hf_model_name` 之类的 identifier 不动。在冻结的合成 corpus 上，各
+tier recall 为 35/35，每 10k 干净行 0 个 false positive；该结论的边
+界见 [BENCHMARK.md](BENCHMARK.md)。
 
-**执行前防护。** 读取 `.env*`（`.env.example` 除外）、
-`~/.ssh/`、`~/.aws/credentials`、`*.pem`、`id_*`
-或已知的 token stores，会通过 Read tool 和
-明显的 shell reads 两条路径被拒绝。Destructive commands 会先询问：在 build directories
-之外 recursive
-delete、`git reset --hard`、
-`git push --force`（不是 `--force-with-lease`）、recursive
-`chmod 777`、destructive SQL、将下载内容 pipe 到 shell。一个
-bloodwall 无法有把握地 tokenize 的 command 会先询问，而不是在
-无人看见的情况下运行。同一个 tool 以相同 arguments 运行超过 4 次、
-且 result 没有变化，会被作为 loop 停止。一个可选的、以
-measured tokens 计的 budget
-cap 会在 80% 时警告，并在超过你的 cap 后拒绝；默认
-不设置任何 cap。
+**执行前守卫。** 读取 `.env*`（`.env.example` 除外）、`~/.ssh/`、
+`~/.aws/credentials`、`*.pem`、`id_*` 或已知 token store，会通过
+Read 工具和明显的 shell 读取被拒绝。破坏性命令先询问：build 目录外
+的递归删除、`git reset --hard`、`git push --force`（不是
+`--force-with-lease`）、递归 `chmod 777`、破坏性 SQL、把下载 pipe
+进 shell。无法有把握 tokenize 的命令会询问，而不是悄悄运行。同一工
+具相同参数、结果不变超过 4 次，会作为循环被停止。可选 budget 上限
+——以实测 token 计，或按你自己带日期的 `prices.toml` 费率以 USD 计
+——在 80% 时警告，超过上限则拒绝；默认不设上限。
 
-**扫描与报告。** `bloodwall scan` 会在安装之前检查 MCP configs、
-`SKILL.md`、`AGENTS.md` 和 agent settings：
-embedded secrets（kind 和 location，绝不显示 value）、
-instruction-override text、credential requests、可能的
-exfiltration、download-to-shell、hidden zero-width instructions、
-broad permissions、没有 visible auth 的 remote MCP。Clean items
-会被 hash-pinned；之后 description 发生变化是一个 high
-`pin-changed` finding，而 `--accept-pins` 是
-批准它的唯一方式。Retargeting 一个 pinned symlink 也算在内。
-`bloodwall report` 会从 Claude Code transcripts 中汇总每个
-model 和 cache class 的 measured tokens，外加
-guard-event counts。Cost 只会来自你提供的带日期的 price table；
-否则 report 显示 tokens，并明确说明这一点。
+**扫描与报告。** `bloodwall scan` 在安装前检查 MCP config、
+`SKILL.md`、`AGENTS.md` 和 agent settings：内嵌 secret（只报类型和
+位置，永不报值）、instruction-override 文本、credential 索取、疑似外
+泄、download-to-shell、隐藏的 zero-width 指令、过宽权限、无可见
+auth 的远程 MCP。干净项被 hash-pin；之后描述变更是高等级
+`pin-changed` 发现，`--accept-pins` 是批准它的唯一方式。
+`bloodwall report` 从 Claude Code transcript 按模型与 cache 类别汇
+总实测 token，并加上 guard-event 计数。成本只来自你提供的带日期价
+格表（`~/.bloodwall/prices.toml`）；否则报告只显示 token 并明说。
 
-<a id="how-the-claude-code-hook-firewall-works"></a>
+**可逆 dedup（opt-in，默认关闭）。** 在你自己的 config
+（`~/.bloodwall/config.toml`）的 `[hook]` 下设置
+`dedup_mode = "on"`。工具输出中的大块——至少 1024 字节、空行分隔的
+段落——第一次完整通过，其脱敏文本按 hash 存到本地
+`~/.bloodwall/dedup/`。之后相同的块被替换为短 hash 引用，
+`bloodwall recall <hash>` 精确打印脱敏原文。只存脱敏文本，所以
+recall 无法复活 secret；被标记为疑似 injection 的输出永不 dedup；
+项目 `.bloodwall.toml` 既不能启用也不能禁用它。节省集中在段落大而
+稳定的重复型工作上，所以 dedup 默认关闭；不声称真实会话的节省百分
+比（合成 corpus 数字见 [BENCHMARK.md](BENCHMARK.md)）。
 
-## Claude Code hook firewall 如何工作
+**UNRELEASED——在 `main` 上，尚未进入 v0.3.4。** 以下内容不属于
+v0.3.4 发布，仅存在于 `main` 分支：
 
-bloodwall 是一个 hook，而不是一个 proxy。Claude Code 会在每个 tool
-之前和之后调用它；它以一个 decision 或一个 same-shape
-replacement 作答。默认情况下，它对任何 clean、malformed 或 unknown 的内容
-都会 fail open（exit 0，没有 output），但有两个刻意的
-例外：超过 64 MiB 的 payloads 会被 withheld，而不是
-未经扫描就放行；opt-in 的 `fail_closed = true` config 会让
-malformed payloads 被 block，而不是 pass。Blood 是 pre-alpha 的，其 TLS 和
-crypto 未经审计，因此 bloodwall 从不 terminate TLS，也从不
-持有你的 API keys。Gateway routing 属于像
-[9RouterX](https://github.com/yanstd888/9routerx) 这样的 local gateway；
-bloodwall 守护模型读取什么，以及接下来什么可以运行。
-State 位于 `~/.bloodwall/`（config、不含
-secrets 的 `events.jsonl`、`pins.json`）；`BLOODWALL_HOME` 可以 override 它。
+- Outbound secret guard：把字面 secret 写进文件
+  （Write/Edit/apply_patch）被拒绝，通过网络命令
+  （curl/wget/ssh/rsync 等）发送被拒绝，WebFetch/MCP 参数中的
+  secret 先询问。Env-var 引用和占位符放行；写 `.env` 这类
+  credential 文件仍只询问。
+- 循环检测也捕捉 A-B-A-B 振荡，不只是相同重复。
+- `bloodwall explain -- rm -rf src` 打印决定、规则类型和更安全的
+  替代方案，不执行任何东西。
+- `bloodwall verify` 用同样的决定运行内置 guard corpus（20 个攻
+  击 + 干净用例）。
+- Blood 包扫描审计（`package.blood` / `workspace.blood` /
+  `.blood` 源码：缺失 `caps`、过宽的 Net/Process/Db caps 与
+  Grants、未 pin 或 branch-pin 的 Git 依赖、
+  `allow_ffi`/`allow_callbacks`、未审计的 crypto/TLS 依赖、未 pin
+  的 toolchain、源码中的 `std.Unsafe`/FFI）。
+- `bloodwall scan --cap-diff OLD NEW` 列出 manifest 更新新增的
+  capability。
+- `blood pkg add` 与 `blood toolchain install` 先询问，因为 Blood
+  没有中央 registry。
+- `doctor` 检查 manifest 的 toolchain pin（不执行 binary）。
+- MCP 扫描还会拼接 tool 描述，捕捉拆分在多条描述中的指令短语
+  （split-payload）。
+- Lethal-trifecta：会话既读过私有数据、又收到被标记 injection 的
+  内容后，outbound 调用（WebFetch、MCP、网络命令）被拒绝。
+- 破坏性命令的 ask 之前，先把受限的 worktree snapshot 存到
+  `~/.bloodwall/snapshots/`（深度 2、最多 200 个文件、最多
+  8 MiB、跳过 credential 名字；是文件拷贝，不是 git stash）。
+- UserPromptSubmit hook 在粘贴的字面 secret 进入 transcript 前将其
+  阻断（只报告 secret 类型，永不报告值）。
 
-<a id="honest-limitations-prompt-injection-budget-latency"></a>
+与 destructive_command_guard、Guardrails AI、caveman、headroom 的
+对比——包括它们更强之处——见 [COMPARISON.md](COMPARISON.md)。
 
-## 诚实的局限性（prompt injection、budget、latency）
+## Claude Code hook 防火墙如何工作
 
-- 来自失败的 tool call 的 output 无法通过
-  hook 重写。那里的主要防线是 PreToolUse blocking。
-- Injection detection 是 heuristic 的，hook quarantine 还没有
-  build。这里没有任何东西能 block 每一次 injection。
-- SUPERTOKEN `st-` keys 还没有 dedicated pattern：
-  确切的 key shape 未经验证，因此不会去猜。一个裸的
-  `st-...` token 在 output 中会 pass through；一个位于
-  credential-looking assignment 中的（`SUPERTOKEN_API_KEY=st-...`）
-  仍会被 generic-secret rule 捕获。
-- Budget cap 计算的是 measured tokens，而不是 dollars。不会
-  编造 price table，也不会声称任何 savings percentage；
-  cost-delta 和 task-success benchmarks 还没有被测量。
-- Symlink targets 会为 Read/Edit/Write 和
-  shell reader commands 进行 resolve；一个
-  还不存在的 path 会按 lexically 判断。Loop fingerprints
-  使用 canonical argument JSON，因此 key order 和 formatting
-  whitespace 不会 reset count。
-- Grep/WebFetch 和其他 unknown tool shapes，在 response 是 plain object、array
-  或 string 时，会以 shape-preserving 的方式被 redacted；
-  image payloads 无论如何都不会被动。
-  `report --days` boundaries 是 UTC。
-- 超过 64 MiB 的 hook payloads 会被 withheld 在一个 placeholder
-  之后，而不是未经扫描就 pass through；请用更小的 output 重新运行。Cookie headers 会从
-  第一个 credential-looking pair 开始 redacted 到 header 的末尾，
-  而 pagination cursors（`page_token` 等）会被
-  刻意保持 readable，这样 paging 才能继续工作。
-- 磁盘上的 old transcripts 可能仍保存着 pre-bloodwall tool
-  output；`doctor` 会警告，bloodwall 不会重写 history。
-- 256 KiB 的 large output 测得 p50 约为 58–73 ms
-  （在 v0.1.0 中），未达到 50 ms p95 target。v0.3.0 binary
-  在同一 corpus 上重新运行的结果是 p50 16.30 ms / p95 21.05 ms
-  （一次运行，shared VM——这是报告的结果，不是保证）。在 1 MiB 时，
-  word-shaped output 的 probes 约为 58 ms median；不声称任何 1 MiB
-  target。数字和方法见
-  [BENCHMARK.md](BENCHMARK.md)。
+bloodwall 是 hook，不是 proxy。Claude Code 在每个工具前后调用它；
+它以决定或同形状的替换作答。默认对干净、malformed 或未知的一切
+fail open（exit 0、无输出），有两个刻意的例外：超过 64 MiB 的
+payload 被扣留而不是未扫描放行，opt-in 的 `fail_closed = true`
+config 使 malformed payload 被阻断而不是放行。Blood 仍是
+pre-alpha，其 TLS 与 crypto 未经审计，所以 bloodwall 永不终止 TLS、
+永不持有你的 API key。Gateway 路由属于
+[9RouterX](https://github.com/yanstd888/9routerx) 这类本地
+gateway；bloodwall 守卫模型读到什么、接下来什么可以运行。State 在
+`~/.bloodwall/`（config、不含 secret 的 `events.jsonl`、
+`pins.json`）；`BLOODWALL_HOME` 可覆盖。超过
+`state.retention_days`（默认 30）的 guard event 与每会话 loop 日志
+会被自动清理。
 
-<a id="setup-presets"></a>
+## 诚实的局限（prompt injection、budget、延迟）
 
-## 配置预设
+- 失败的工具调用输出无法通过 hook 重写。那里 PreToolUse 阻断是主
+  要防线。
+- Injection 检测是启发式的。默认 `hook.injection_mode = "flag"` 不
+  改内容，只给模型不可信内容警告。Opt-in 的 `"wrap"` 还把被标记输
+  出放在不可信内容 marker 之间，JSON 形状保持。Wrap 只标记 scorer
+  已捕捉到的：漏掉的 injection 在所有模式下都不带标记放行，这里没
+  有什么能阻断所有 injection。真实会话的 false-positive 率尚未测
+  量。
+- SUPERTOKEN `st-` key 尚无专用 pattern：key 的确切形状未经验证，
+  所以不猜测。输出中裸的 `st-...` token 会放行；位于类 credential
+  赋值（`SUPERTOKEN_API_KEY=st-...`）中的仍会被 generic-secret 规
+  则捕捉。
+- Budget 上限计实测 token，或按你自己带日期的 `prices.toml` 费率计
+  USD（`budget.session_cap_usd`）。会话中某模型没有可用价格行时，
+  USD 上限不执行，`doctor`/`report` 会明说。不编造价格表，不声称
+  节省百分比。
+- 超过 64 MiB 的 hook payload 被扣留在占位符之后，而不是未扫描放
+  行。磁盘上的旧 transcript 可能仍含 bloodwall 之前的工具输出；
+  `doctor` 会警告，bloodwall 不重写历史。
+- 延迟与其他 benchmark 数字见 [BENCHMARK.md](BENCHMARK.md)，包括
+  未达目标的。
+
+## 配置
+
+全部可选。默认安全。你自己的 `~/.bloodwall/config.toml` 可放宽或收
+紧；项目 `.bloodwall.toml` 只能收紧，永不能放宽 credential 拒绝。
+克隆来的仓库可能带这个文件，所以它无权打开你的 `.env`。
+
+| Key | 默认 | 含义 |
+|---|---|---|
+| `budget.session_cap_tokens` | `0`（无上限） | 每会话实测 token 上限；超过则拒绝调用 |
+| `budget.session_cap_usd` | `0`（无上限） | 按你的 `prices.toml` 费率的每会话 USD 上限，按使用日期计价；会话中有用量无法按日期计价时不执行 |
+| `budget.warn_at_percent` | `80` | 在上限的此百分比警告一次 |
+| `loop.max_identical_calls` | `4` | 循环停止前、结果不变的相同工具调用次数 |
+| `hook.fail_closed` | `false` | 阻断 malformed hook payload 而不是放行 |
+| `dedup_mode`（在 `[hook]` 下） | `"off"` | `"on"` 把脱敏大块（至少 1024 字节的段落）存到 `~/.bloodwall/dedup/`，之后相同的块替换为可用 `bloodwall recall <hash>` 召回的 hash 引用；仅你的 config |
+| `hook.injection_mode` | `"flag"` | `"flag"` 对疑似 injection 的工具输出警告，内容不变；`"wrap"` 还把它放在不可信内容 marker 之间；`"off"` 关闭检查。项目 config 只能收紧 |
+| `state.retention_days` | `30` | guard event 与每会话 loop 日志保留天数；`0` 关闭清理。仅你的 config |
+| `allow_paths` | `[]` | 你明确允许的路径（仅你的 config，永不是项目 config） |
+
+Provider key（Tier A）脱敏无法关闭；试图关闭的 config 行会被
+`doctor` 标记且无效。
+
+你自己的 `~/.bloodwall/prices.toml` 存放你 provider 的带日期费率
+（金额为每 1M token 的整数 micro-USD；bloodwall 不附带价格表）。
+`effective_from` 更晚的 `[[price]]` 行不会给旧用量重新计价。
+
+## Setup 预设
 
 `bloodwall setup --target opencode --preset 9routerx --model <id>`
-会生成 agent config。这些 presets 地位平等，且为
-opt-in：9RouterX local (`http://127.0.0.1:20128/v1`)、
-SUPERTOKEN、另一个 OpenAI-compatible provider，或 manual。
-始终传入 `--target`（`opencode` 或 `claude-code`）。正是它
-决定写入哪个 agent 的 config。
-OpenCode V1/V2 schemas 会被检测并在 backup 后 merge；API
-keys 只会以 `{env:...}` references 的形式写入。对于 Claude Code，
-它会打印 env lines 让你自己运行。没有任何 endpoint 会
-悄悄改变，这个 build 中也没有 model-list fetching。
+生成 agent config。预设地位平等且 opt-in：本地 9RouterX
+（`http://127.0.0.1:20128/v1`）、SUPERTOKEN
+（[supertoken.id](https://supertoken.id)）、其他 OpenAI-compatible
+provider，或 manual。始终传 `--target`（`opencode` 或
+`claude-code`）。OpenCode V1/V2 schema 会被检测并带备份合并；API
+key 只写成 `{env:...}` 引用。对 Claude Code，它打印 env 行供你自己
+运行。没有 endpoint 会被悄悄更改，此 build 也不拉取模型列表。
 
-披露：由 Muhammad Dian
-（[@yanstd888](https://github.com/yanstd888)）维护，他同时也 build
-9RouterX 和 [SUPERTOKEN](https://supertoken.id)。那些 presets
-与其他 options 并列；bloodwall 可以与任何 provider 一起工作。
-
-<a id="faq"></a>
+披露：维护者为 Muhammad Dian
+（[@yanstd888](https://github.com/yanstd888)），他同时构建 9RouterX
+与 [SUPERTOKEN](https://supertoken.id)。这些预设与其他选项并列；
+bloodwall 可与任何 provider 配合。
 
 ## FAQ
 
-**网络行为。** 这个 build 中没有 network code 可以用来 phone home，这是一个比一个你必须信任的 setting 更强的陈述。
+**网络行为。** 此 build 中根本没有 phone home 的网络代码，这比一个
+需要你信任的设置更强。无账号、无遥测。
 
-**Crash 行为。** 默认情况下 hook 会 fail open，
-agent 正常运行；一个会破坏你的 session 的 guard 会被
-卸载，因此它被 build 成在 error 时消失。有两个
-例外：超过 64 MiB 的 payloads 会被 withheld，
-而不是未经扫描就放行；并且在你的 config 中设置
-`fail_closed = true` 会让 malformed payloads
-被 block，而不是 pass。
+**崩溃行为。** 默认 hook fail open，agent 正常运行。两个例外：超过
+64 MiB 的 payload 被扣留而不是未扫描放行；config 中的
+`fail_closed = true` 使 malformed payload 被阻断而不是放行。
 
-**放宽一个 path。** 在你自己的 `~/.bloodwall/config.toml`
-（`allow_paths`）中。一个 project `.bloodwall.toml` 只能收紧
-policy（lower loop/budget limits、fail-closed）；它不能放宽
-credential denial，因为一个 cloned repository 可以附带那个
-文件。Provider-key（Tier A）redaction 无法被关闭；一行
-试图这样做的 config 会被 `doctor` 标记为 problem，
-并且没有任何效果。
+**放宽路径。** 在你自己的 `~/.bloodwall/config.toml` 中
+（`allow_paths`）。项目 `.bloodwall.toml` 只能收紧策略；它不能放宽
+credential 拒绝，因为克隆的仓库可能带这个文件。Provider key
+（Tier A）脱敏无法关闭。
 
-**受支持的 agents。** 首先是 Claude Code hooks，因为那里的 hook contract 已被证明；OpenCode 今天得到 config generation，而连接它的 hook surface 要等到它能以同样方式被验证，而不是从 spec sheet 上作出承诺。
-
-<a id="contributing"></a>
+**支持的 agent。** Claude Code hook 优先，已用本地 mock Anthropic
+server 对真实 Claude Code 2.1.358 验证。OpenCode 通过
+`adapters/opencode/` 的插件运行同一引擎，已用本地 mock provider
+对 OpenCode 1.19.6 验证。Codex 通过 `adapters/codex/` 的
+command-hook adapter 运行，已用本地 mock Responses provider 与本
+地 MCP server 对 codex-cli 0.164.0-alpha.9 验证：credential 读取与
+credential 文件的 `apply_patch` 编辑在工具运行前被拒绝，普通 patch
+仍能落盘，MCP 与 Bash 的 secret 输出只以脱敏形式到达模型，脱敏输出
+以 block feedback 形式返回，因为 Codex 没有 `updatedToolOutput`。
+两个 adapter 中 ask 层都是阻断而不是询问（ask = block），且都尚未
+接入 CI——确切边界见各 adapter 的 README。Cursor 在
+`adapters/cursor/` 有 gate-0 原型，已对文档语义的 mock dispatch 验
+证，尚未对真实 Cursor 安装验证（mock-only）。其他 agent 暂不支持。
 
 ## 贡献
 
-如果你在真实工作中遇到了 false positive，那份报告比 feature request 更重要：带一个能复现它的 synthetic fixture，说明它打断了什么 legitimate work，并且绝不要为了证明关于 redaction 的某一点而将真实的 key paste 到 issue 中。Security reports 通过 GitHub private
-vulnerability reporting 提交；见 [SECURITY.md](SECURITY.md)。没有
-bug bounty。
+如果你在真实工作中遇到 false positive，那份报告比功能请求更重要：
+带上能复现的合成 fixture，说明它打断了什么正当工作，永不要为了证明
+脱敏问题把真实 key 粘进 issue。安全报告走 GitHub private
+vulnerability reporting；见 [SECURITY.md](SECURITY.md)。没有 bug
+bounty。
 
-Independent project，与 Anomaly 无关。MIT licensed。
+独立项目，与 Anomaly 无关。MIT 许可。

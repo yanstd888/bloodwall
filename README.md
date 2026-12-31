@@ -1,6 +1,6 @@
 ![bloodwall](assets/banner.png)
 
-**English** | [Bahasa Indonesia](README.id.md) | [हिन्दी](README.hi.md) | [简体中文](README.zh-CN.md) | [Português](README.pt-BR.md) | [日本語](README.ja.md)
+**🇬🇧 English** | [🇮🇩 Bahasa Indonesia](README.id.md) | [🇮🇳 हिन्दी](README.hi.md) | [🇨🇳 简体中文](README.zh-CN.md) | [🇧🇷 Português](README.pt-BR.md) | [🇯🇵 日本語](README.ja.md) | [🇪🇸 Español](README.es.md) | [🇫🇷 Français](README.fr.md) | [🇩🇪 Deutsch](README.de.md) | [🇷🇺 Русский](README.ru.md) | [🇰🇷 한국어](README.ko.md) | [🇸🇦 العربية](README.ar.md) | [🇧🇩 বাংলা](README.bn.md) | [🇵🇰 اردو](README.ur.md) | [🇹🇷 Türkçe](README.tr.md) | [🇻🇳 Tiếng Việt](README.vi.md) | [🇮🇹 Italiano](README.it.md) | [🇺🇦 Українська](README.uk.md) | [🇵🇱 Polski](README.pl.md) | [🇳🇱 Nederlands](README.nl.md)
 
 # bloodwall
 
@@ -29,9 +29,12 @@ adapter prototype (`adapters/cursor/`) is mock-verified only, not
 yet against a real Cursor install. Other agents are not supported
 yet (see FAQ).
 
-> Status: **v0.3.4.** Codex adapter, reversible dedup
+> Status: **v0.3.4** (2026-12-29). Codex adapter, reversible dedup
 > (opt-in, off by default), and shell/scan hardening, on
 > top of v0.3.3. Covered by 162 package tests.
+> **Unreleased on main** (not in v0.3.4): outbound secret guard,
+> loop-cycle detection, `explain`/`verify`, Blood-manifest scan,
+> and the seven session guards below.
 > `bloodwall version` reports `0.3.4`.
 > Building from source needs Blood 0.0.28 and Clang 16+.
 
@@ -199,7 +202,7 @@ usage in the session can be priced by usage date (below) —
 otherwise it is reported as not enforced, never priced by
 guesswork.
 
-**Outbound secret guard.** Redaction stops a secret reaching
+**Outbound secret guard (Unreleased).** Redaction stops a secret reaching
 the model; the outbound layer stops the agent putting one
 back: writing a literal secret into a file (Write/Edit/
 apply_patch) is denied, sending one through a network command
@@ -216,7 +219,7 @@ decisions. How this compares with destructive_command_guard,
 Guardrails AI, caveman, and headroom — including where they
 are stronger — is in [COMPARISON.md](COMPARISON.md).
 
-**Session-level guards.** After a session both reads private
+**Session-level guards (Unreleased).** After a session both reads private
 data and receives injection-flagged content, outbound calls
 (WebFetch, MCP, network commands) are denied — the
 lethal-trifecta exfiltration shape. A destructive-command ask
@@ -228,7 +231,7 @@ before it lands in a transcript. `blood pkg add` and
 `blood toolchain install` ask first, since Blood has no
 central registry. `bloodwall scan --cap-diff OLD NEW` lists
 capabilities a manifest update adds; `doctor` checks the
-manifest toolchain pin. MCP scan also joins tool descriptions
+manifest toolchain pin. MCP scan also joins tool descriptions (split-payload scan)
 to catch instruction phrases split across them.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,

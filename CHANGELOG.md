@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- Tier1 wiring + guard valves + Blood caps statement:
+  the Claude Code matcher now covers
+  `Write|Edit|NotebookEdit` (secret-embed writes actually
+  reach the hook; a pre-Tier1 matcher is a doctor problem),
+  `matcher_covers` requires them, doctor checks the
+  UserPromptSubmit hook (count, no matcher, options), and
+  the Claude harness settings use the new matcher.
+  `explain`/`verify` reach hook parity: `blood pkg add`
+  asks (also via sudo/env/tab/`bash -c`, judged on the
+  shell tokenizer), Write/Edit to `.env` asks, Grep/Glob
+  credential paths deny (Grep's content pattern is not a
+  path), prompt secrets deny; verify corpus is 33 cases.
+  Grep/Glob credential-path denial is in the engine, and
+  the OpenCode adapter honours `fail_closed` (config in
+  either file, engine exit/error blocks before and
+  withholds after instead of failing open). New
+  `[guard] trifecta|outbound|snapshot|prompt = "on"|"off"`
+  valves: only the user's config can turn a guard off, a
+  project config can only turn it back on;
+  `injection_mode = "off"` also disarms the trifecta deny,
+  and `looks_private` no longer arms on bare secret/api_key/
+  token words in search patterns or source paths.
+  PostToolUse trifecta marking is single-pass off the
+  `plan_post` plan and config loads once per hook call.
+  `scan --cap-diff` handles multi-line caps lists and
+  strips comments. Snapshots prune with
+  `state.retention_days` (MANIFEST mtime, symlink-safe)
+  and doctor reports snapshot count/bytes.
+  `scan --caps-json [PATH...]` prints a heuristic
+  effective-authority statement per `package.blood`
+  (declared caps or omitted = all locally/none fetched,
+  test_caps, Dep caps/source, Grant via chains,
+  allow_ffi/allow_callbacks, toolchain, package.lock
+  presence/ref) and exits 1 when caps are omitted, broad,
+  or FFI is allowed, for CI gating. Regression:
+  `tests/test_guard_tier1.sh` plus guard2/policy/install/
+  explain unit tests and the OpenCode adapter test.
+
 - Seven guard deepenings: `scan --cap-diff OLD NEW` reports
   capabilities added between two Blood manifests (exit 1 when
   any added, broad Net/Process/Db/FFI/TLS/Crypto named);
@@ -45,7 +83,7 @@
   `bloodwall explain [--json] [--tool NAME] [--input TEXT]
   [--] COMMAND...` prints decision/kind/reason/safer
   alternative (exit 1 on ask/deny, nothing executes).
-  `bloodwall verify [--json]` runs a built-in 20-case guard
+  `bloodwall verify [--json]` runs a built-in guard
   corpus through the same decisions. COMPARISON.md adds a
   dated, source-linked comparison against
   destructive_command_guard, Guardrails AI, caveman, and
