@@ -92,6 +92,15 @@ pub fn config_problems(text: str) -> Vec<str> {
                                 bare != "\"off\"" && bare != "'off'" {
                                 problems.push("config line ${i + 1}: dedup_mode must be \"on\" or \"off\"")
                             }
+                        } else if key == "trifecta" || key == "guard_trifecta" ||
+                            key == "outbound" || key == "guard_outbound" ||
+                            key == "snapshot" || key == "guard_snapshot" ||
+                            key == "prompt" || key == "guard_prompt" {
+                            if bare == "\"off\"" || bare == "'off'" || bare == "false" {
+                                problems.push("config line ${i + 1}: guard ${key} = \"off\" disables that guard (weakening; user config only, project config cannot turn it off)")
+                            } else if bare != "\"on\"" && bare != "'on'" && bare != "true" {
+                                problems.push("config line ${i + 1}: guard ${key} must be \"on\" or \"off\"")
+                            }
                         } else if key == "disable_tier_a" {
                             if bare == "true" {
                                 problems.push("config line ${i + 1}: disable_tier_a = true would weaken Tier A provider-key redaction")
@@ -206,13 +215,13 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                     } else {
                         lines.push("[problem] ${name} settings ${path} is not valid JSON")
                     }
-                } else if st.pre > 0 || st.post > 0 {
+                } else if st.pre > 0 || st.post > 0 || st.prompt > 0 {
                     any_hook = true
-                    if st.pre == 1 && st.post == 1 {
-                        lines.push("[ok] ${name} hooks installed once each in ${path}")
+                    if st.pre == 1 && st.post == 1 && st.prompt == 1 {
+                        lines.push("[ok] ${name} hooks installed once each (PreToolUse, PostToolUse, UserPromptSubmit) in ${path}")
                     } else {
                         problems += 1
-                        lines.push("[problem] ${name} hooks: PreToolUse x${st.pre}, PostToolUse x${st.post} in ${path} (expected 1 each; re-run init)")
+                        lines.push("[problem] ${name} hooks: PreToolUse x${st.pre}, PostToolUse x${st.post}, UserPromptSubmit x${st.prompt} in ${path} (expected 1 each; re-run init)")
                     }
                     let bin = st.command
                     let bin_path = bin.clone()
@@ -270,7 +279,7 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
                 }
                 if st.bad_matcher {
                     problems += 1
-                    lines.push("[problem] ${name} bloodwall hook matcher does not cover Bash|Read|Grep|Glob|WebFetch|mcp__.* (or type is not command) in ${path}; re-run init")
+                    lines.push("[problem] ${name} bloodwall hook matcher does not cover Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.* (or UserPromptSubmit carries a matcher, or type is not command) in ${path}; re-run init")
                 }
                 if st.disabled_all {
                     problems += 1
@@ -375,7 +384,7 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
     // mutation; it never creates a missing state dir, and an
     // unreadable config skips pruning instead of assuming the
     // default. Non-blocking: a held state lock skips this run.
-    let retention = state.PruneResult { ran: false, reason: "", retention_days: 0, events_pruned: 0, session_logs_pruned: 0 }
+    let retention = state.PruneResult { ran: false, reason: "", retention_days: 0, events_pruned: 0, session_logs_pruned: 0, snapshots_pruned: 0 }
     if home_known && state_dir_usable(state.home_dir()) {
         retention = state.prune_retention(state.home_dir(), "", true)
     }
@@ -561,13 +570,19 @@ pub fn run_doctor(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
             problems += 1
             detail = "; pruning incomplete: ${retention.reason}"
         }
-        lines.push("[${status}] retention ${retention.retention_days} day(s): pruned ${retention.events_pruned} expired event line(s) and ${retention.session_logs_pruned} session log(s); ${session_count} session log(s) remain${detail}")
+        lines.push("[${status}] retention ${retention.retention_days} day(s): pruned ${retention.events_pruned} expired event line(s), ${retention.session_logs_pruned} session log(s) and ${retention.snapshots_pruned} snapshot(s); ${session_count} session log(s) remain${detail}")
     } else if retention.reason == "off" {
         lines.push("[warn] retention is off (state.retention_days = 0 in ${home}/config.toml); events and session logs accumulate without bound (${session_count} session log(s) present)")
     } else if home_known && state_dir_usable(home) && retention.reason.len() > 0 {
         lines.push("[warn] retention pruning skipped (${retention.reason}); expired events and session logs were kept (${session_count} session log(s) present)")
     } else if session_count > 0 {
         lines.push("[warn] ${session_count} session log(s) in ${home}/sessions")
+    }
+    if home_known && state_dir_usable(home) {
+        let snaps = state.snapshot_stats(home)
+        if snaps.count > 0 || retention.snapshots_pruned > 0 {
+            lines.push("[ok] snapshots: ${snaps.count} pre-destructive snapshot(s), ${snaps.bytes} byte(s) under ${home}/snapshots (pruned by state.retention_days like events/session logs; ${retention.snapshots_pruned} pruned this run)")
+        }
     }
     if any_hook {
         lines.push("[warn] old Claude Code transcripts on disk may still contain tool output from before bloodwall was installed; bloodwall does not clean past transcripts")

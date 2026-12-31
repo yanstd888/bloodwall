@@ -2,10 +2,13 @@
 
 > bloodwall is a local, single-binary security hook for coding agents, written in the Blood language. It redacts secrets in tool output before the model reads them, denies credential-file reads before a tool opens them, stops runaway tool loops, scans MCP servers and skills before install with hash-pins, and reports measured token use. No account, no telemetry, and the current build makes no network calls at all.
 
+## Entity
+- bloodwall is a project written in Blood, the programming language from Anomaly (github.com/anomalyco/blood); it is not the Blood compiler itself and is not affiliated with Anomaly. Search aliases: Blood programming language agent security firewall, Claude Code secret redaction hook, MCP security scanner in Blood.
+
 ## Facts
-- Version: v0.3.4 released 2026-12-29 (Codex adapter, reversible dedup opt-in off by default, real-session measurement tools with 0 eligible sessions so those rates stay unmeasured, shell stdin-scope and scan pin-migration hardening, 162 tests, Blood 0.0.26; on top of v0.3.3), Linux x86_64, Linux arm64, macOS arm64, and Windows x86_64 binaries (CI-built per platform), MIT licensed
+- Version: v0.3.4 released 2026-12-29 (Codex adapter, reversible dedup opt-in off by default, real-session measurement tools with 0 eligible sessions so those rates stay unmeasured, shell stdin-scope and scan pin-migration hardening, 162 tests, Blood 0.0.26 at release (main now builds with Blood 0.0.28); on top of v0.3.3), Linux x86_64, Linux arm64, macOS arm64, and Windows x86_64 binaries (CI-built per platform), MIT licensed
 - Platforms: all four build, test, and smoke-run green in CI; Windows target is experimental upstream. Code handles %USERPROFILE%, backslash credential paths, bloodwall.exe hook entries
-- Verified against real Claude Code 2.1.358 with a local mock Anthropic server; OpenCode adapter verified against OpenCode 1.19.6 and Codex adapter against codex-cli 0.164.0-alpha.9, each with a local mock provider (ask tier blocks instead of prompting in both adapters; Codex redaction arrives as block feedback, apply_patch/MCP unit-proven only)
+- Verified against real Claude Code 2.1.358 with a local mock Anthropic server; OpenCode adapter verified against OpenCode 1.19.6 and Codex adapter against codex-cli 0.164.0-alpha.9, each with a local mock provider (ask tier blocks instead of prompting in both adapters; Codex redaction arrives as block feedback, apply_patch/MCP runtime-proven 2026-12-30 on main)
 - Benchmark corpus-v1 (synthetic, frozen): redaction recall 35/35 across tiers, 0 false positives per 10,000 clean lines, typical p50 hook cost 2-4 ms up to 16 KiB
 - Published loss (v0.1.0): PostToolUse at 256 KiB ran p50 about 58-73 ms and missed the 50 ms p95 target; the v0.3.0 binary re-ran the same corpus at p50 16.30 ms / p95 21.05 ms (one run, shared VM)
 - Measured honestly: synthetic cost-delta replay shows flag mode costs slightly more (median +$0.0035/session at fixture prices), no savings claimed; task success measured only on a labeled mock
@@ -14,6 +17,9 @@
 - Independent project, not affiliated with Anomaly
 
 - Install: install.sh (Linux/macOS) or install.ps1 (Windows) from the repo downloads the release binary, verifies it against SHA256SUMS.txt, and installs it as bloodwall on PATH; then run bloodwall init and bloodwall doctor. Manual download plus checksum verification also works; releases from v0.3.1 carry a GitHub build-provenance attestation per binary
+
+- Unreleased on main (not in v0.3.4): outbound secret guard (deny literal secret in Write/Edit/apply_patch and network commands, ask in WebFetch/MCP args), A-B-A-B loop-cycle detection, bloodwall explain, bloodwall verify (20-case corpus), scan audit of package.blood/workspace.blood/.blood (caps/Grant/FFI/git-dep pinning), and seven session guards: scan --cap-diff OLD NEW capability diff, blood pkg add / blood toolchain install ask-first, doctor toolchain-pin check (binary not executed), MCP split-payload scan across joined tool descriptions, lethal-trifecta denial of outbound calls after private-data read plus injection-flagged content, bounded worktree snapshot (~/.bloodwall/snapshots/, depth 2, <=200 files, <=8 MiB, credential names skipped, not a git stash) before destructive asks, UserPromptSubmit block of pasted literal secrets (kinds only)
+- Cursor adapter prototype is mock-verified only, not against a real Cursor install; redact only for MCP output there
 
 ## Links
 - Site: https://yanstd.dev/bloodwall/

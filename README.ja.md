@@ -1,6 +1,6 @@
 ![bloodwall](assets/banner.png)
 
-[English](README.md) | [Bahasa Indonesia](README.id.md) | [हिन्दी](README.hi.md) | [简体中文](README.zh-CN.md) | [Português](README.pt-BR.md) | **日本語**
+[🇬🇧 English](README.md) | [🇮🇩 Bahasa Indonesia](README.id.md) | [🇮🇳 हिन्दी](README.hi.md) | [🇨🇳 简体中文](README.zh-CN.md) | [🇧🇷 Português](README.pt-BR.md) | **🇯🇵 日本語** | [🇪🇸 Español](README.es.md) | [🇫🇷 Français](README.fr.md) | [🇩🇪 Deutsch](README.de.md) | [🇷🇺 Русский](README.ru.md) | [🇰🇷 한국어](README.ko.md) | [🇸🇦 العربية](README.ar.md) | [🇧🇩 বাংলা](README.bn.md) | [🇵🇰 اردو](README.ur.md) | [🇹🇷 Türkçe](README.tr.md) | [🇻🇳 Tiếng Việt](README.vi.md) | [🇮🇹 Italiano](README.it.md) | [🇺🇦 Українська](README.uk.md) | [🇵🇱 Polski](README.pl.md) | [🇳🇱 Nederlands](README.nl.md)
 
 # bloodwall
 
@@ -8,298 +8,324 @@
 
 Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 
-**bloodwall は Claude Code hooks 向けの agent security firewall です** —
-コーディングエージェントとモデルの間に入るファイアウォールです。
-[Blood programming language](https://github.com/anomalyco/blood)
-で書かれており、secret redaction、credential guard、MCP security
-scanning、token cost guard を一つのローカルバイナリにまとめています。
+**bloodwall は Claude Code フック向けの agent セキュリティ
+ファイアウォールです** — coding agent とモデルの間のファイアウォール
+です。[Blood プログラミング言語](https://github.com/anomalyco/blood)
+で書かれ、secret の秘匿化、credential ガード、MCP セキュリティ
+スキャン、token コストガードを 1 つのローカルバイナリにまとめます。
 
-bloodwall はコーディングエージェント向けのローカルな単一バイナリの
-hook です。ツール出力中のシークレットはモデルが読む前にマスキングされ、
-認証情報ファイルはツールが開く前に拒否され、暴走ループとセッションの
-トークン消費にはブレーキがかかり、MCP サーバーとスキルはインストール
-前にスキャンされ hash-pinning されます。アカウントは不要、telemetry
-はなく、このビルドはネットワーク呼び出しを一切行いません。
+ツール出力中の secret はモデルが読む前に秘匿化され、credential
+ファイルはツールが開く前に拒否され、暴走ループとセッションの token
+支出にはブレーキがかかり、MCP サーバーと skill はインストール前に
+スキャンされ hash で固定されます。アカウントなし、テレメトリなし、
+この build はネットワーク呼び出しを一切行いません。
 
-> ステータス: **v0.3.1、四プラットフォーム対応。** 小規模なリリースです:
-> 検証済みインストールスクリプト、release provenance
-> attestation、デモ GIF、CI で毎週実行される Claude Code harness。
-> これらは v0.3.0 で出荷された 五回の再監査（レポート `REAUDIT-1.md`
-> から `REAUDIT-5.md`）の上に積み重なっています。`bloodwall version` は
-> `0.3.1` を報告します。Linux x86_64 はローカルのモック Anthropic
-> サーバーを用いて実際の Claude Code 2.1.358 に対して検証済みです。
-> Linux arm64、macOS arm64、Windows x86_64 は CI でビルド、テスト、
-> スモーク実行がすべてグリーンであり、リリースバイナリはその CI
-> アーティファクトです。Blood は Windows ターゲットを upstream で
-> experimental と位置づけています。ソースからのビルドには Blood
-> 0.0.28 と Clang 16+ が必要です。
+**Claude Code が第一で、OpenCode と Codex は adapter 経由です。**
+フック契約は Claude Code で実証済みです。OpenCode
+（`adapters/opencode/`）と Codex（`adapters/codex/`）は同じエンジン
+を実行し、それぞれローカルの mock provider で実際の runtime に対して
+検証済みです。Cursor adapter（`adapters/cursor/`）はまだ
+プロトタイプで、mock のみの検証であり、実際の Cursor インストールに
+対してはまだ検証されていません。他の agent はまだ未対応です。
 
-## 目次
+> ステータス：**v0.3.4、2026-12-29 リリース。** Codex adapter、
+> 可逆 dedup（opt-in、デフォルト無効）、shell/scan の強化を v0.3.3
+> の上に重ねたものです。162 package tests でカバーされています。
+> `bloodwall version` は `0.3.4` を報告します。ソースからの build
+> には Blood 0.0.28 と Clang 16+ が必要です。
 
-- [動作確認](#動作確認)
-- [インストール](#インストール)
-- [機能](#機能-シークレットマスキング-認証情報ガード-mcpスキャン)
-- [仕組み](#claude-code-hook-firewall-の仕組み)
-- [正直な制限事項](#正直な制限事項-プロンプトインジェクション-予算-レイテンシ)
-- [セットアッププリセット](#セットアッププリセット)
-- [FAQ](#faq)
-- [コントリビューション](#コントリビューション)
+| プラットフォーム | 検証 |
+|---|---|
+| Linux x86_64 | 実際の Claude Code 2.1.358 をローカルの mock Anthropic サーバーに対して検証 |
+| Linux arm64 | CI で build、test、smoke-run がグリーン |
+| macOS arm64 | CI で build、test、smoke-run がグリーン |
+| Windows x86_64 | CI で build、test、smoke-run がグリーン（Blood は上流で Windows ターゲットを実験的としています） |
 
-## 動作確認
+リリースバイナリはこれらの CI 成果物です。
 
-![bloodwall demo](assets/demo.gif)
+## Install
 
-`./demo.sh` は合成フィクスチャでフロー全体を数秒で実行します
-（POSIX shell。Windows では代わりに以下の例を
-`bloodwall.exe hook` にパイプしてください）。核となる瞬間は次のとおりです:
-
-```text
-$ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY: Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
-{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: generic-secret. ...","updatedToolOutput":{"stdout":"API_KEY: [bloodwall: redacted generic-secret] done", ...}}}
-```
-
-この置き換えこそが仕掛けのすべてであり、同時に制約でもあります:
-形状がエージェントランタイムの送ったものと構造上バイト単位で一致しなければ、
-Claude Code はそれを無視し、モデルは元の内容を読みます。だからこそ
-サポートするすべての形状はドキュメントだけでなく記録済みの実際の
-ペイロードに裏付けられており、未知のプレーンな形状は形状を保持したまま
-マスキングされ、安全に書き換えられない形状（画像ペイロード）だけが
-そのまま通過し、大きすぎるペイロードは通過させずに差し止められます。
-
-## インストール
-
-Linux/macOS、一行です。スクリプトはお使いのプラットフォーム向けの
-リリースバイナリをダウンロードし、リリースの
-`SHA256SUMS.txt` に対して検証し（不一致の場合は何もインストール
-されません）、`~/.local/bin/bloodwall` に配置します。シェルにパイプする
-前に読んでください。その助言はあらゆるインストーラーに当てはまり、
-これも例外ではありません。スクリプトはこのリポジトリに `install.sh`
-として置かれており、バージョン固定の形式は `sh install.sh v0.3.1`
-です。hooks のマージと `doctor` の実行も行わせたい場合は `--init` を
-追加してください。
+Linux/macOS では 1 行です。スクリプトはあなたのプラットフォーム向け
+リリースバイナリをダウンロードし、リリースの `SHA256SUMS.txt` で
+検証し（checksum が合わなければ何もインストールしません）、
+`~/.local/bin/bloodwall` に置きます。shell に pipe する前に読んで
+ください。その助言はこれを含むすべてのインストーラーに当てはまります。
+スクリプトはこの repo に `install.sh` としてあり、バージョン固定形は
+`sh install.sh v0.3.4` です。アップグレードするにはインストーラーを
+再実行してください。バイナリはその場で置き換わり、フックと config は
+そのままです。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
+bloodwall init    # フックを Claude Code settings にマージ（バックアップ付き）
+bloodwall doctor  # すべて接続されているか確認（期限切れ state の整理も行う）
 ```
 
-Windows（PowerShell）: このリポジトリの `install.ps1` が同じことを
-`%LOCALAPPDATA%\Programs\bloodwall` に対して行います。チェックサムが
-先です。ダウンロードして、読んでから、`.\install.ps1` を実行してください。
+Windows（PowerShell）：この repo の `install.ps1` が同じことを
+`%LOCALAPPDATA%\Programs\bloodwall` に対して行います。checksum が先
+です。ダウンロードして読み、`.\install.ps1` を実行してください。
 
-手作業の方が好みですか？ お使いのプラットフォーム向けのバイナリ
-（`linux-x86_64`、`linux-arm64`、`macos-arm64`、または
-`windows-x86_64.exe`）と `SHA256SUMS.txt` をリリースページから
-ダウンロードしてください。ダウンロードした一つのファイルを検証してください。
-v0.3.1 以降のリリースには各バイナリに対する GitHub
-build-provenance attestation も付属します。GitHub CLI がインストール
-されていれば、実行前にファイルがどこでビルドされたかを確認できます:
+手動の場合：リリースページからプラットフォームのバイナリ
+（`linux-x86_64`、`linux-arm64`、`macos-arm64`、
+`windows-x86_64.exe` のいずれか）と `SHA256SUMS.txt` を
+ダウンロードし、ダウンロードしたファイルを検証してください。
+v0.3.1 以降のリリースには各バイナリの GitHub build-provenance
+attestation も付きます。GitHub CLI があれば、実行前にファイルが
+どこで build されたか確認できます。
 
 ```sh
-gh attestation verify bloodwall-v0.3.1-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
-次に、それを素の名前 `bloodwall` で `PATH` 上に移動し
-（`init` がバージョン付きのダウンロードファイル名ではなく、その安定した
-名前を hook 設定に記録するようにするためです）、その後 hook を
+その後、素の名前 `bloodwall` で `PATH` に置き（`init` がフック
+settings にバージョン付きダウンロード名ではなく安定したその名前を
+記録するため）、`bloodwall init` と `bloodwall doctor` でフックを
 インストールしてください。
 
-Linux:
-
-```sh
-grep 'bloodwall-v0.3.1-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.1-linux-x86_64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-linux-x86_64 ~/.local/bin/bloodwall
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
-```
-
-macOS（同じ流れで、`sha256sum` の代わりに `shasum` を使います）:
-
-```sh
-grep 'bloodwall-v0.3.1-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.1-macos-arm64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-macos-arm64 ~/.local/bin/bloodwall
-bloodwall init && bloodwall doctor
-```
-
-Windows（PowerShell。表示されたハッシュを
-`bloodwall-v0.3.1-windows-x86_64.exe` の行（`SHA256SUMS.txt` 内）と比較し、次にファイルを
-`PATH` 上のフォルダー内で `bloodwall.exe` にリネームしてください）:
-
-```powershell
-(Get-FileHash .\bloodwall-v0.3.1-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.1-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
-bloodwall init; bloodwall doctor
-```
-
-`~/.local/bin`（または Windows のフォルダー）がまだ `PATH` 上に
-ない場合は、先に追加するか、リネームしたバイナリへのフルパスで
-`init` を実行してください。
-
-すべてのビルドは汎用的な CPU 下限を使用するため、古い x86_64 および
-arm64 マシンが AVX2 や Graviton2 の要件によって締め出されることは
-ありません。Windows では `%USERPROFILE%` のホーム解決、バックスラッシュの
-認証情報パス、`bloodwall.exe` の hook エントリに対応しています。
-
-`init` は冪等で、他の hooks には手を触れず、不正な JSON 設定は
+`init` は冪等で、他のフックには触れず、不正な JSON settings は
 上書きせずに拒否します。`bloodwall init --remove` は bloodwall の
-エントリだけをアンインストールします。ソースからは:
-`blood test && BLOOD_CPU=generic blood build -o bloodwall`
-（リリースバイナリが使う汎用 CPU 下限です。これがないと、ビルドが
-コピー先マシンよりも新しい CPU を要求する可能性があります）。
+エントリだけをアンインストールします。ソースからは
+`blood test && BLOOD_CPU=generic blood build -o bloodwall` です。
 
-## 機能 シークレットマスキング 認証情報ガード MCPスキャン
+## 機能：secret 秘匿化、credential ガード、MCP スキャン
 
-**Redaction。** Ruleset v1 は AI プロバイダーのキー（Anthropic、
-OpenAI、OpenRouter、Groq、Google、Hugging Face、xAI、Replicate、
-Fireworks）、dev/infra トークン（GitHub、GitLab、npm、PyPI、AWS、
+**秘匿化。** Ruleset v1 は AI provider の key（Anthropic、OpenAI、
+OpenRouter、Groq、Google、Hugging Face、xAI、Replicate、
+Fireworks）、dev/infra token（GitHub、GitLab、npm、PyPI、AWS、
 Stripe、Slack、SendGrid、Twilio、Telegram、Shopify、DigitalOcean、
-webhook secrets）、そして構造的なケースをカバーします: private-key
-ブロック、JWT、接続文字列のパスワード、bearer ヘッダー、高エントロピーの
-env 代入。公開可能なキーや `hf_model_name` のような識別子は手つかずの
-ままです。凍結された合成コーパスでは、recall は全 tier 通して 35/35、
-false positive はクリーンな行あたり 0 でした（10k 行あたり）。これが何を証明し、
-何を証明しないかは [BENCHMARK.md](BENCHMARK.md) を参照してください。
+webhook secret）、そして構造的ケース（private-key ブロック、JWT、
+接続文字列のパスワード、bearer ヘッダー、高エントロピーな env 代入）
+をカバーします。Publishable key や `hf_model_name` のような
+identifier には触れません。凍結された合成 corpus では、tier 全体で
+recall 35/35、クリーンな 10k 行あたり false positive 0 でした。
+この主張の限界は [BENCHMARK.md](BENCHMARK.md) を参照してください。
 
 **実行前ガード。** `.env*`（`.env.example` を除く）、`~/.ssh/`、
-`~/.aws/credentials`、`*.pem`、`id_*`、既知のトークンストアの読み取りは、
-Read ツール経由でも明らかなシェル読み取り経由でも拒否されます。破壊的な
-コマンドはまず確認を求めます: ビルドディレクトリ外の再帰削除、
-`git reset --hard`、`git push --force`（`--force-with-lease` は除く）、
-再帰的な `chmod 777`、破壊的な SQL、ダウンロードをシェルにパイプする
-こと。bloodwall が自信を持ってトークン化できないコマンドは、見えない
-まま実行されるのではなく確認を求めます。同じツールが同一引数で、
-結果が変わらないまま 4 回を超えて使われると、ループとして停止されます。
-任意の予算上限は実測トークンで、80% で警告し、上限を超えると拒否します。
-デフォルトでは上限は設定されていません。
+`~/.aws/credentials`、`*.pem`、`id_*`、既知の token store の読み取り
+は、Read ツール経由でも明白な shell 読み取り経由でも拒否されます。
+破壊的コマンドは先に確認します。build ディレクトリ外の再帰削除、
+`git reset --hard`、`git push --force`（`--force-with-lease` では
+ない）、再帰 `chmod 777`、破壊的 SQL、ダウンロードを shell に pipe
+することなどです。確信を持って tokenize できないコマンドは、見えない
+まま実行される代わりに確認します。同じツールが同一引数で結果も変わら
+ず 4 回を超えて呼ばれると、ループとして止められます。任意の予算上限
+（計測 token、またはあなた自身の日付付き `prices.toml` のレートに
+よる USD）は 80% で警告し、上限を超えると拒否します。デフォルトでは
+上限は設定されません。
 
-**スキャンとレポート。** `bloodwall scan` はインストール前に MCP 設定、
-`SKILL.md`、`AGENTS.md`、エージェント設定をチェックします:
-埋め込まれたシークレット（種類と場所のみ、値は決して表示しません）、
-instruction-override テキスト、認証情報の要求、流出の可能性、
-download-to-shell、隠れた zero-width の指示、広範な権限、目に見える
-認証のない remote MCP。クリーンな項目は hash-pinning され、後で
-description が変わると high の `pin-changed` finding となり、
-`--accept-pins` がそれを承認する唯一の方法です。ピン留めされた symlink の
-付け替えも対象になります。`bloodwall report` は Claude Code の
-transcript からモデルごと・キャッシュクラスごとの実測トークンと
-guard-event の件数を集計します。コストは、あなたが提供する日付付き
-価格表からのみ表示されます。そうでなければレポートはトークンを表示し、
-その旨を明記します。
+**スキャンと report。** `bloodwall scan` はインストール前に MCP
+config、`SKILL.md`、`AGENTS.md`、agent settings を確認します。
+埋め込まれた secret（種類と場所のみ、値は決して出しません）、
+instruction-override テキスト、credential の要求、exfiltration の
+疑い、download-to-shell、隠れた zero-width 指示、広い権限、auth が
+見えないリモート MCP などです。クリーンな項目は hash で固定され、
+後で説明が変わると高い `pin-changed` 所見となり、承認する方法は
+`--accept-pins` だけです。`bloodwall report` は Claude Code の
+transcript からモデルと cache クラスごとの計測 token と
+guard-event 数を集計します。コストはあなたが用意した日付付き価格表
+（`~/.bloodwall/prices.toml`）からのみ表示され、なければ report は
+token を表示してその旨を述べます。
 
-## Claude Code hook firewall の仕組み
+**可逆 dedup（opt-in、デフォルト無効）。** あなた自身の config
+（`~/.bloodwall/config.toml`）の `[hook]` の下で
+`dedup_mode = "on"` を設定してください。ツール出力中の大きなブロック
+（少なくとも 1024 バイトの、空行で区切られた段落）は初回はそのまま
+通り、その秘匿化テキストが hash により `~/.bloodwall/dedup/` に
+ローカル保存されます。後で同一ブロックが現れると短い hash 参照に
+置き換わり、`bloodwall recall <hash>` が秘匿化された原文を正確に
+表示します。保存されるのは秘匿化テキストだけなので、recall で secret
+が復活することはありません。injection らしくフラグされた出力は決して
+dedup されません。プロジェクトの `.bloodwall.toml` はこれを有効にも
+無効にもできません。節約は安定した大きな段落を持つ繰り返しの多い作業
+に集中するため、dedup はデフォルト無効です。実セッションでの節約率
+は主張しません（合成 corpus の数値は [BENCHMARK.md](BENCHMARK.md)
+にあります）。
 
-bloodwall は proxy ではなく hook です。Claude Code が各ツールの前後に
-呼び出し、判定か、同じ形状の置き換えで応答します。デフォルトでは、
-クリーンなもの、不正なもの、未知のものに対しては fail open
-（exit 0、出力なし）しますが、意図的な例外が二つあります: 64 MiB を
-超えるペイロードは未スキャンのまま通過させずに差し止められ、opt-in の
-`fail_closed = true` 設定では不正なペイロードが通過ではなくブロック
-されます。Blood は pre-alpha で、その TLS と crypto は未監査のため、
-bloodwall は TLS を終端せず、あなたの API キーを保持することも決して
-ありません。ゲートウェイのルーティングは
+**UNRELEASED — `main` にあり、v0.3.4 にはまだ入っていません。**
+以下は v0.3.4 リリースの一部ではなく、`main` ブランチにのみ存在
+します。
+
+- Outbound secret guard：ファイルへの literal secret の書き込み
+  （Write/Edit/apply_patch）は拒否され、ネットワークコマンド
+  （curl/wget/ssh/rsync など）での送信も拒否され、WebFetch/MCP 引数
+  中の secret は先に確認します。env-var 参照とプレースホルダーは通り
+  ます。`.env` のような credential ファイルへの書き込みは引き続き
+  確認のみです。
+- ループ検出は同一の繰り返しだけでなく A-B-A-B の振動も捕捉します。
+- `bloodwall explain -- rm -rf src` は何も実行せずに、判断、ルール
+  の種類、より安全な代替案を表示します。
+- `bloodwall verify` は組み込み guard corpus（20 件の攻撃 + クリーン
+  ケース）を同じ判断で実行します。
+- Blood パッケージのスキャン監査（`package.blood` /
+  `workspace.blood` / `.blood` ソース：`caps` の欠落、広い
+  Net/Process/Db caps と Grants、pin されていない、または branch
+  pin の Git 依存、`allow_ffi`/`allow_callbacks`、未監査の
+  crypto/TLS 依存、pin されていない toolchain、ソース中の
+  `std.Unsafe`/FFI）。
+- `bloodwall scan --cap-diff OLD NEW` は manifest 更新で追加される
+  capability を列挙します。
+- `blood pkg add` と `blood toolchain install` は先に確認します。
+  Blood には中央 registry がないためです。
+- `doctor` は manifest の toolchain pin を確認します（バイナリは
+  実行されません）。
+- MCP スキャンはツール説明を結合し、説明間に分割された指示フレーズ
+  も捕捉します（split-payload）。
+- Lethal-trifecta：セッションが private データを読み、かつ
+  injection フラグ付きコンテンツを受け取った後は、outbound 呼び出し
+  （WebFetch、MCP、ネットワークコマンド）が拒否されます。
+- 破壊的コマンドの ask の前に、制限付き worktree snapshot を
+  `~/.bloodwall/snapshots/` に保存します（深さ 2、最大 200
+  ファイル、最大 8 MiB、credential 名はスキップ。ファイルコピーで
+  あり、git stash ではありません）。
+- UserPromptSubmit フックは、貼り付けられた literal secret が
+  transcript に入る前にブロックします（報告されるのは secret の種類
+  のみで、値は決して出しません）。
+
+destructive_command_guard、Guardrails AI、caveman、headroom との
+比較（それらが優れている点を含みます）は
+[COMPARISON.md](COMPARISON.md) にあります。
+
+## Claude Code フックファイアウォールの仕組み
+
+bloodwall は proxy ではなくフックです。Claude Code が各ツールの前後
+に呼び出し、判断または同じ形状の置き換えで応答します。デフォルトでは
+クリーンなもの、malformed なもの、未知のものすべてに対して fail
+open（exit 0、出力なし）ですが、意図的な例外が 2 つあります。
+64 MiB を超える payload は未スキャンのまま通さずに保留され、opt-in
+の `fail_closed = true` config は malformed payload を通す代わりに
+ブロックします。Blood は pre-alpha で、その TLS と crypto は未監査
+のため、bloodwall は TLS を終端せず、あなたの API key を保持する
+こともありません。Gateway ルーティングは
 [9RouterX](https://github.com/yanstd888/9routerx) のようなローカル
-ゲートウェイの担当です。bloodwall はモデルが読むものと、次に実行して
-よいものを守ります。状態は `~/.bloodwall/`（config、シークレットを
-含まない `events.jsonl`、`pins.json`）に置かれ、`BLOODWALL_HOME` で
-上書きできます。
+gateway の仕事です。bloodwall はモデルが読むものと、次に実行できる
+ものを守ります。State は `~/.bloodwall/`（config、secret を含まない
+`events.jsonl`、`pins.json`）にあり、`BLOODWALL_HOME` で上書き
+できます。`state.retention_days`（デフォルト 30）より古い
+guard-event とセッションごとのループログは自動で整理されます。
 
-## 正直な制限事項 プロンプトインジェクション 予算 レイテンシ
+## 正直な限界（prompt injection、予算、レイテンシ）
 
-- 失敗したツール呼び出しの出力は hook 経由では書き換えられません。
-  そこでは PreToolUse によるブロックが主な防御です。
-- Injection 検出はヒューリスティックであり、hook quarantine はまだ
-  構築されていません。ここにあるものであらゆる injection をブロック
-  できるものはありません。
-- SUPERTOKEN の `st-` キーにはまだ専用パターンがありません:
-  正確なキーの形状が未検証のため、推測はしません。出力中の素の
-  `st-...` トークンはそのまま通過します。認証情報らしく見える代入
-  （`SUPERTOKEN_API_KEY=st-...`）の中にあるものは、generic-secret
-  ルールで依然として捕捉されます。
-- 予算上限はドルではなく実測トークンを数えます。価格表を捏造することは
-  なく、節約率を主張することもありません。cost-delta と task-success の
-  ベンチマークはまだ測定されていません。
-- Symlink のターゲットは Read/Edit/Write とシェルの reader コマンドに
-  ついて解決されます。まだ存在しないパスは字句的に判定されます。
-  ループの fingerprint は正規化された引数 JSON を使うため、キー順序や
-  整形の空白でカウントがリセットされることはありません。
-- Grep/WebFetch やその他の未知のツール形状は、レスポンスがプレーンな
-  オブジェクト、配列、文字列である場合、形状を保持したままマスキング
-  されます。画像ペイロードはいずれにせよ手つかずのままです。
-  `report --days` の境界は UTC です。
-- 64 MiB を超える hook ペイロードは未スキャンのまま通過させる代わりに
-  プレースホルダーの背後に差し止められます。より小さい出力で再実行
-  してください。Cookie ヘッダーは、認証情報らしく見える最初のペアから
-  ヘッダーの末尾までマスキングされ、ページネーションカーソル
-  （`page_token` など）は、ページングが機能し続けるよう意図的に
-  読めるまま残されます。
-- ディスク上の古い transcript には bloodwall 以前のツール出力が
-  残っている可能性があります。`doctor` は警告しますが、bloodwall は
-  履歴を書き換えません。
-- 256 KiB の大きな出力は p50 約 58–73 ms と測定され
-  （v0.1.0）、50 ms の p95 目標を逃しました。v0.3.0 バイナリは同じコーパスを
-  p50 16.30 ms / p95 21.05 ms で再実行しました
-  （一回の実行、共有 VM — 報告値であり、保証ではありません）。
-  1 MiB では、単語形状の出力は中央値約 58 ms で探査されます。
-  1 MiB の目標は主張しません。数値と方法は
-  [BENCHMARK.md](BENCHMARK.md) にあります。
+- 失敗したツール呼び出しの出力はフック経由で書き換えられません。
+  そこでは PreToolUse ブロックが主な防御です。
+- Injection 検出はヒューリスティックです。デフォルトの
+  `hook.injection_mode = "flag"` は内容を変更せず、モデルに信頼
+  できないコンテンツの警告を与えます。opt-in の `"wrap"` はフラグ
+  された出力を信頼できないコンテンツのマーカー間にも置き、JSON 形状
+  を保持します。Wrap は scorer がすでに捕捉したものだけを印付け
+  します。見逃された injection はすべてのモードで印なしに通り、ここ
+  にあるものがすべての injection をブロックすることはありません。
+  実セッションの false-positive 率はまだ計測されていません。
+- SUPERTOKEN の `st-` key にはまだ専用 pattern がありません。key の
+  正確な形状が未検証のため、推測はしません。出力中の素の `st-...`
+  token は通りますが、credential らしい代入
+  （`SUPERTOKEN_API_KEY=st-...`）の中にあるものは generic-secret
+  ルールで捕捉されます。
+- 予算上限は計測 token、またはあなた自身の日付付き `prices.toml` の
+  レートによる USD（`budget.session_cap_usd`）を数えます。セッション
+  内のモデルに使える価格行がなければ USD 上限は適用されず、
+  `doctor`/`report` がその旨を述べます。価格表を捏造することはなく、
+  節約率も主張しません。
+- 64 MiB を超えるフック payload は未スキャンのまま通さず、プレース
+  ホルダーの後ろに保留されます。ディスク上の古い transcript には
+  bloodwall 以前のツール出力が残っている場合があります。`doctor` は
+  警告しますが、bloodwall は履歴を書き換えません。
+- レイテンシとその他の benchmark 数値は
+  [BENCHMARK.md](BENCHMARK.md) にあります。目標に届かなかったものも
+  含みます。
 
-## セットアッププリセット
+## 設定
+
+すべて任意です。デフォルトは安全です。あなた自身の
+`~/.bloodwall/config.toml` は緩めることも締めることもできます。
+プロジェクトの `.bloodwall.toml` は締めることしかできず、credential
+拒否を緩めることは決してできません。clone した repo がそのファイルを
+持ち込む可能性があるため、そのファイルにあなたの `.env` を開く権利は
+与えられません。
+
+| Key | デフォルト | 意味 |
+|---|---|---|
+| `budget.session_cap_tokens` | `0`（上限なし） | セッションごとの計測 token 上限。超えると呼び出しは拒否 |
+| `budget.session_cap_usd` | `0`（上限なし） | あなたの `prices.toml` レートによるセッションごとの USD 上限。使用日ごとに価格付けされ、セッション内の使用量が日付で価格付けできない場合は適用されない |
+| `budget.warn_at_percent` | `80` | 上限のこのパーセントで一度警告 |
+| `loop.max_identical_calls` | `4` | ループ停止までの、結果が変わらない同一ツール呼び出し数 |
+| `hook.fail_closed` | `false` | malformed なフック payload を通す代わりにブロック |
+| `dedup_mode`（`[hook]` の下） | `"off"` | `"on"` は秘匿化された大きなブロック（少なくとも 1024 バイトの段落）を `~/.bloodwall/dedup/` に保存し、後の同一ブロックを `bloodwall recall <hash>` で呼び戻せる hash 参照に置き換える。あなたの config のみ |
+| `hook.injection_mode` | `"flag"` | `"flag"` は injection らしいツール出力に警告し、内容は不変。`"wrap"` は信頼できないコンテンツのマーカー間にも置く。`"off"` は確認を無効化。プロジェクト config は締めることのみ可能 |
+| `state.retention_days` | `30` | guard-event とセッションごとのループログを保持する日数。`0` で整理を無効化。あなたの config のみ |
+| `allow_paths` | `[]` | 明示的に許可する path（あなたの config のみ、プロジェクト config では決して不可） |
+
+Provider key（Tier A）の秘匿化は無効化できません。試みる config 行は
+`doctor` に指摘され、効果を持ちません。
+
+あなた自身の `~/.bloodwall/prices.toml` には provider の日付付き
+レートが入ります（金額は 1M token あたりの整数 micro-USD です。
+bloodwall に価格表は同梱されません）。`effective_from` が後の
+`[[price]]` 行は古い使用量を再価格付けしません。
+
+## Setup プリセット
 
 `bloodwall setup --target opencode --preset 9routerx --model <id>`
-はエージェント設定を生成します。プリセットは対等な立場で opt-in です:
-9RouterX local（`http://127.0.0.1:20128/v1`）、SUPERTOKEN、
-別の OpenAI-compatible プロバイダー、または manual。常に `--target`
-（`opencode` または `claude-code`）を渡してください。それが、どの
-エージェントの設定を書き込むかを決めます。OpenCode V1/V2 スキーマは
-検出され、バックアップ付きでマージされます。API キーは `{env:...}`
-参照としてのみ書き込まれます。Claude Code 向けには、あなた自身で実行する
-env 行を表示します。エンドポイントが黙って変わることはなく、このビルドには
-model-list の取得機能はありません。
+は agent config を生成します。プリセットは対等で opt-in です。
+ローカル 9RouterX（`http://127.0.0.1:20128/v1`）、SUPERTOKEN
+（[supertoken.id](https://supertoken.id)）、他の OpenAI-compatible
+provider、または manual です。常に `--target`（`opencode` または
+`claude-code`）を渡してください。OpenCode V1/V2 schema は検出され、
+バックアップ付きでマージされます。API key は `{env:...}` 参照として
+のみ書かれます。Claude Code 向けには、あなた自身が実行する env 行を
+表示します。endpoint が黙って変わることはなく、この build にモデル
+リスト取得はありません。
 
-開示: メンテナーは Muhammad Dian
+開示：メンテナーは Muhammad Dian
 （[@yanstd888](https://github.com/yanstd888)）で、9RouterX と
-[SUPERTOKEN](https://supertoken.id) も開発しています。これらの
-プリセットは他の選択肢の隣に並んでいます。bloodwall はどのプロバイダー
-でも動作します。
+[SUPERTOKEN](https://supertoken.id) も構築しています。これらの
+プリセットは他の選択肢と並んでいます。bloodwall はどの provider とも
+動作します。
 
 ## FAQ
 
-**ネットワーク挙動。** このビルドには phone home するためのネットワーク
-コードが存在しません。これは、信頼しなければならない設定よりも強い
-主張です。
+**ネットワーク挙動。** この build には phone home するネットワーク
+コード自体がありません。これは、信頼しなければならない設定よりも
+強い主張です。アカウントなし、テレメトリなし。
 
-**クラッシュ時の挙動。** デフォルトでは hook は fail open し、エージェントは
-通常どおり動作します。セッションを壊すガードはアンインストールされて
-しまうため、エラー時には姿を消すよう構築されています。例外は二つです:
-64 MiB を超えるペイロードは未スキャンのまま通過させずに差し止められ、
-config で `fail_closed = true` を設定すると、不正なペイロードは通過
-ではなくブロックされます。
+**クラッシュ挙動。** デフォルトではフックは fail open し、agent は
+通常どおり動作します。例外は 2 つです。64 MiB を超える payload は
+未スキャンのまま通さずに保留され、config の `fail_closed = true` は
+malformed payload を通す代わりにブロックします。
 
-**パスの緩和。** あなた自身の `~/.bloodwall/config.toml`
-（`allow_paths`）で行います。プロジェクトの `.bloodwall.toml` は
-ポリシーを厳しくすることしかできません（ループ/予算上限の引き下げ、
-fail-closed）。認証情報の拒否を緩和することはできません。クローンした
-リポジトリがそのファイルを同梱できてしまうからです。プロバイダーキー
-（Tier A）のマスキングは無効化できません。それを試みる config 行は
-`doctor` によって問題としてフラグが立てられ、効果はありません。
+**path を緩める。** あなた自身の `~/.bloodwall/config.toml` で
+（`allow_paths`）。プロジェクトの `.bloodwall.toml` はポリシーを
+締めることしかできません。clone した repo がそのファイルを持ち込む
+可能性があるため、credential 拒否を緩めることはできません。
+Provider key（Tier A）の秘匿化は無効化できません。
 
-**対応エージェント。** まず Claude Code hooks です。hook 契約が証明
-されているのがそこだからです。OpenCode は今日のところ設定生成が可能で、
-その hook surface の配線は、仕様書から約束されるのではなく同じ方法で
-検証できるようになるまで待ちます。
+**対応 agent。** Claude Code フックが第一で、ローカルの mock
+Anthropic サーバーで実際の Claude Code 2.1.358 に対して検証済み
+です。OpenCode は `adapters/opencode/` のプラグイン経由で同じ
+エンジンを実行し、ローカルの mock provider で OpenCode 1.19.6 に
+対して検証済みです。Codex は `adapters/codex/` の command-hook
+adapter 経由で実行し、ローカルの mock Responses provider と
+ローカル MCP サーバーで codex-cli 0.164.0-alpha.9 に対して検証済み
+です。credential の読み取りと credential ファイルへの
+`apply_patch` 編集はツール実行前に拒否され、通常の patch は適用
+され、MCP と Bash の secret 出力は秘匿化された形でのみモデルに届き、
+秘匿化出力は block feedback として返ります。Codex には
+`updatedToolOutput` がないためです。両 adapter とも ask 層は確認する
+代わりにブロックします（ask = block）。どちらもまだ CI には接続
+されていません。正確な限界は各 adapter の README を参照してください。
+Cursor には `adapters/cursor/` に gate-0 プロトタイプがあり、文書化
+されたセマンティクスの mock dispatch に対して実証済みですが、実際の
+Cursor インストールに対してはまだです（mock-only）。他の agent は
+まだ未対応です。
 
 ## コントリビューション
 
-実際の作業で false positive に遭遇したら、その報告は機能リクエストよりも
-重要です: それを再現する合成フィクスチャを持参し、どんな正当な作業が
-中断されたかを述べ、redaction についての主張を証明するために本物のキーを
-issue に貼ることは決してしないでください。セキュリティ報告は GitHub の
-private vulnerability reporting 経由で行ってください。
-[SECURITY.md](SECURITY.md) を参照してください。bug bounty はありません。
+実際の作業で false positive に出会ったら、その報告は機能リクエスト
+よりも重要です。再現する合成 fixture を持ってきて、どの正当な作業が
+中断されたかを述べ、秘匿化を証明するために本物の key を issue に
+貼ることは決してしないでください。セキュリティ報告は GitHub の
+private vulnerability reporting 経由でお願いします。
+[SECURITY.md](SECURITY.md) を参照してください。bug bounty はあり
+ません。
 
-独立したプロジェクトであり、Anomaly とは提携していません。MIT ライセンスです。
+独立したプロジェクトであり、Anomaly とは提携していません。MIT
+ライセンスです。

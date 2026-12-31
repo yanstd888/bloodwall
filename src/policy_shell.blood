@@ -120,6 +120,14 @@ fn program_index(seg: Segment) -> (u64, bool) {
     (seg.tokens.len(), false)
 }
 
+// Public for guard2's blood-install check: same wrapper/
+// assignment/keyword skipping as the destructive policy, so
+// `sudo -u root blood ...` and `env FOO=1 blood ...` resolve
+// to blood instead of the wrapper.
+pub fn effective_program_index(seg: Segment) -> (u64, bool) {
+    program_index(seg)
+}
+
 fn program_name(seg: Segment) -> str {
     let (idx, found) = program_index(seg)
     if found {

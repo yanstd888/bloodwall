@@ -1,6 +1,6 @@
 ![bloodwall](assets/banner.png)
 
-[English](README.md) | [Bahasa Indonesia](README.id.md) | **हिन्दी** | [简体中文](README.zh-CN.md) | [Português](README.pt-BR.md) | [日本語](README.ja.md)
+[🇬🇧 English](README.md) | [🇮🇩 Bahasa Indonesia](README.id.md) | **🇮🇳 हिन्दी** | [🇨🇳 简体中文](README.zh-CN.md) | [🇧🇷 Português](README.pt-BR.md) | [🇯🇵 日本語](README.ja.md) | [🇪🇸 Español](README.es.md) | [🇫🇷 Français](README.fr.md) | [🇩🇪 Deutsch](README.de.md) | [🇷🇺 Русский](README.ru.md) | [🇰🇷 한국어](README.ko.md) | [🇸🇦 العربية](README.ar.md) | [🇧🇩 বাংলা](README.bn.md) | [🇵🇰 اردو](README.ur.md) | [🇹🇷 Türkçe](README.tr.md) | [🇻🇳 Tiếng Việt](README.vi.md) | [🇮🇹 Italiano](README.it.md) | [🇺🇦 Українська](README.uk.md) | [🇵🇱 Polski](README.pl.md) | [🇳🇱 Nederlands](README.nl.md)
 
 # bloodwall
 
@@ -10,290 +10,314 @@ Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 
 **bloodwall Claude Code hooks के लिए एक agent security firewall है** —
 आपके coding agent और model के बीच की firewall। यह
-[Blood programming language](https://github.com/anomalyco/blood) में लिखा गया है,
-और secret redaction, credential guard, MCP security
-scanning तथा token cost guard को एक ही local binary में जोड़ता है।
+[Blood programming language](https://github.com/anomalyco/blood) में
+लिखा है और secret redaction, credential guard, MCP security scanning
+और token cost guard को एक ही local binary में जोड़ता है।
 
-bloodwall coding agents के लिए एक local, single-binary hook है। Tool
-output में मौजूद secrets model के पढ़ने से पहले redact कर दिए जाते हैं,
-credential files को tool के खोलने से पहले ही deny कर दिया जाता है,
-बेकाबू loops और session token खर्च पर brake लगता है, और MCP servers
-तथा skills को install करने से पहले scan करके hash-pin किया जाता है।
-कोई account नहीं, कोई telemetry नहीं, और यह build बिल्कुल कोई
-network call नहीं करता।
+Tool output में मौजूद secrets model के पढ़ने से पहले redact हो जाते
+हैं, credential files tool के खोलने से पहले deny हो जाती हैं, बेकाबू
+loops और session token खर्च पर रोक लगती है, और MCP servers व skills
+install करने से पहले scan और hash-pin होते हैं। कोई account नहीं,
+कोई telemetry नहीं, और यह build कोई network call नहीं करता।
 
-> Status: **v0.3.1, चार platforms.** एक छोटा release:
-> verified install scripts, release provenance
-> attestation, एक demo GIF, और CI में हर हफ़्ते चलने वाला
-> Claude Code harness, v0.3.0 में shipped पाँच re-audit
-> repetitions के ऊपर (reports `REAUDIT-1.md`
-> से `REAUDIT-5.md`)। `bloodwall version` रिपोर्ट करता है
-> `0.3.1`। Linux x86_64 असली Claude Code 2.1.358 के विरुद्ध
-> एक local mock Anthropic server के साथ verified है।
-> Linux arm64, macOS arm64, और Windows x86_64 CI में
-> build, test, और smoke-run green हैं, और release binaries
-> वही CI artifacts हैं। Blood Windows target को upstream
-> experimental कहता है। Source से build करने के लिए Blood
-> 0.0.28 और Clang 16+ चाहिए।
+**Claude Code पहले, OpenCode और Codex adapters के ज़रिए।** Hook
+contract Claude Code पर सिद्ध है; OpenCode (`adapters/opencode/`) और
+Codex (`adapters/codex/`) वही engine चलाते हैं, हर एक अपने असली
+runtime के विरुद्ध local mock provider से सत्यापित है। Cursor adapter
+(`adapters/cursor/`) अभी prototype है, केवल mock-verified है, असली
+Cursor install के विरुद्ध अभी नहीं। अन्य agents अभी समर्थित नहीं हैं।
 
-## विषय-सूची
+> स्थिति: **v0.3.4, रिलीज़ 2026-12-29।** Codex adapter, reversible
+> dedup (opt-in, डिफ़ॉल्ट रूप से बंद) और shell/scan hardening,
+> v0.3.3 के ऊपर। 162 package tests से कवर। `bloodwall version`
+> `0.3.4` बताता है। Source से build करने के लिए Blood 0.0.28 और
+> Clang 16+ चाहिए।
 
-- [इसे काम करते देखें](#see-it-work)
-- [स्थापना](#install)
-- [यह क्या करता है](#what-it-does-secret-redaction-credential-guard-mcp-scan)
-- [यह कैसे काम करता है](#how-the-claude-code-hook-firewall-works)
-- [ईमानदार सीमाएँ](#honest-limitations-prompt-injection-budget-latency)
-- [Setup presets](#setup-presets)
-- [FAQ](#faq)
-- [योगदान](#contributing)
+| Platform | सत्यापन |
+|---|---|
+| Linux x86_64 | असली Claude Code 2.1.358, local mock Anthropic server के विरुद्ध |
+| Linux arm64 | CI में build, test और smoke-run हरे |
+| macOS arm64 | CI में build, test और smoke-run हरे |
+| Windows x86_64 | CI में build, test और smoke-run हरे (Blood upstream में Windows target को experimental कहता है) |
 
-## इसे काम करते देखें
+Release binaries वही CI artifacts हैं।
 
-![bloodwall demo](assets/demo.gif)
+## Install
 
-`./demo.sh` synthetic fixtures पर पूरा flow कुछ ही
-seconds में चलाता है (POSIX shell; Windows पर, इसके बजाय नीचे
-दिया example `bloodwall.exe hook` में pipe करें)। मुख्य क्षण:
-
-```text
-$ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY: Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
-{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: generic-secret. ...","updatedToolOutput":{"stdout":"API_KEY: [bloodwall: redacted generic-secret] done", ...}}}
-```
-
-वही replacement पूरी trick है, और वही constraint भी है: shape को
-agent runtime द्वारा भेजे गए shape से, structure में byte for byte,
-मेल खाना चाहिए, वरना Claude Code उसे ignore कर देता है और model
-original पढ़ लेता है; इसीलिए हर supported shape केवल documentation
-पर नहीं, बल्कि recorded real payload पर आधारित है, और इसीलिए
-unknown plain shapes को shape-preserving तरीके से redact किया जाता है, और केवल
-वे shapes जिन्हें bloodwall सुरक्षित रूप से rewrite नहीं कर सकता (image payloads)
-pass through होते हैं; oversized payloads को pass नहीं किया जाता, withheld रखा जाता है।
-
-## स्थापना
-
-Linux/macOS, एक line। Script आपके platform के लिए release
-binary download करती है, उसे release के
-`SHA256SUMS.txt` से verify करती है (mismatch होने पर कुछ भी install नहीं होता), और उसे
-`~/.local/bin/bloodwall` में रखती है। उसे shell में pipe करने से पहले
-पढ़ें; यह सलाह हर installer पर लागू होती है, इस पर भी।
-यह इस repo में `install.sh` के रूप में है, और
-pinned-version रूप है `sh install.sh v0.3.1`। `--init` जोड़ें
-यदि आप चाहते हैं कि यह hooks को merge भी करे और `doctor` चलाए।
+Linux/macOS, एक line। Script आपके platform का release binary
+download करती है, उसे release के `SHA256SUMS.txt` से सत्यापित करती
+है (checksum न मिले तो कुछ install नहीं होता) और
+`~/.local/bin/bloodwall` में रखती है। Shell में pipe करने से पहले
+उसे पढ़ें; यह सलाह हर installer पर लागू होती है, इस पर भी। Script
+इस repo में `install.sh` है, और pinned-version रूप
+`sh install.sh v0.3.4` है। Upgrade के लिए installer फिर चलाएँ;
+binary जगह पर बदल जाता है और आपके hooks व config अछूते रहते हैं।
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
+bloodwall init    # hooks को Claude Code settings में merge करता है, backup के साथ
+bloodwall doctor  # जाँचता है कि सब जुड़ा है (expired state भी साफ़ करता है)
 ```
 
-Windows (PowerShell): इस repo में `install.ps1` वही काम
-`%LOCALAPPDATA%\Programs\bloodwall` में करता है, पहले
-checksum के साथ। उसे download करें, पढ़ें, फिर `.\install.ps1` चलाएँ।
+Windows (PowerShell): इस repo की `install.ps1` वही काम
+`%LOCALAPPDATA%\Programs\bloodwall` में करती है, पहले checksum।
+Download करें, पढ़ें, फिर `.\install.ps1` चलाएँ।
 
-हाथ से करना पसंद है? अपने platform के लिए binary
-(`linux-x86_64`,
-`linux-arm64`, `macos-arm64`, या `windows-x86_64.exe`) और
-release page से `SHA256SUMS.txt` download करें। जो एक file आपने
-download की है उसे verify करें। v0.3.1 से आगे के releases में हर binary के लिए
-GitHub build-provenance attestation भी होता है; GitHub
-CLI installed हो तो, file को चलाने से पहले जाँचें कि वह कहाँ built हुई थी:
+हाथ से: release page से अपने platform का binary (`linux-x86_64`,
+`linux-arm64`, `macos-arm64` या `windows-x86_64.exe`) और
+`SHA256SUMS.txt` download करके अपनी file सत्यापित करें। v0.3.1 से
+हर release में हर binary के लिए GitHub build-provenance attestation
+भी है; GitHub CLI हो तो चलाने से पहले जाँचें कि file कहाँ बनी थी:
 
 ```sh
-gh attestation verify bloodwall-v0.3.1-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
-फिर उसे अपने `PATH` पर साधारण नाम
-`bloodwall` से रखें (ताकि `init` आपकी hook
-settings में वही stable नाम record करे, versioned download filename नहीं), फिर
-hook install करें।
+फिर उसे `PATH` पर साधारण नाम `bloodwall` से रखें (ताकि `init`
+hook settings में वही स्थिर नाम दर्ज करे, version वाला download नाम
+नहीं), फिर `bloodwall init` और `bloodwall doctor` से hook लगाएँ।
 
-Linux:
-
-```sh
-grep 'bloodwall-v0.3.1-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.1-linux-x86_64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-linux-x86_64 ~/.local/bin/bloodwall
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
-```
-
-macOS (वही flow, `shasum` के साथ, `sha256sum` के बजाय):
-
-```sh
-grep 'bloodwall-v0.3.1-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.1-macos-arm64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-macos-arm64 ~/.local/bin/bloodwall
-bloodwall init && bloodwall doctor
-```
-
-Windows (PowerShell; printed hash की तुलना
-`bloodwall-v0.3.1-windows-x86_64.exe` वाली line से करें, जो `SHA256SUMS.txt` में है,
-फिर file को `bloodwall.exe` नाम से rename करें, अपने `PATH` पर मौजूद किसी folder में):
-
-```powershell
-(Get-FileHash .\bloodwall-v0.3.1-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.1-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
-bloodwall init; bloodwall doctor
-```
-
-यदि `~/.local/bin` (या आपका Windows folder) अभी `PATH`
-पर नहीं है, तो पहले उसे जोड़ें, या renamed
-binary के full path के साथ `init` चलाएँ।
-
-सभी builds एक generic CPU floor का उपयोग करते हैं, इसलिए पुरानी x86_64 और arm64
-machines AVX2 या Graviton2 requirement के कारण बाहर नहीं रह जातीं।
-Windows `%USERPROFILE%` home resolution, backslash
-credential paths, और `bloodwall.exe` hook entries को handle करता है।
-
-`init` idempotent है, आपके अन्य hooks को अछूता छोड़ता है, और
-invalid JSON settings को overwrite करने के बजाय refuse कर देता है।
-`bloodwall init --remove` केवल bloodwall की entries uninstall करता है।
-Source से: `blood test && BLOOD_CPU=generic blood build -o bloodwall`
-(वही generic CPU floor जो release binaries उपयोग करते हैं; इसके बिना
-build उस machine से नए CPU की माँग कर सकता है जिस पर आप
-उसे copy करते हैं)।
+`init` idempotent है, आपके अन्य hooks को नहीं छूता, और invalid
+JSON settings को overwrite करने के बजाय मना कर देता है।
+`bloodwall init --remove` केवल bloodwall की entries हटाता है।
+Source से: `blood test && BLOOD_CPU=generic blood build -o bloodwall`।
 
 ## यह क्या करता है: secret redaction, credential guard, MCP scan
 
-**Redaction.** Ruleset v1 AI-provider keys (Anthropic,
-OpenAI, OpenRouter, Groq, Google, Hugging Face, xAI, Replicate,
-Fireworks), dev/infra tokens (GitHub, GitLab, npm, PyPI, AWS,
-Stripe, Slack, SendGrid, Twilio, Telegram, Shopify, DigitalOcean,
-webhook secrets), और structural cases को cover करता है: private-key blocks, JWTs,
-connection-string passwords, bearer headers, high-entropy env
-assignments। Publishable keys और `hf_model_name` जैसे identifiers
-अछूते रहते हैं। Frozen synthetic corpus पर, recall
-tiers में 35/35 था, 0 false positives के साथ प्रति 10k clean lines पर;
-यह क्या साबित करता है और क्या नहीं, इसके लिए
-[BENCHMARK.md](BENCHMARK.md) देखें।
+**Redaction।** Ruleset v1 में AI-provider keys (Anthropic, OpenAI,
+OpenRouter, Groq, Google, Hugging Face, xAI, Replicate, Fireworks),
+dev/infra tokens (GitHub, GitLab, npm, PyPI, AWS, Stripe, Slack,
+SendGrid, Twilio, Telegram, Shopify, DigitalOcean, webhook secrets)
+और structural मामले हैं: private-key blocks, JWTs, connection-string
+passwords, bearer headers, high-entropy env assignments। Publishable
+keys और `hf_model_name` जैसे identifiers अछूते रहते हैं। Frozen
+synthetic corpus पर recall सभी tiers में 35/35 रहा और प्रति 10k साफ़
+lines पर 0 false positives; इस दावे की सीमाएँ
+[BENCHMARK.md](BENCHMARK.md) में हैं।
 
-**Execution से पहले guard.** `.env*` (`.env.example` को छोड़कर),
-`~/.ssh/`, `~/.aws/credentials`, `*.pem`, `id_*`,
-या ज्ञात token stores को पढ़ना Read tool और
-स्पष्ट shell reads, दोनों के माध्यम से deny किया जाता है। Destructive commands पहले पूछते हैं: build directories के बाहर recursive
-delete, `git reset --hard`,
-`git push --force` (`--force-with-lease` नहीं), recursive
-`chmod 777`, destructive SQL, download को shell में pipe करना। ऐसा command
-जिसे bloodwall आत्मविश्वास के साथ tokenize नहीं कर सकता, वह unseen चलने के बजाय पूछता है।
-एक ही tool, identical arguments के साथ, बदले हुए result के बिना
-4 से अधिक बार चलने पर loop के रूप में रोक दिया जाता है। Measured tokens में एक optional budget
-cap 80% पर warn करता है और आपके cap से आगे deny कर देता है; default रूप से कोई
-cap set नहीं होता।
+**Execution से पहले guard।** `.env*` (`.env.example` छोड़कर),
+`~/.ssh/`, `~/.aws/credentials`, `*.pem`, `id_*` या ज्ञात token
+stores पढ़ना Read tool और स्पष्ट shell reads दोनों से deny होता है।
+विनाशकारी commands पहले पूछते हैं: build directories के बाहर
+recursive delete, `git reset --hard`, `git push --force`
+(`--force-with-lease` नहीं), recursive `chmod 777`, विनाशकारी SQL,
+download को shell में pipe करना। जो command भरोसे से tokenize न हो,
+वह बिना दिखे चलने के बजाय पूछता है। एक ही tool समान arguments के
+साथ बिना बदले result के 4 से ज़्यादा बार चले तो loop मानकर रोक दिया
+जाता है। वैकल्पिक budget cap — मापे गए tokens में, या आपके अपने
+dated `prices.toml` की दरों पर USD में — 80% पर चेतावनी देता है और
+cap से आगे deny करता है; डिफ़ॉल्ट रूप से कोई cap नहीं है।
 
-**Scan और report.** `bloodwall scan` install से पहले MCP configs,
-`SKILL.md`, `AGENTS.md`, और agent settings की जाँच करता है:
-embedded secrets (kind और location, कभी value नहीं),
-instruction-override text, credential requests, संभावित
-exfiltration, download-to-shell, छिपी हुई zero-width instructions,
-broad permissions, visible auth के बिना remote MCP। Clean items
-hash-pin किए जाते हैं; बाद में बदला हुआ description एक high
-`pin-changed` finding होता है, और `--accept-pins` उसे
-approve करने का एकमात्र तरीका है। Pinned symlink को retarget करना भी गिना जाता है।
-`bloodwall report` Claude Code transcripts से model और cache class के अनुसार
-measured tokens, साथ ही guard-event counts, aggregate करता है।
-Cost केवल आपके द्वारा दिए गए dated price table से आता है;
-अन्यथा report tokens दिखाता है और यही कहता है।
+**Scan और report।** `bloodwall scan` install से पहले MCP configs,
+`SKILL.md`, `AGENTS.md` और agent settings जाँचता है: embedded
+secrets (प्रकार और स्थान, कभी value नहीं), instruction-override
+text, credential requests, संभावित exfiltration, download-to-shell,
+छिपे zero-width instructions, व्यापक permissions, बिना दिखने वाले
+auth वाला remote MCP। साफ़ items hash-pin होते हैं; बाद में बदला
+description उच्च `pin-changed` finding है, और `--accept-pins` ही
+उसे स्वीकार करने का एकमात्र तरीका है। `bloodwall report` Claude
+Code transcripts से प्रति model और cache class मापे गए tokens और
+guard-event counts जोड़ता है। लागत केवल आपके दिए dated price table
+(`~/.bloodwall/prices.toml`) से आती है; वरना report tokens दिखाकर
+यही कहता है।
+
+**Reversible dedup (opt-in, डिफ़ॉल्ट रूप से बंद)।** अपने config
+(`~/.bloodwall/config.toml`) में `[hook]` के नीचे
+`dedup_mode = "on"` रखें। Tool output का बड़ा block — खाली line से
+अलग कम से कम 1024 bytes का paragraph — पहली बार पूरा जाता है और
+उसका redacted text hash के तहत `~/.bloodwall/dedup/` में local रखा
+जाता है। बाद का समान block छोटे hash reference से बदल जाता है, और
+`bloodwall recall <hash>` redacted मूल ठीक वैसा ही छापता है। केवल
+redacted text रखा जाता है, इसलिए recall कोई secret वापस नहीं ला
+सकता; injection-जैसा flagged output कभी dedup नहीं होता; project
+की `.bloodwall.toml` इसे न चालू कर सकती है न बंद। बचत स्थिर बड़े
+paragraphs वाले दोहराव-भरे काम में केंद्रित है, इसीलिए dedup
+डिफ़ॉल्ट रूप से बंद है; असली sessions की बचत का कोई प्रतिशत दावा
+नहीं किया जाता (synthetic corpus के आँकड़े
+[BENCHMARK.md](BENCHMARK.md) में हैं)।
+
+**UNRELEASED — `main` में है, v0.3.4 में अभी नहीं।** निम्नलिखित
+v0.3.4 release का हिस्सा नहीं हैं और केवल `main` branch में हैं:
+
+- Outbound secret guard: file में literal secret लिखना
+  (Write/Edit/apply_patch) deny होता है, network command
+  (curl/wget/ssh/rsync आदि) से भेजना deny होता है, और WebFetch/MCP
+  arguments में secret पहले पूछता है। Env-var references और
+  placeholders निकल जाते हैं; `.env` जैसी credential file में
+  लिखना फिर भी केवल पूछता है।
+- Loop detection अब A-B-A-B oscillation भी पकड़ता है, केवल समान
+  दोहराव नहीं।
+- `bloodwall explain -- rm -rf src` बिना कुछ चलाए निर्णय, rule का
+  प्रकार और सुरक्षित विकल्प छापता है।
+- `bloodwall verify` अंतर्निहित guard corpus (20 attack + clean
+  cases) उन्हीं निर्णयों से चलाता है।
+- Blood package scan audit (`package.blood` / `workspace.blood` /
+  `.blood` sources: गायब `caps`, व्यापक Net/Process/Db caps और
+  Grants, unpinned या branch-pinned Git deps,
+  `allow_ffi`/`allow_callbacks`, unaudited crypto/TLS deps,
+  unpinned toolchain, sources में `std.Unsafe`/FFI)।
+- `bloodwall scan --cap-diff OLD NEW` manifest update द्वारा जोड़ी
+  गई capabilities सूचीबद्ध करता है।
+- `blood pkg add` और `blood toolchain install` पहले पूछते हैं,
+  क्योंकि Blood का कोई central registry नहीं है।
+- `doctor` manifest toolchain pin जाँचता है (binary execute नहीं
+  होता)।
+- MCP scan tool descriptions को जोड़कर उनमें बँटे instruction
+  वाक्यांश भी पकड़ता है (split-payload)।
+- Lethal-trifecta: session के private data पढ़ने और
+  injection-flagged content पाने के बाद outbound calls (WebFetch,
+  MCP, network commands) deny होते हैं।
+- विनाशकारी command का ask पहले `~/.bloodwall/snapshots/` में
+  सीमित worktree snapshot रखता है (depth 2, अधिकतम 200 files,
+  अधिकतम 8 MiB, credential नाम छोड़े जाते हैं; file copy है, git
+  stash नहीं)।
+- UserPromptSubmit hook चिपकाया गया literal secret transcript में
+  जाने से पहले block करता है (केवल secret का प्रकार बताया जाता है,
+  कभी value नहीं)।
+
+destructive_command_guard, Guardrails AI, caveman और headroom से
+तुलना — वे कहाँ मज़बूत हैं समेत — [COMPARISON.md](COMPARISON.md)
+में है।
 
 ## Claude Code hook firewall कैसे काम करता है
 
-bloodwall एक hook है, proxy नहीं। Claude Code उसे हर tool से पहले और
-बाद में call करता है; वह एक decision या same-shape
-replacement के साथ जवाब देता है। Default रूप से वह clean, malformed, या unknown
-किसी भी चीज़ पर fail open होता है (exit 0, कोई output नहीं), दो जानबूझकर रखे गए
-exceptions के साथ: 64 MiB से बड़े payloads unscanned pass होने के बजाय withheld रखे जाते हैं, और
-opt-in `fail_closed = true` config malformed payloads को
-pass होने के बजाय block कर देता है। Blood pre-alpha है और उसके TLS तथा
-crypto unaudited हैं, इसलिए bloodwall कभी TLS terminate नहीं करता और कभी
-आपकी API keys नहीं रखता। Gateway routing किसी local gateway का काम है,
-जैसे [9RouterX](https://github.com/yanstd888/9routerx);
-bloodwall इस बात की guard करता है कि model क्या पढ़ता है और आगे क्या चल सकता है।
-State `~/.bloodwall/` में रहता है (config, secrets के बिना
-`events.jsonl`, `pins.json`); `BLOODWALL_HOME` उसे override करता है।
+bloodwall एक hook है, proxy नहीं। Claude Code हर tool से पहले और
+बाद में इसे बुलाता है; यह निर्णय या उसी आकार के replacement से जवाब
+देता है। डिफ़ॉल्ट रूप से यह साफ़, malformed या अज्ञात किसी भी चीज़
+पर fail open होता है (exit 0, कोई output नहीं), दो जानबूझकर
+अपवादों के साथ: 64 MiB से बड़े payloads बिना scan हुए निकलने के
+बजाय रोके जाते हैं, और opt-in `fail_closed = true` config malformed
+payloads को निकलने के बजाय block करती है। Blood pre-alpha है और
+उसके TLS व crypto unaudited हैं, इसलिए bloodwall कभी TLS समाप्त
+नहीं करता और कभी आपकी API keys नहीं रखता। Gateway routing
+[9RouterX](https://github.com/yanstd888/9routerx) जैसे local
+gateway का काम है; bloodwall यह guard करता है कि model क्या पढ़ता
+है और आगे क्या चल सकता है। State `~/.bloodwall/` में रहता है
+(config, secrets रहित `events.jsonl`, `pins.json`);
+`BLOODWALL_HOME` उसे बदलता है। `state.retention_days` (डिफ़ॉल्ट 30)
+से पुराने guard events और प्रति-session loop logs अपने आप साफ़ हो
+जाते हैं।
 
 ## ईमानदार सीमाएँ (prompt injection, budget, latency)
 
-- Failed tool call के output को hook के माध्यम से rewrite नहीं किया जा सकता।
-  वहाँ PreToolUse blocking ही मुख्य defense है।
-- Injection detection heuristic है, और hook quarantine अभी
-  बना नहीं है। यहाँ कुछ भी हर injection को नहीं रोकता।
-- SUPERTOKEN `st-` keys के लिए अभी कोई dedicated pattern नहीं है:
-  exact key shape unverified है, इसलिए कोई guess नहीं किया जाता। Output में एक bare
-  `st-...` token pass through हो जाता है; credential जैसा दिखने वाले
-  assignment (`SUPERTOKEN_API_KEY=st-...`) में बैठा token
-  फिर भी generic-secret rule द्वारा पकड़ा जाता है।
-- Budget cap measured tokens गिनता है, dollars नहीं। कोई price
-  table invent नहीं किया जाता, और कोई savings percentage claim नहीं किया जाता;
-  cost-delta और task-success benchmarks अभी measured नहीं हैं।
-- Symlink targets Read/Edit/Write के लिए और
-  shell reader commands के लिए resolve किए जाते हैं; जो path
-  अभी मौजूद नहीं है उसका निर्णय lexically किया जाता है। Loop fingerprints
-  canonical argument JSON का उपयोग करते हैं, इसलिए key order और formatting
-  whitespace count को reset नहीं करते।
-- Grep/WebFetch और अन्य unknown tool shapes तब shape-preserving
-  redact किए जाते हैं जब response एक plain object, array,
-  या string हो; image payloads हर स्थिति में अछूते छोड़ दिए जाते हैं।
-  `report --days` boundaries UTC हैं।
-- 64 MiB से बड़े hook payloads unscanned pass through होने के बजाय
-  एक placeholder के पीछे withheld रखे जाते हैं; छोटे output के साथ फिर चलाएँ। Cookie headers पहले credential जैसे दिखने वाले pair से header के अंत तक
-  redact किए जाते हैं,
-  और pagination cursors (`page_token` और साथी) जानबूझकर
-  readable छोड़ दिए जाते हैं ताकि paging काम करता रहे।
-- Disk पर पुराने transcripts में अभी भी pre-bloodwall tool
-  output हो सकता है; `doctor` warn करता है, bloodwall history rewrite नहीं करता।
-- 256 KiB पर large output p50 लगभग 58–73 ms
-  measured हुआ v0.1.0 में, 50 ms p95 target से चूकते हुए। v0.3.0 binary ने
-  उसी corpus को फिर चलाया p50 16.30 ms / p95 21.05 ms पर
-  (एक run, shared VM — reported, guaranteed नहीं)। 1 MiB पर,
-  word-shaped output लगभग 58 ms median पर probe होता है; कोई 1 MiB
-  target claim नहीं किया जाता। Numbers और method
-  [BENCHMARK.md](BENCHMARK.md) में हैं।
+- असफल tool call का output hook के ज़रिए दोबारा नहीं लिखा जा सकता।
+  वहाँ PreToolUse blocking ही मुख्य बचाव है।
+- Injection detection heuristic है। डिफ़ॉल्ट
+  `hook.injection_mode = "flag"` content को अपरिवर्तित छोड़कर model
+  को untrusted-content चेतावनी देता है। Opt-in `"wrap"` flagged
+  output को untrusted-content markers के बीच भी रखता है, JSON आकार
+  सुरक्षित रहता है। Wrap केवल वही चिह्नित करता है जो scorer पहले ही
+  पकड़ चुका हो: छूटा हुआ injection हर mode में बिना चिह्न निकल जाता
+  है, और यहाँ कुछ भी हर injection को block नहीं करता। असली
+  sessions की false-positive दर अभी मापी नहीं गई है।
+- SUPERTOKEN `st-` keys का अभी कोई dedicated pattern नहीं है: key
+  का ठीक आकार सत्यापित नहीं है, इसलिए कोई अनुमान नहीं लगाया जाता।
+  Output में सादा `st-...` token निकल जाता है; credential-जैसा
+  assignment (`SUPERTOKEN_API_KEY=st-...`) में बैठा token फिर भी
+  generic-secret rule से पकड़ा जाता है।
+- Budget caps मापे गए tokens गिनते हैं, या आपके अपने dated
+  `prices.toml` की दरों पर USD (`budget.session_cap_usd`)। Session
+  के किसी model के लिए उपयोगी price row न हो तो USD cap लागू नहीं
+  होता और `doctor`/`report` यही कहते हैं। कोई price table गढ़ा
+  नहीं जाता और बचत का कोई प्रतिशत दावा नहीं किया जाता।
+- 64 MiB से बड़े hook payloads बिना scan हुए निकलने के बजाय
+  placeholder के पीछे रोके जाते हैं। Disk पर पुराने transcripts में
+  bloodwall से पहले का tool output अभी भी हो सकता है; `doctor`
+  चेतावनी देता है, bloodwall इतिहास दोबारा नहीं लिखता।
+- Latency और अन्य benchmark आँकड़े [BENCHMARK.md](BENCHMARK.md)
+  में हैं, लक्ष्य से चूके हुए समेत।
+
+## Configuration
+
+सब वैकल्पिक है। डिफ़ॉल्ट सुरक्षित हैं। आपका अपना
+`~/.bloodwall/config.toml` ढील दे या कड़ा कर सकता है; project की
+`.bloodwall.toml` केवल कड़ा कर सकती है, credential denial कभी ढीला
+नहीं कर सकती। Clone किया repo वह file ला सकता है, इसलिए उसे आपकी
+`.env` खोलने का अधिकार नहीं मिलता।
+
+| Key | डिफ़ॉल्ट | अर्थ |
+|---|---|---|
+| `budget.session_cap_tokens` | `0` (कोई cap नहीं) | प्रति session मापे गए tokens का cap; उससे आगे calls deny |
+| `budget.session_cap_usd` | `0` (कोई cap नहीं) | आपके `prices.toml` दरों पर प्रति session USD cap, उपयोग-तिथि के अनुसार मूल्यांकित; session का कोई उपयोग तिथि से मूल्यांकित न हो सके तो लागू नहीं |
+| `budget.warn_at_percent` | `80` | cap के इस प्रतिशत पर एक बार चेतावनी |
+| `loop.max_identical_calls` | `4` | loop रोकने से पहले बिना बदले result के समान tool calls |
+| `hook.fail_closed` | `false` | malformed hook payloads को निकलने के बजाय block करें |
+| `dedup_mode` (`[hook]` के नीचे) | `"off"` | `"on"` बड़े redacted blocks (कम से कम 1024 bytes के paragraphs) `~/.bloodwall/dedup/` में रखता है और बाद के समान blocks को hash references से बदलता है जिन्हें `bloodwall recall <hash>` से वापस पाया जा सकता है; केवल आपका config |
+| `hook.injection_mode` | `"flag"` | `"flag"` injection-जैसे tool output पर चेतावनी देता है, content अपरिवर्तित; `"wrap"` उसे untrusted-content markers के बीच भी रखता है; `"off"` जाँच बंद करता है। Project config केवल कड़ा कर सकता है |
+| `state.retention_days` | `30` | guard events और प्रति-session loop logs कितने दिन रखे जाएँ; `0` सफ़ाई बंद करता है। केवल आपका config |
+| `allow_paths` | `[]` | आपके स्पष्ट रूप से अनुमत paths (केवल आपका config, project config कभी नहीं) |
+
+Provider-key (Tier A) redaction बंद नहीं किया जा सकता; कोशिश करने
+वाली config line को `doctor` चिह्नित करता है और उसका कोई असर नहीं
+होता।
+
+आपके अपने `~/.bloodwall/prices.toml` में आपके provider की dated
+दरें होती हैं (राशियाँ प्रति 1M tokens integer micro-USD हैं; कोई
+price table bloodwall के साथ नहीं आता)। बाद के `effective_from`
+वाली `[[price]]` row पुराने उपयोग का मूल्य नहीं बदलती।
 
 ## Setup presets
 
 `bloodwall setup --target opencode --preset 9routerx --model <id>`
-agent config generate करता है। Presets equal-footing और
-opt-in हैं: 9RouterX local (`http://127.0.0.1:20128/v1`),
-SUPERTOKEN, कोई अन्य OpenAI-compatible provider, या manual।
-हमेशा `--target` दें (`opencode` या `claude-code`)। यही
-तय करता है कि किस agent की config लिखी जाएगी।
-OpenCode V1/V2 schemas detect किए जाते हैं और backup के साथ merge किए जाते हैं; API
-keys केवल `{env:...}` references के रूप में लिखी जाती हैं। Claude Code के लिए
-यह env lines print करता है जिन्हें आप स्वयं चलाएँ। कोई endpoint चुपचाप नहीं बदलता,
-और इस build में कोई model-list fetching नहीं है।
+agent config बनाता है। Presets बराबर स्तर के और opt-in हैं: local
+9RouterX (`http://127.0.0.1:20128/v1`), SUPERTOKEN
+([supertoken.id](https://supertoken.id)), कोई अन्य
+OpenAI-compatible provider, या manual। हमेशा `--target` दें
+(`opencode` या `claude-code`)। OpenCode V1/V2 schemas पहचाने और
+backup के साथ merge किए जाते हैं; API keys केवल `{env:...}`
+references के रूप में लिखी जाती हैं। Claude Code के लिए यह env
+lines छापता है जिन्हें आप स्वयं चलाएँ। कोई endpoint चुपचाप नहीं
+बदलता, और इस build में model-list fetching नहीं है।
 
-Disclosure: Muhammad Dian
-([@yanstd888](https://github.com/yanstd888)) द्वारा maintained, जो
-9RouterX और [SUPERTOKEN](https://supertoken.id) भी बनाते हैं। वे presets
-अन्य options के बगल में बैठते हैं; bloodwall किसी भी provider के साथ काम करता है।
+Disclosure: रखरखाव Muhammad Dian
+([@yanstd888](https://github.com/yanstd888)) करते हैं, जो 9RouterX
+और [SUPERTOKEN](https://supertoken.id) भी बनाते हैं। वे presets
+अन्य विकल्पों के बराबर बैठते हैं; bloodwall किसी भी provider के साथ
+काम करता है।
 
 ## FAQ
 
-**Network behaviour.** इस build में phone home करने के लिए कोई network code ही नहीं है, जो उस setting से मज़बूत कथन है जिस पर आपको भरोसा करना पड़े।
+**Network व्यवहार।** इस build में phone home करने के लिए कोई
+network code ही नहीं है, जो उस setting से मज़बूत कथन है जिस पर आपको
+भरोसा करना पड़े। कोई account नहीं, कोई telemetry नहीं।
 
-**Crash behaviour.** Default रूप से hook fail open होता है और
-agent सामान्य रूप से चलता है; जो guard आपके session को तोड़ दे वह
-uninstall हो जाता है, इसलिए वह error पर गायब हो जाने के लिए बना है। दो
-exceptions: 64 MiB से बड़े payloads unscanned pass होने के बजाय
-withheld रखे जाते हैं, और आपकी config में
-`fail_closed = true` set करने से malformed payloads
-pass होने के बजाय block हो जाते हैं।
+**Crash व्यवहार।** डिफ़ॉल्ट रूप से hook fail open होता है और agent
+सामान्य रूप से चलता है। दो अपवाद: 64 MiB से बड़े payloads बिना scan
+हुए निकलने के बजाय रोके जाते हैं, और आपके config में
+`fail_closed = true` malformed payloads को निकलने के बजाय block
+करता है।
 
-**किसी path को relax करना.** आपकी अपनी `~/.bloodwall/config.toml`
-(`allow_paths`) में। Project `.bloodwall.toml` policy को केवल tighten
-कर सकता है (loop/budget limits कम करना, fail-closed); वह
-credential denial को relax नहीं कर सकता, क्योंकि कोई cloned repository वह
-file साथ भेज सकती है। Provider-key (Tier A) redaction बंद नहीं किया जा सकता; ऐसा करने की कोशिश करने वाली
-config line को `doctor` एक problem के रूप में flag करता है
-और उसका कोई effect नहीं होता।
+**Path ढीला करना।** अपने `~/.bloodwall/config.toml` में
+(`allow_paths`)। Project की `.bloodwall.toml` केवल policy कड़ी कर
+सकती है; वह credential denial ढीला नहीं कर सकती, क्योंकि clone
+किया repo वह file ला सकता है। Provider-key (Tier A) redaction बंद
+नहीं किया जा सकता।
 
-**Supported agents.** पहले Claude Code hooks, क्योंकि वहीं hook contract proven है; OpenCode को आज config generation मिलता है, और उसकी hook surface को जोड़ना तब तक प्रतीक्षा करता है जब तक उसे उसी तरह verify न किया जा सके, बजाय इसके कि spec sheet से वादा किया जाए।
+**समर्थित agents।** Claude Code hooks पहले, असली Claude Code
+2.1.358 के विरुद्ध local mock Anthropic server से सत्यापित। OpenCode
+`adapters/opencode/` के plugin से वही engine चलाता है, OpenCode
+1.19.6 के विरुद्ध local mock provider से सत्यापित। Codex
+`adapters/codex/` के command-hook adapter से चलाता है, codex-cli
+0.164.0-alpha.9 के विरुद्ध local mock Responses provider और local
+MCP server से सत्यापित: credential reads और credential-file
+`apply_patch` edits tool चलने से पहले deny होते हैं, साधारण patch
+फिर भी लग जाता है, MCP और Bash secret output model तक केवल
+redacted पहुँचता है, और redacted output block feedback के रूप में
+आता है क्योंकि Codex के पास `updatedToolOutput` नहीं है। दोनों
+adapters में ask tier पूछने के बजाय block करता है (ask = block), और
+दोनों अभी CI से नहीं जुड़े हैं — ठीक सीमाओं के लिए हर adapter का
+README देखें। Cursor के पास `adapters/cursor/` में gate-0 prototype
+है, दस्तावेज़ी semantics के mock dispatch के विरुद्ध सिद्ध, असली
+Cursor install के विरुद्ध अभी नहीं (mock-only)। अन्य agents अभी
+समर्थित नहीं हैं।
 
 ## योगदान
 
-यदि असली काम में आपको कोई false positive मिले, तो वह report किसी feature request से अधिक महत्वपूर्ण है: उसे reproduce करने वाला एक synthetic fixture लाएँ, बताएँ कि उसने किस legitimate work में बाधा डाली, और redaction पर बात साबित करने के लिए कभी किसी issue में असली key paste न करें। Security reports GitHub private
-vulnerability reporting के माध्यम से जाते हैं; [SECURITY.md](SECURITY.md) देखें। कोई
-bug bounty नहीं है।
+असली काम में false positive मिले तो वह report feature request से
+ज़्यादा महत्वपूर्ण है: उसे दोहराने वाला synthetic fixture लाएँ,
+बताएँ कि कौन-सा वैध काम रुका, और redaction साबित करने के लिए issue
+में कभी असली key न चिपकाएँ। Security reports GitHub private
+vulnerability reporting से भेजें; [SECURITY.md](SECURITY.md) देखें।
+कोई bug bounty नहीं है।
 
-Independent project, Anomaly से affiliated नहीं। MIT licensed।
+स्वतंत्र project, Anomaly से संबद्ध नहीं। MIT licensed।

@@ -85,4 +85,52 @@ await fcHooks["tool.execute.after"]({ tool: "read", sessionID: "read2", args: { 
 assert.ok(!fcOut.output.includes("ocfixture"), fcOut.output);
 fs.rmSync(fcDir, { recursive: true, force: true });
 
+
+// Grep/Glob credential-path denial reaches OpenCode too.
+await assert.rejects(
+  before({ tool: "grep", sessionID: "s" },
+    { args: { pattern: "KEY", path: "/x/.env" } }),
+  /credential file/,
+);
+await assert.rejects(
+  before({ tool: "glob", sessionID: "s" },
+    { args: { pattern: "**/.env" } }),
+  /credential file/,
+);
+await before({ tool: "grep", sessionID: "s" },
+  { args: { pattern: ".env", path: "src" } });
+
+// fail_closed: a missing engine binary must block, not pass.
+// Child process so BLOODWALL_BIN is set before the import.
+import { spawnSync } from "node:child_process";
+const fcHome = fs.mkdtempSync(path.join(os.tmpdir(), "bw-oc-fchome-"));
+fs.writeFileSync(path.join(fcHome, "config.toml"),
+  "[hook]\nfail_closed = true\n");
+const child = `
+  const { BloodwallPlugin } = await import(${JSON.stringify(path.resolve(here, "bloodwall.js"))});
+  const hooks = await BloodwallPlugin({ directory: process.env.BW_DIR });
+  let blocked = false;
+  try {
+    await hooks["tool.execute.before"](
+      { tool: "bash", sessionID: "s" }, { args: { command: "ls" } });
+  } catch (e) { blocked = /fail_closed/.test(e.message); }
+  const out = { output: "secret-ish output" };
+  await hooks["tool.execute.after"](
+    { tool: "bash", sessionID: "s", args: { command: "ls" } }, out);
+  console.log(JSON.stringify({ blocked, withheld: out.output.includes("withheld") && !out.output.includes("secret-ish") }));
+`;
+for (const [home, want] of [[fcHome, true],
+    [fs.mkdtempSync(path.join(os.tmpdir(), "bw-oc-openhome-")), false]]) {
+  const r = spawnSync(process.execPath,
+    ["--input-type=module", "-e", child],
+    { encoding: "utf8", env: { ...process.env,
+        BLOODWALL_BIN: "/nonexistent/bloodwall",
+        BLOODWALL_HOME: home, BW_DIR: directory } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const got = JSON.parse(r.stdout.trim());
+  assert.strictEqual(got.blocked, want, `fail_closed=${want} before`);
+  assert.strictEqual(got.withheld, want, `fail_closed=${want} after`);
+  fs.rmSync(home, { recursive: true, force: true });
+}
+
 console.log("opencode adapter test: ok");

@@ -167,6 +167,21 @@ pub fn decide_bash_outbound(command: str) -> bloodwall.policy.Decision {
 }
 
 pub fn decide_outbound(tool: str, input_raw: str) -> bloodwall.policy.Decision {
+if is_write(tool) {
+let changes = write_changes(tool, input_raw)
+let i: u64 = 0
+while (i < changes.len()) {
+let change = changes.get_view(i)
+if change is .Some(c) {
+let embed_decision = decide_embed(c.content.clone(), false)
+if embed_decision.action != bloodwall.policy.ALLOW {
+return embed_decision
+}
+}
+i += 1
+}
+return bloodwall.policy.allow()
+}
     if tool == "Bash" {
         let command = input_string(input_raw, "command")
         if command is .Some(text) {

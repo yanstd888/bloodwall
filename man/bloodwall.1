@@ -32,7 +32,7 @@ State and events live in
 also prunes expired events and session logs (see
 .BR state.retention_days ).
 .TP
-.BI scan " [PATH...] [--json] [--accept-pins]"
+.BI scan " [PATH...] [--json] [--accept-pins] [--cap-diff OLD NEW] [--caps-json [PATH...]]"
 Check MCP configs,
 .I SKILL.md
 /
@@ -67,6 +67,22 @@ and
 .I ~/.claude/settings.json\fR.
 Exit 1 on high/medium findings or when nothing was scanned,
 2 on usage errors.
+.B --cap-diff OLD NEW
+reports capabilities added between two Blood manifests
+(multi-line caps lists, comments stripped; exit 1 when any
+capability was added, broad ones named).
+.B --caps-json
+prints one heuristic effective-authority statement per
+.I package.blood
+(a directory means its package.blood; no PATH means
+./package.blood): declared caps or omitted (= all host
+access locally, none when fetched), test_caps, per-Dep
+caps/source/allow_ffi/allow_callbacks, Grant via chains,
+FFI allowances, toolchain pin, and package.lock
+presence/ref. Exit 1 when any package omits caps, declares
+or grants a broad cap (Net/Process/Db/TLS/Crypto/FFI), or
+allows FFI, so CI can gate on it. Labelled heuristic text
+audit, not the Blood compiler.
 .B --
 ends flag parsing.
 .TP
@@ -103,13 +119,14 @@ syntax is accepted and malformed rows warn with a line number
 and are ignored. No price is invented.
 .TP
 .BI init " [--project] [--remove] [--json] [--command PATH]"
-Install Pre/PostToolUse hooks into Claude Code settings
+Install Pre/PostToolUse/UserPromptSubmit hooks
+(matcher Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*) into Claude Code settings
 (\fI~/.claude/settings.json\fR, or
 .I .claude/settings.json
 with
 .BR --project ;
 \fBCLAUDE_CONFIG_DIR\fR honored). Merges safely, backs up first,
-idempotent. On install, expired events and session logs are
+idempotent. On install, expired events, session logs and snapshots are
 pruned per
 .BR state.retention_days .
 .B --remove
@@ -125,8 +142,8 @@ presets. No network in this build.
 .TP
 .BI doctor " [--json]"
 Check binary, installed hooks, config, state. Doctor's only
-mutation is retention pruning: expired event lines and session
-logs older than
+mutation is retention pruning: expired event lines, session
+logs and pre-destructive snapshots older than
 .B state.retention_days
 are deleted before the checks and the counts reported.
 Exit 1 when something is wrong.
@@ -153,8 +170,10 @@ using the same pure policy as the hook. Nothing executes or
 is recorded. Exit 0 on allow, 1 on ask/deny.
 .TP
 .BI verify " [--json]"
-Run the built-in guard corpus (credential, destructive,
-secret-embed/egress, and clean cases) through the same
+Run the built-in 33-case guard corpus (credential,
+destructive, secret-embed/egress, blood-install,
+Write/Edit credential ask, Grep/Glob credential deny,
+prompt secret, and clean cases) through the same
 decisions as the hook; report pass/fail counts.
 Exit 1 on any failure.
 .TP
@@ -244,9 +263,24 @@ delete \fI~/.bloodwall/dedup/\fR to clear it. Your config
 only: a project .bloodwall.toml can neither enable nor disable
 dedup.
 .TP
+.B guard.trifecta / guard.outbound / guard.snapshot / guard.prompt
+Default "on" each. False-positive valves for the
+lethal-trifecta egress deny, the literal-secret
+embed/egress guard, the pre-destructive snapshot, and the
+UserPromptSubmit pasted-secret block. Only your own
+.I ~/.bloodwall/config.toml
+can turn one "off" (doctor names it a weakening); a project
+.I .bloodwall.toml
+can only turn one back "on" (tighten), never off.
+.B hook.injection_mode = "off"
+also disarms the trifecta deny, whose untrusted leg comes
+from injection detection.
+.TP
 .B state.retention_days
 Default 30. Days of guard events (events.jsonl and its rotated
-.1 generation) and per-session loop logs kept; older entries
+.1 generation), per-session loop logs, and pre-destructive
+snapshots (by MANIFEST.txt mtime; doctor reports the
+remaining snapshot count and total bytes) kept; older entries
 are pruned by the hook (at most once a day), init (install
 only), and doctor, which report the counts. 0 disables
 pruning (unbounded accumulation). Values over 36500 clamp.

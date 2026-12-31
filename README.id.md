@@ -1,6 +1,6 @@
 ![bloodwall](assets/banner.png)
 
-[English](README.md) | **Bahasa Indonesia** | [हिन्दी](README.hi.md) | [简体中文](README.zh-CN.md) | [Português](README.pt-BR.md) | [日本語](README.ja.md)
+[🇬🇧 English](README.md) | **🇮🇩 Bahasa Indonesia** | [🇮🇳 हिन्दी](README.hi.md) | [🇨🇳 简体中文](README.zh-CN.md) | [🇧🇷 Português](README.pt-BR.md) | [🇯🇵 日本語](README.ja.md) | [🇪🇸 Español](README.es.md) | [🇫🇷 Français](README.fr.md) | [🇩🇪 Deutsch](README.de.md) | [🇷🇺 Русский](README.ru.md) | [🇰🇷 한국어](README.ko.md) | [🇸🇦 العربية](README.ar.md) | [🇧🇩 বাংলা](README.bn.md) | [🇵🇰 اردو](README.ur.md) | [🇹🇷 Türkçe](README.tr.md) | [🇻🇳 Tiếng Việt](README.vi.md) | [🇮🇹 Italiano](README.it.md) | [🇺🇦 Українська](README.uk.md) | [🇵🇱 Polski](README.pl.md) | [🇳🇱 Nederlands](README.nl.md)
 
 # bloodwall
 
@@ -14,340 +14,321 @@ firewall antara coding agent Anda dan modelnya. Ditulis dalam
 bloodwall menggabungkan redaksi secret, credential guard, pemindaian
 keamanan MCP, dan penjaga biaya token dalam satu binary lokal.
 
-bloodwall adalah hook lokal satu binary untuk coding agent. Secret
-di output tool diredaksi sebelum model membacanya, file credential
-ditolak sebelum tool membukanya, loop yang lepas kendali dan
-pengeluaran token sesi diberi rem, dan server MCP serta skill
-dipindai dan di-hash-pin sebelum Anda memasangnya. Tanpa akun, tanpa
-telemetri, dan build ini sama sekali tidak melakukan panggilan jaringan.
+Secret di output tool diredaksi sebelum model membacanya, file
+credential ditolak sebelum tool membukanya, loop yang lepas kendali
+dan pengeluaran token sesi diberi rem, dan server MCP serta skill
+dipindai dan di-hash-pin sebelum Anda memasangnya. Tanpa akun,
+tanpa telemetri, dan build ini tidak melakukan panggilan jaringan
+sama sekali.
 
-**Hanya Claude Code saat ini.** Kontrak hook-nya terbukti di sana;
-OpenCode mendapat pembuatan konfigurasi, dan agent lain belum
-didukung (lihat FAQ).
+**Claude Code yang utama, OpenCode dan Codex lewat adapter.**
+Kontrak hook terbukti di Claude Code; OpenCode
+(`adapters/opencode/`) dan Codex (`adapters/codex/`) menjalankan
+engine yang sama, masing-masing terverifikasi terhadap runtime
+aslinya dengan mock provider lokal. Adapter Cursor
+(`adapters/cursor/`) masih prototipe mock-only, belum terverifikasi
+terhadap instalasi Cursor asli. Agent lain belum didukung.
 
-> Status: **v0.3.1.** Script instalasi yang terverifikasi, atestasi
-> provenance rilis, GIF demo, dan harness Claude Code yang berjalan
-> mingguan di CI, di atas lima pengulangan re-audit yang dikirim
-> dalam v0.3.0 (laporan `REAUDIT-1.md` sampai
-> `REAUDIT-5.md`). `bloodwall version` melaporkan `0.3.1`.
-> Build dari source membutuhkan Blood 0.0.28 dan Clang 16+.
+> Status: **v0.3.4, rilis 2026-12-29.** Adapter Codex, dedup
+> reversible (opt-in, mati secara default), dan pengerasan
+> shell/scan, di atas v0.3.3. Dicakup 162 package tests.
+> `bloodwall version` melaporkan `0.3.4`. Build dari source
+> membutuhkan Blood 0.0.28 dan Clang 16+.
 
 | Platform | Verifikasi |
 |---|---|
-| Linux x86_64 | Claude Code 2.1.358 asli melawan server mock Anthropic lokal |
+| Linux x86_64 | Claude Code 2.1.358 asli melawan mock server Anthropic lokal |
 | Linux arm64 | Build, test, dan smoke-run hijau di CI |
 | macOS arm64 | Build, test, dan smoke-run hijau di CI |
 | Windows x86_64 | Build, test, dan smoke-run hijau di CI (Blood menyebut target Windows eksperimental di upstream) |
 
 Binary rilis adalah artefak CI tersebut.
 
-## Isi
+## Install
 
-- [Lihat cara kerjanya](#lihat-cara-kerjanya)
-- [Instalasi](#instalasi)
-- [Apa yang dilakukannya](#apa-yang-dilakukannya-redaksi-secret-credential-guard-pemindaian-mcp)
-- [Cara kerja firewall hook Claude Code](#cara-kerja-firewall-hook-claude-code)
-- [Keterbatasan yang jujur](#keterbatasan-yang-jujur-prompt-injection-budget-latensi)
-- [Konfigurasi](#konfigurasi)
-- [Preset setup](#preset-setup)
-- [FAQ](#faq)
-- [Kontribusi](#kontribusi)
-
-## Lihat cara kerjanya
-
-![bloodwall demo](assets/demo.gif)
-
-`./demo.sh` menjalankan seluruh alur pada fixture sintetis dalam
-beberapa detik (shell POSIX; di Windows, pipe contoh di bawah ke
-`bloodwall.exe hook` sebagai gantinya). Momen intinya:
-
-<details>
-<summary>Pertukaran hook mentah (untuk yang penasaran)</summary>
-
-```text
-$ echo '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"API_KEY: Xk9mQ2wZ8rT5vN3bY7cL4dF6 done","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}' | bloodwall hook
-{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"bloodwall redacted 1 secret(s) from this tool output before you read it: generic-secret. ...","updatedToolOutput":{"stdout":"API_KEY: [bloodwall: redacted generic-secret] done", ...}}}
-```
-
-</details>
-
-Penggantian itu adalah keseluruhan triknya, dan juga batasannya: bentuknya harus cocok dengan yang dikirim runtime agent, byte demi byte dalam struktur, atau Claude Code mengabaikannya dan model membaca yang asli; itulah mengapa setiap bentuk yang didukung didukung oleh payload asli yang direkam, bukan hanya dokumentasi, dan mengapa bentuk polos yang tidak dikenal diredaksi dengan mempertahankan bentuk, dan hanya
-bentuk yang tidak dapat ditulis ulang bloodwall dengan aman (payload gambar) yang diteruskan; payload berukuran terlalu besar ditahan, tidak diteruskan.
-
-## Instalasi
-
-Linux/macOS, satu baris. Script mengunduh binary rilis
-untuk platform Anda, memverifikasinya terhadap
-`SHA256SUMS.txt` rilis (ketidakcocokan tidak memasang apa pun), dan menaruhnya
-di `~/.local/bin/bloodwall`. Baca sebelum mem-pipe-nya ke
-shell; saran itu berlaku untuk setiap installer, termasuk yang ini. Script itu
-ada di repo ini sebagai `install.sh`, dan
-bentuk versi yang di-pin adalah `sh install.sh v0.3.1`. Untuk upgrade,
-jalankan ulang installer; ia mengganti binary di tempat dan
-membiarkan hook serta konfigurasi Anda. Tambahkan `--init`
-jika Anda juga ingin script menggabungkan hook dan menjalankan `doctor`.
+Linux/macOS, satu baris. Skrip mengunduh binary rilis untuk
+platform Anda, memverifikasinya terhadap `SHA256SUMS.txt` rilis
+(checksum tidak cocok = tidak ada yang terpasang), dan menaruhnya
+di `~/.local/bin/bloodwall`. Baca skripnya sebelum mem-pipe ke
+shell; saran itu berlaku untuk semua installer, termasuk yang ini.
+Skripnya ada di repo ini sebagai `install.sh`, dan bentuk versi
+terpin adalah `sh install.sh v0.3.4`. Untuk upgrade, jalankan lagi
+installernya; binary diganti di tempat dan hook serta config Anda
+tidak disentuh.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
+bloodwall init    # menggabungkan hook ke settings Claude Code, dengan backup
+bloodwall doctor  # memeriksa semuanya terhubung (juga memangkas state kedaluwarsa)
 ```
 
 Windows (PowerShell): `install.ps1` di repo ini melakukan hal yang
-sama ke `%LOCALAPPDATA%\Programs\bloodwall`, checksum
-terlebih dahulu. Unduh, baca, lalu `.\install.ps1`.
+sama ke `%LOCALAPPDATA%\Programs\bloodwall`, checksum lebih dulu.
+Unduh, baca, lalu `.\install.ps1`.
 
-Lebih suka melakukannya manual? Unduh binary untuk
-platform Anda (`linux-x86_64`,
-`linux-arm64`, `macos-arm64`, atau `windows-x86_64.exe`) plus
-`SHA256SUMS.txt` dari halaman rilis. Verifikasi satu file
-yang Anda unduh. Rilis mulai v0.3.1 juga membawa atestasi
-build-provenance GitHub untuk setiap binary; dengan GitHub
-CLI terpasang, periksa di mana file itu di-build sebelum menjalankannya:
-
-```sh
-gh attestation verify bloodwall-v0.3.1-linux-x86_64 --repo yanstd888/bloodwall
-```
-
-Lalu pindahkan ke `PATH` Anda dengan nama polos
-`bloodwall` (agar `init` mencatat nama stabil itu di pengaturan hook
-Anda, bukan nama file unduhan berversi), lalu pasang
-hook-nya.
-
-Linux:
+Manual: unduh binary platform Anda (`linux-x86_64`, `linux-arm64`,
+`macos-arm64`, atau `windows-x86_64.exe`) plus `SHA256SUMS.txt`
+dari halaman rilis dan verifikasi file yang Anda unduh. Rilis
+sejak v0.3.1 juga membawa attestation build-provenance GitHub untuk
+setiap binary; dengan GitHub CLI, periksa asal build file sebelum
+menjalankannya:
 
 ```sh
-grep 'bloodwall-v0.3.1-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.1-linux-x86_64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-linux-x86_64 ~/.local/bin/bloodwall
-bloodwall init    # merges hooks into Claude Code settings, with backup
-bloodwall doctor  # read-only check that everything is wired up
+gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
-macOS (alur yang sama, `shasum` alih-alih `sha256sum`):
+Lalu pindahkan ke `PATH` dengan nama polos `bloodwall` (agar
+`init` mencatat nama stabil itu di settings hook, bukan nama file
+unduhan berversi), lalu pasang hook-nya dengan `bloodwall init`
+dan `bloodwall doctor`.
 
-```sh
-grep 'bloodwall-v0.3.1-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.1-macos-arm64
-mkdir -p ~/.local/bin
-mv bloodwall-v0.3.1-macos-arm64 ~/.local/bin/bloodwall
-bloodwall init && bloodwall doctor
-```
+`init` idempoten, tidak mengganggu hook lain Anda, dan menolak
+settings JSON yang tidak valid alih-alih menimpanya.
+`bloodwall init --remove` hanya mencopot entri bloodwall. Dari
+source: `blood test && BLOOD_CPU=generic blood build -o bloodwall`.
 
-Windows (PowerShell; bandingkan hash yang tercetak dengan baris
-`bloodwall-v0.3.1-windows-x86_64.exe` di `SHA256SUMS.txt`,
-lalu ganti nama file menjadi `bloodwall.exe` di folder pada
-`PATH` Anda):
+## Apa yang dilakukan: redaksi secret, credential guard, scan MCP
 
-```powershell
-(Get-FileHash .\bloodwall-v0.3.1-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.1-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
-bloodwall init; bloodwall doctor
-```
-
-Jika `~/.local/bin` (atau folder Windows Anda) belum ada di `PATH`,
-tambahkan terlebih dahulu, atau jalankan `init` dengan path penuh ke
-binary yang sudah diganti namanya.
-
-Semua build menggunakan lantai CPU generik, sehingga mesin x86_64 dan arm64 yang lebih lama
-tidak terkunci oleh persyaratan AVX2 atau Graviton2.
-Windows menangani resolusi home `%USERPROFILE%`, path credential
-backslash, dan entri hook `bloodwall.exe`.
-
-`init` bersifat idempotent, membiarkan hook Anda yang lain, dan menolak
-pengaturan JSON yang tidak valid alih-alih menimpanya.
-`bloodwall init --remove` hanya mencopot entri bloodwall.
-Dari source: `blood test && BLOOD_CPU=generic blood build -o bloodwall`
-(lantai CPU generik yang digunakan binary rilis; tanpanya
-build mungkin membutuhkan CPU yang lebih baru daripada mesin tujuan
-penyalinan Anda).
-
-## Apa yang dilakukannya: redaksi secret, credential guard, pemindaian MCP
-
-**Redaksi.** Ruleset v1 mencakup key penyedia AI (Anthropic,
+**Redaksi.** Ruleset v1 mencakup key provider AI (Anthropic,
 OpenAI, OpenRouter, Groq, Google, Hugging Face, xAI, Replicate,
 Fireworks), token dev/infra (GitHub, GitLab, npm, PyPI, AWS,
 Stripe, Slack, SendGrid, Twilio, Telegram, Shopify, DigitalOcean,
-secret webhook), dan kasus struktural: blok private-key, JWT,
-password connection-string, header bearer, assignment env berentropi
-tinggi. Key yang dapat dipublikasikan dan identifier seperti `hf_model_name`
-tetap tidak disentuh. Pada korpus sintetis yang dibekukan, recall-nya
-35/35 di semua tier dengan 0 false positive per 10k baris bersih;
-lihat [BENCHMARK.md](BENCHMARK.md) untuk apa yang dibuktikan dan tidak
-dibuktikan oleh hal itu.
+webhook secret), dan kasus struktural: blok private-key, JWT,
+password connection-string, header bearer, assignment env
+berentropi tinggi. Key publishable dan identifier seperti
+`hf_model_name` tidak disentuh. Pada corpus sintetis beku,
+recall-nya 35/35 lintas tier dengan 0 false positive per 10k baris
+bersih; lihat [BENCHMARK.md](BENCHMARK.md) untuk batas klaimnya.
 
 **Guard sebelum eksekusi.** Membaca `.env*` (kecuali
 `.env.example`), `~/.ssh/`, `~/.aws/credentials`, `*.pem`, `id_*`,
-atau penyimpanan token yang dikenal ditolak melalui tool Read maupun
-pembacaan shell yang jelas. Perintah destruktif bertanya terlebih dahulu: penghapusan
-rekursif di luar direktori build, `git reset --hard`,
-`git push --force` (bukan `--force-with-lease`), `chmod 777` rekursif,
-SQL destruktif, mem-pipe unduhan ke shell. Perintah yang
-tidak dapat ditokenisasi bloodwall dengan yakin akan bertanya alih-alih berjalan
-tanpa terlihat. Tool yang sama dengan argumen identik lebih dari 4 kali
-tanpa hasil yang berubah dihentikan sebagai loop. Batas budget
-opsional dalam token terukur memperingatkan pada 80% dan menolak melewati batas Anda; tidak ada
-batas yang ditetapkan secara default.
+atau token store yang dikenal ditolak lewat Read tool maupun
+pembacaan shell yang jelas. Perintah destruktif bertanya dulu:
+hapus rekursif di luar direktori build, `git reset --hard`,
+`git push --force` (bukan `--force-with-lease`), `chmod 777`
+rekursif, SQL destruktif, mem-pipe unduhan ke shell. Perintah yang
+tidak bisa ditokenisasi dengan yakin akan bertanya, bukan berjalan
+tanpa terlihat. Tool yang sama dengan argumen identik lebih dari
+4 kali tanpa hasil berubah dihentikan sebagai loop. Cap budget
+opsional dalam token terukur, atau USD pada tarif dari
+`prices.toml` bertanggal milik Anda sendiri, memperingatkan di
+80% dan menolak melewati cap; tidak ada cap secara default.
 
-**Pindai dan laporkan.** `bloodwall scan` memeriksa konfigurasi MCP,
-`SKILL.md`, `AGENTS.md`, dan pengaturan agent sebelum instalasi:
-secret yang tertanam (jenis dan lokasi, tidak pernah nilainya),
-teks instruction-override, permintaan credential, kemungkinan
-eksfiltrasi, download-to-shell, instruksi zero-width tersembunyi,
-izin yang luas, MCP remote tanpa auth yang terlihat. Item yang bersih
-di-hash-pin; deskripsi yang berubah kemudian adalah temuan `pin-changed`
-bertingkat tinggi, dan `--accept-pins` adalah satu-satunya cara untuk
-menyetujuinya. Mengalihkan symlink yang di-pin juga dihitung.
-`bloodwall report` mengagregasi token terukur per
-model dan kelas cache dari transkrip Claude Code plus
-jumlah kejadian guard. Biaya hanya muncul dari tabel harga bertanggal
-yang Anda sediakan; jika tidak, laporan menampilkan token dan menyatakannya.
+**Scan dan report.** `bloodwall scan` memeriksa config MCP,
+`SKILL.md`, `AGENTS.md`, dan settings agent sebelum dipasang:
+secret tertanam (jenis dan lokasi, tidak pernah nilainya), teks
+instruction-override, permintaan credential, dugaan eksfiltrasi,
+download-to-shell, instruksi zero-width tersembunyi, izin luas,
+MCP remote tanpa auth yang terlihat. Item bersih di-hash-pin;
+deskripsi yang berubah kemudian adalah temuan `pin-changed`
+tinggi, dan `--accept-pins` satu-satunya cara menyetujuinya.
+`bloodwall report` mengagregasi token terukur per model dan kelas
+cache dari transkrip Claude Code plus hitungan guard-event. Biaya
+hanya muncul dari tabel harga bertanggal yang Anda sediakan
+(`~/.bloodwall/prices.toml`); tanpa itu report menampilkan token
+dan menyatakannya.
+
+**Dedup reversible (opt-in, mati secara default).** Di config Anda
+sendiri (`~/.bloodwall/config.toml`), atur `dedup_mode = "on"` di
+bawah `[hook]`. Blok besar di output tool — paragraf terpisah
+baris kosong berukuran minimal 1024 byte — lewat utuh pertama
+kali dan teks teredaksinya disimpan lokal berdasarkan hash di
+`~/.bloodwall/dedup/`. Blok identik berikutnya diganti referensi
+hash pendek, dan `bloodwall recall <hash>` mencetak aslinya yang
+teredaksi persis. Hanya teks teredaksi yang disimpan, jadi recall
+tidak bisa membangkitkan secret; output yang terflag mirip
+injection tidak pernah di-dedup; `.bloodwall.toml` proyek tidak
+bisa mengaktifkan maupun mematikannya. Penghematan terkonsentrasi
+di pekerjaan berulang dengan paragraf besar yang stabil, itulah
+sebabnya dedup mati secara default; tidak ada persentase
+penghematan sesi asli yang diklaim (angka corpus sintetis di
+[BENCHMARK.md](BENCHMARK.md)).
+
+**UNRELEASED — di `main`, belum di v0.3.4.** Berikut ini belum
+termasuk rilis v0.3.4 dan hanya ada di branch `main`:
+
+- Outbound secret guard: menulis secret literal ke file
+  (Write/Edit/apply_patch) ditolak, mengirimnya lewat perintah
+  jaringan (curl/wget/ssh/rsync dan sejenisnya) ditolak, dan
+  secret di argumen WebFetch/MCP bertanya dulu. Referensi env-var
+  dan placeholder lewat; menulis ke file credential seperti
+  `.env` tetap hanya bertanya.
+- Deteksi loop juga menangkap osilasi A-B-A-B, bukan hanya
+  pengulangan identik.
+- `bloodwall explain -- rm -rf src` mencetak keputusan, jenis
+  rule, dan alternatif yang lebih aman tanpa mengeksekusi apa pun.
+- `bloodwall verify` menjalankan corpus guard bawaan (20 kasus
+  serangan + bersih) lewat keputusan yang sama.
+- Audit scan paket Blood (`package.blood` / `workspace.blood` /
+  source `.blood`: `caps` hilang, caps Net/Process/Db dan Grants
+  yang luas, dependensi Git tidak terpin atau terpin branch,
+  `allow_ffi`/`allow_callbacks`, dependensi crypto/TLS belum
+  teraudit, toolchain tidak terpin, `std.Unsafe`/FFI di source).
+- `bloodwall scan --cap-diff OLD NEW` mendaftar capability yang
+  ditambahkan update manifest.
+- `blood pkg add` dan `blood toolchain install` bertanya dulu,
+  karena Blood tidak punya registry pusat.
+- `doctor` memeriksa pin toolchain manifest (binary tidak
+  dieksekusi).
+- Scan MCP juga menggabungkan deskripsi tool untuk menangkap
+  frasa instruksi yang terpecah antar-deskripsi (split-payload).
+- Lethal-trifecta: setelah sesi membaca data privat dan menerima
+  konten terflag injection, panggilan outbound (WebFetch, MCP,
+  perintah jaringan) ditolak.
+- Ask perintah destruktif lebih dulu menyimpan snapshot worktree
+  terbatas di `~/.bloodwall/snapshots/` (kedalaman 2, maksimal
+  200 file, maksimal 8 MiB, nama credential dilewati; salinan
+  file, bukan git stash).
+- Hook UserPromptSubmit memblokir secret literal yang ditempel
+  sebelum masuk transkrip (hanya jenis secret yang dilaporkan,
+  tidak pernah nilainya).
+
+Perbandingan dengan destructive_command_guard, Guardrails AI,
+caveman, dan headroom — termasuk di mana mereka lebih kuat — ada
+di [COMPARISON.md](COMPARISON.md).
 
 ## Cara kerja firewall hook Claude Code
 
-bloodwall adalah hook, bukan proxy. Claude Code memanggilnya sebelum dan
-sesudah setiap tool; ia menjawab dengan keputusan atau pengganti
-berbentuk sama. Secara default ia fail open (exit 0, tanpa output) pada
-apa pun yang bersih, malformed, atau tidak dikenal, dengan dua pengecualian
-yang disengaja: payload di atas 64 MiB ditahan alih-alih diteruskan
-tanpa dipindai, dan konfigurasi opt-in `fail_closed = true` membuat
-payload malformed memblokir alih-alih diteruskan. Blood masih pre-alpha dan TLS serta
-crypto-nya belum diaudit, sehingga bloodwall tidak pernah mengakhiri TLS dan tidak pernah
-memegang API key Anda. Routing gateway adalah milik gateway lokal
-seperti [9RouterX](https://github.com/yanstd888/9routerx);
-bloodwall menjaga apa yang dibaca model dan apa yang boleh berjalan berikutnya.
-State berada di `~/.bloodwall/` (konfigurasi, `events.jsonl` tanpa
-secret, `pins.json`); `BLOODWALL_HOME` menimpanya.
+bloodwall adalah hook, bukan proxy. Claude Code memanggilnya
+sebelum dan sesudah tiap tool; ia menjawab dengan keputusan atau
+pengganti berbentuk sama. Secara default ia fail open (exit 0,
+tanpa output) pada apa pun yang bersih, malformed, atau tidak
+dikenal, dengan dua pengecualian disengaja: payload di atas
+64 MiB ditahan alih-alih lewat tanpa dipindai, dan config opt-in
+`fail_closed = true` membuat payload malformed memblokir alih-alih
+lewat. Blood masih pre-alpha dan TLS serta crypto-nya belum
+teraudit, jadi bloodwall tidak pernah mengakhiri TLS dan tidak
+pernah memegang API key Anda. Routing gateway adalah tugas
+gateway lokal seperti
+[9RouterX](https://github.com/yanstd888/9routerx); bloodwall
+menjaga apa yang model baca dan apa yang boleh berjalan
+berikutnya. State ada di `~/.bloodwall/` (config, `events.jsonl`
+tanpa secret, `pins.json`); `BLOODWALL_HOME` menimpanya. Guard
+event dan log loop per-sesi yang lebih tua dari
+`state.retention_days` (default 30) dipangkas otomatis.
 
 ## Keterbatasan yang jujur (prompt injection, budget, latensi)
 
-- Output dari pemanggilan tool yang gagal tidak dapat ditulis ulang melalui
-  hook. Pemblokiran PreToolUse adalah pertahanan utama di sana.
-- Deteksi injection bersifat heuristik, dan karantina hook belum
-  dibangun. Tidak ada di sini yang memblokir setiap injection.
-- Key `st-` SUPERTOKEN belum memiliki pola khusus: bentuk
-  key pastinya belum terverifikasi, sehingga tidak ada yang ditebak. Token
-  `st-...` polos di output akan diteruskan; yang berada dalam
-  assignment yang tampak seperti credential (`SUPERTOKEN_API_KEY=st-...`)
-  tetap tertangkap oleh aturan generic-secret.
-- Batas budget menghitung token terukur, bukan dolar. Tidak ada tabel
-  harga yang dikarang, dan tidak ada persentase penghematan yang diklaim;
-  benchmark cost-delta dan task-success belum diukur.
-- Target symlink diresolusi untuk Read/Edit/Write dan untuk
-  perintah pembaca shell; path yang
-  belum ada dinilai secara leksikal. Fingerprint loop
-  menggunakan JSON argumen kanonis, sehingga urutan key dan whitespace
-  pemformatan tidak mereset hitungan.
-- Grep/WebFetch dan bentuk tool tidak dikenal lainnya diredaksi
-  dengan mempertahankan bentuk ketika responsnya adalah objek polos, array,
-  atau string; payload gambar dibiarkan saja dalam kedua kasus.
-  Batas `report --days` adalah UTC.
-- Payload hook di atas 64 MiB ditahan di balik placeholder
-  alih-alih diteruskan tanpa dipindai; jalankan ulang dengan output yang lebih kecil. Header Cookie diredaksi dari
-  pasangan pertama yang tampak seperti credential sampai akhir header,
-  dan cursor pagination (`page_token` dan sejenisnya) sengaja
-  dibiarkan terbaca agar paging tetap bekerja.
-- Transkrip lama di disk mungkin masih menyimpan output tool
-  pra-bloodwall; `doctor` memperingatkan, bloodwall tidak menulis ulang sejarah.
-- Output besar pada 256 KiB terukur p50 sekitar 58–73 ms di
-  v0.1.0, melewatkan target 50 ms p95. Binary v0.3.0
-  menjalankan ulang korpus yang sama pada p50 16.30 ms / p95 21.05 ms
-  (satu kali jalan, VM bersama — dilaporkan, tidak dijamin). Pada 1 MiB,
-  output berbentuk kata terprobe sekitar 58 ms median; tidak ada target
-  1 MiB yang diklaim. Angka dan metode di
-  [BENCHMARK.md](BENCHMARK.md). Angka-angka itu diukur
-  pada binary v0.3.0; v0.3.1 mengubah instalasi dan
-  plumbing rilis, bukan hook-nya, sehingga angka itu terbawa.
+- Output dari tool call yang gagal tidak bisa ditulis ulang lewat
+  hook. Pemblokiran PreToolUse adalah pertahanan utamanya di sana.
+- Deteksi injection bersifat heuristik. Default
+  `hook.injection_mode = "flag"` membiarkan konten tidak berubah
+  dan memberi peringatan konten tidak tepercaya ke model. Opt-in
+  `"wrap"` juga menyorot output terflag di antara marker
+  untrusted-content, bentuk JSON terjaga. Membungkus hanya menandai
+  yang sudah ditangkap scorer: injection yang lolos lewat tanpa
+  tanda di semua mode, dan tidak ada di sini yang memblokir semua
+  injection. Rate false-positive sesi asli belum terukur.
+- Key `st-` SUPERTOKEN belum punya pattern khusus: bentuk key
+  pastinya belum terverifikasi, jadi tidak ada yang ditebak. Token
+  `st-...` polos di output lewat begitu saja; yang duduk di
+  assignment mirip credential (`SUPERTOKEN_API_KEY=st-...`) tetap
+  ditangkap rule generic-secret.
+- Cap budget menghitung token terukur, atau USD pada tarif dari
+  `prices.toml` bertanggal milik Anda sendiri
+  (`budget.session_cap_usd`). Tanpa baris harga yang bisa dipakai
+  untuk model di sesi, cap USD tidak ditegakkan dan
+  `doctor`/`report` menyatakannya. Tidak ada tabel harga yang
+  dikarang, dan tidak ada persentase penghematan yang diklaim.
+- Payload hook di atas 64 MiB ditahan di balik placeholder alih-alih
+  lewat tanpa dipindai. Transkrip lama di disk mungkin masih
+  memegang output tool pra-bloodwall; `doctor` memperingatkan,
+  bloodwall tidak menulis ulang sejarah.
+- Latensi dan angka benchmark lain ada di
+  [BENCHMARK.md](BENCHMARK.md), termasuk yang tidak mencapai
+  target.
 
 ## Konfigurasi
 
-Semua opsional. Default-nya aman. `~/.bloodwall/config.toml`
-Anda sendiri dapat melonggarkan atau memperketat; `.bloodwall.toml`
-proyek hanya dapat memperketat, tidak pernah melonggarkan penolakan
-credential. Repo yang di-clone dapat mengirim file itu, sehingga ia tidak dapat
-membatalkan penolakan atas `.env` Anda.
+Semua opsional. Default-nya aman. `~/.bloodwall/config.toml` Anda
+sendiri boleh melonggarkan atau memperketat; `.bloodwall.toml`
+proyek hanya boleh memperketat, tidak pernah melonggarkan
+penolakan credential. Repo hasil clone bisa membawa file itu,
+jadi file itu tidak berhak membuka `.env` Anda.
 
-| Kunci | Default | Arti |
+| Key | Default | Arti |
 |---|---|---|
-| `budget.session_cap_tokens` | `0` (tanpa batas) | Batas token terukur per sesi; melewatinya, pemanggilan ditolak |
-| `budget.warn_at_percent` | `80` | Peringatkan sekali pada persen batas ini |
-| `loop.max_identical_calls` | `4` | Pemanggilan tool identik tanpa hasil yang berubah sebelum penghentian loop |
-| `hook.fail_closed` | `false` | Blokir payload hook malformed alih-alih meneruskannya |
-| `allow_paths` | `[]` | Path yang secara eksplisit Anda izinkan (hanya konfigurasi Anda, tidak pernah konfigurasi proyek) |
+| `budget.session_cap_tokens` | `0` (tanpa cap) | Cap token terukur per sesi; melewatinya, panggilan ditolak |
+| `budget.session_cap_usd` | `0` (tanpa cap) | Cap USD per sesi pada tarif `prices.toml` Anda, dihargai per tanggal pemakaian; tidak ditegakkan bila ada pemakaian sesi yang tidak bisa dihargai per tanggal |
+| `budget.warn_at_percent` | `80` | Peringatkan sekali pada persen cap ini |
+| `loop.max_identical_calls` | `4` | Panggilan tool identik tanpa hasil berubah sebelum loop dihentikan |
+| `hook.fail_closed` | `false` | Blokir payload hook malformed alih-alih melewatkannya |
+| `dedup_mode` (di bawah `[hook]`) | `"off"` | `"on"` menyimpan blok besar teredaksi (paragraf minimal 1024 byte) di `~/.bloodwall/dedup/` dan mengganti blok identik berikutnya dengan referensi hash yang bisa di-recall lewat `bloodwall recall <hash>`; config Anda saja |
+| `hook.injection_mode` | `"flag"` | `"flag"` memperingatkan output tool mirip injection, konten tidak berubah; `"wrap"` juga menyorotnya di antara marker untrusted-content; `"off"` mematikan pemeriksaan. Config proyek hanya boleh memperketat |
+| `state.retention_days` | `30` | Hari guard event dan log loop per-sesi disimpan; `0` mematikan pemangkasan. Config Anda saja |
+| `allow_paths` | `[]` | Path yang Anda izinkan eksplisit (config Anda saja, tidak pernah config proyek) |
 
-Redaksi key penyedia (Tier A) tidak dapat dimatikan; baris
-konfigurasi yang mencobanya ditandai oleh `doctor` dan tidak
-berpengaruh.
+Redaksi key provider (Tier A) tidak bisa dimatikan; baris config
+yang mencoba ditandai `doctor` dan tidak berpengaruh.
 
-Seperti inilah tampilan keberhasilannya:
-
-```text
-$ bloodwall doctor
-bloodwall 0.3.1 (ruleset 1)
-[ok] global hooks installed once each in ~/.claude/settings.json
-[ok] hook binary exists and is executable: ~/.local/bin/bloodwall
-[ok] state dir ~/.bloodwall
-[ok] config readable: ~/.bloodwall/config.toml
-[warn] no events yet at ~/.bloodwall/events.jsonl
-[warn] no pins yet (scan creates them)
-doctor: healthy (0 problem(s))
-
-$ bloodwall report
-bloodwall report (all recorded time)
-tokens: measured from Claude Code transcripts (1 file(s), 1 with usage in window)
-  claude-sonnet-4-5: 1 response(s)
-    input 1200 | cache write 5m 0 | cache write 1h 0 | cache write unsplit 300 | cache read 45000 | output 850
-    cost unknown: no dated price row for this model in ~/.bloodwall/prices.toml (tokens only, no price invented)
-  total measured tokens: 47350
-guard events (measured): 0 total
-```
-
+`~/.bloodwall/prices.toml` Anda sendiri berisi tarif bertanggal
+dari provider Anda (jumlah integer micro-USD per 1M token; tidak
+ada tabel harga yang dikirim bersama bloodwall). Baris
+`[[price]]` dengan `effective_from` lebih baru tidak menghargai
+ulang pemakaian lama.
 
 ## Preset setup
 
 `bloodwall setup --target opencode --preset 9routerx --model <id>`
-menghasilkan konfigurasi agent. Preset-preset itu setara dan
-opt-in: 9RouterX lokal (`http://127.0.0.1:20128/v1`),
-SUPERTOKEN, penyedia lain yang kompatibel dengan OpenAI, atau manual.
-Selalu lewatkan `--target` (`opencode` atau `claude-code`). Itulah
-yang menentukan konfigurasi agent mana yang ditulis.
-Skema OpenCode V1/V2 dideteksi dan digabungkan dengan backup; API
-key hanya ditulis sebagai referensi `{env:...}`. Untuk Claude Code
-ia mencetak baris env untuk Anda jalankan sendiri. Tidak ada endpoint yang berubah
-secara diam-diam, dan tidak ada pengambilan daftar model dalam build ini.
+menghasilkan config agent. Presetnya setara dan opt-in: 9RouterX
+lokal (`http://127.0.0.1:20128/v1`), SUPERTOKEN
+([supertoken.id](https://supertoken.id)), provider
+OpenAI-compatible lain, atau manual. Selalu berikan `--target`
+(`opencode` atau `claude-code`). Skema OpenCode V1/V2 dideteksi
+dan digabung dengan backup; API key hanya ditulis sebagai
+referensi `{env:...}`. Untuk Claude Code ia mencetak baris env
+untuk Anda jalankan sendiri. Tidak ada endpoint yang berubah
+diam-diam, dan tidak ada pengambilan daftar model di build ini.
 
-Pengungkapan: dipelihara oleh Muhammad Dian
+Disclosure: dikelola oleh Muhammad Dian
 ([@yanstd888](https://github.com/yanstd888)), yang juga membangun
-9RouterX dan [SUPERTOKEN](https://supertoken.id). Preset-preset itu
-berada di samping opsi lainnya; bloodwall bekerja dengan penyedia apa pun.
+9RouterX dan [SUPERTOKEN](https://supertoken.id). Preset-preset
+itu duduk sejajar opsi lain; bloodwall bekerja dengan provider
+apa pun.
 
 ## FAQ
 
-**Perilaku jaringan.** Tidak ada kode jaringan dalam build ini untuk phone home, yang merupakan pernyataan yang lebih kuat daripada pengaturan yang harus Anda percayai.
+**Perilaku jaringan.** Tidak ada kode jaringan di build ini untuk
+phone home, pernyataan yang lebih kuat daripada setting yang
+harus Anda percaya. Tanpa akun, tanpa telemetri.
 
-**Perilaku crash.** Secara default hook fail open dan
-agent berjalan normal; guard yang merusak sesi Anda akan
-dicopot, sehingga ia dibangun untuk menghilang saat error. Dua
-pengecualian: payload di atas 64 MiB ditahan
-alih-alih diteruskan tanpa dipindai, dan menetapkan
-`fail_closed = true` dalam konfigurasi Anda membuat payload malformed
-memblokir alih-alih diteruskan.
+**Perilaku crash.** Secara default hook fail open dan agent
+berjalan normal. Dua pengecualian: payload di atas 64 MiB ditahan
+alih-alih lewat tanpa dipindai, dan `fail_closed = true` di
+config Anda membuat payload malformed memblokir alih-alih lewat.
 
-**Melonggarkan path.** Dalam `~/.bloodwall/config.toml` Anda sendiri
-(`allow_paths`). `.bloodwall.toml` proyek hanya dapat memperketat
-kebijakan (batas loop/budget lebih rendah, fail-closed); ia tidak dapat melonggarkan
-penolakan credential, karena repositori yang di-clone dapat mengirim
-file itu. Redaksi key penyedia (Tier A) tidak dapat dimatikan; baris
-konfigurasi yang mencobanya ditandai oleh `doctor` sebagai masalah
-dan tidak berpengaruh.
+**Melonggarkan path.** Di `~/.bloodwall/config.toml` Anda sendiri
+(`allow_paths`). `.bloodwall.toml` proyek hanya boleh memperketat
+kebijakan; ia tidak bisa melonggarkan penolakan credential, karena
+repo hasil clone bisa membawa file itu. Redaksi key provider
+(Tier A) tidak bisa dimatikan.
 
-**Agent yang didukung.** Hook Claude Code terlebih dahulu, karena di sanalah kontrak hook terbukti; OpenCode mendapat pembuatan konfigurasi saat ini, dan penyambungan permukaan hook-nya menunggu hingga dapat diverifikasi dengan cara yang sama alih-alih dijanjikan dari lembar spesifikasi.
+**Agent yang didukung.** Hook Claude Code yang utama, terverifikasi
+terhadap Claude Code 2.1.358 asli dengan mock server Anthropic
+lokal. OpenCode menjalankan engine yang sama lewat plugin di
+`adapters/opencode/`, terverifikasi terhadap OpenCode 1.19.6
+dengan mock provider lokal. Codex menjalankannya lewat adapter
+command-hook di `adapters/codex/`, terverifikasi terhadap
+codex-cli 0.164.0-alpha.9 dengan mock provider Responses lokal dan
+server MCP lokal: pembacaan credential dan edit `apply_patch` file
+credential ditolak sebelum tool berjalan, patch biasa tetap
+mendarat, output secret MCP dan Bash hanya sampai ke model dalam
+keadaan teredaksi, dan output teredaksi tiba sebagai
+block feedback karena Codex tidak punya `updatedToolOutput`. Di kedua
+adapter, tier ask memblokir alih-alih bertanya (ask = block), dan
+keduanya belum terhubung ke CI — lihat README tiap adapter untuk
+batas pastinya. Cursor punya prototipe gate-0 di
+`adapters/cursor/`, terbukti terhadap mock dispatch semantik
+terdokumentasi, belum terhadap instalasi Cursor asli (mock-only).
+Agent lain belum didukung.
 
-## Kontribusi
+## Berkontribusi
 
-Jika Anda menemukan false positive dalam pekerjaan nyata, laporan itu lebih penting daripada permintaan fitur: bawa fixture sintetis yang mereproduksinya, katakan pekerjaan sah apa yang diganggunya, dan jangan pernah menempelkan key asli ke issue untuk membuktikan poin tentang redaksi. Laporan keamanan melalui pelaporan kerentanan privat
-GitHub; lihat [SECURITY.md](SECURITY.md). Tidak ada
-bug bounty.
+Jika Anda menemukan false positive di pekerjaan asli, laporan itu
+lebih penting daripada permintaan fitur: bawa fixture sintetis
+yang mereproduksinya, sebut pekerjaan sah apa yang terganggu, dan
+jangan pernah menempel key asli ke issue untuk membuktikan soal
+redaksi. Laporan keamanan lewat private vulnerability reporting
+GitHub; lihat [SECURITY.md](SECURITY.md). Tidak ada bug bounty.
 
 Proyek independen, tidak berafiliasi dengan Anomaly. Berlisensi MIT.
