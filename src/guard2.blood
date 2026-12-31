@@ -999,3 +999,81 @@ test "guard2 manifest caps statement parse" {
     let commented = parse_manifest_caps("Package { name: \"x\" } // caps: [.Stdio]\n")
     assert commented.caps_declared == false
 }
+
+// Code view: comments stripped, string contents blanked (quotes and
+// newlines preserved) so detectors only see real code.
+pub fn blood_code_view(content: str) -> str {
+    let bytes = content.bytes()
+    var out: Vec<u8> = []
+    let n = bytes.len()
+    let i: u64 = 0
+    var in_str = false
+    while (i < n) {
+        let b = bytes.get_view(i)
+        if b is .Some(byte) {
+            if in_str {
+                if byte == 92 {
+                    out.push(32)
+                    let nb = bytes.get_view(i + 1)
+                    if nb is .Some(next) {
+                        if next == 10 { out.push(10) } else { out.push(32) }
+                        i += 2
+                        continue
+                    }
+                    i += 1
+                    continue
+                }
+                if byte == 34 {
+                    out.push(34)
+                    in_str = false
+                    i += 1
+                    continue
+                }
+                if byte == 10 { out.push(10) } else { out.push(32) }
+                i += 1
+                continue
+            }
+            if byte == 34 {
+                out.push(34)
+                in_str = true
+                i += 1
+                continue
+            }
+            if byte == 47 {
+                let nb = bytes.get_view(i + 1)
+                if nb is .Some(next) {
+                    if next == 47 {
+                        i += 2
+                        while (i < n) {
+                            let cb = bytes.get_view(i)
+                            if cb is .Some(c) {
+                                if c == 10 { break }
+                            }
+                            i += 1
+                        }
+                        continue
+                    }
+                    if next == 42 {
+                        i += 2
+                        while (i + 1 < n) {
+                            let cb = bytes.get_view(i)
+                            let nb2 = bytes.get_view(i + 1)
+                            if cb is .Some(c) && nb2 is .Some(d) {
+                                if c == 42 && d == 47 {
+                                    i += 2
+                                    break
+                                }
+                                if c == 10 { out.push(10) }
+                            }
+                            i += 1
+                        }
+                        continue
+                    }
+                }
+            }
+            out.push(byte)
+        }
+        i += 1
+    }
+    str(out)
+}
