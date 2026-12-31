@@ -395,7 +395,7 @@ pub fn run_hook() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.
         if event_opt is .Some(v) {
             event_name = v
         }
-        if event_name != "PreToolUse" && event_name != "PostToolUse" &&
+        if event_name != "PreToolUse" && event_name != "PostToolUse" && event_name != "UserPromptSubmit" &&
             state.payload_malformed(payload) && state.fail_closed_enabled(payload) {
             std.sys.Stdio.eprintln("bloodwall: fail_closed: malformed hook payload blocked (no recognizable hook event). Fix the payload or set fail_closed = false in ~/.bloodwall/config.toml.")
             return 2

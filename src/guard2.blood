@@ -19,66 +19,12 @@ fn lower(s: str) -> str {
     s.clone()
 }
 
-fn words(command: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let parts = lower(command).split(" ")
-    let i: u64 = 0
-    while (i < parts.len()) {
-        let item = parts.get_view(i)
-        if item is .Some(part) {
-            let trimmed = part.trim()
-            if trimmed.len() > 0 {
-                out.push(trimmed.clone())
-            }
-        }
-        i += 1
-    }
-    out
-}
-
-fn base_name(word: str) -> str {
-    let start: u64 = 0
-    let i: u64 = 0
-    while (i < word.len()) {
-        let b = word.byte(i)
-        if b == 47 || b == 92 {
-            start = i + 1
-        }
-        i += 1
-    }
-    word[start..word.len()].clone()
-}
-
 // blood pkg add / blood toolchain install|update downloads
 // code or a compiler with no central registry review; ask.
 pub fn blood_install_decision(command: str) -> bloodwall.policy.Decision {
-    let ws = words(command)
-    let i: u64 = 0
-    while (i + 2 < ws.len()) {
-        let a = ws.get_view(i)
-        let b = ws.get_view(i + 1)
-        let c = ws.get_view(i + 2)
-        if a is .Some(first) {
-            if b is .Some(second) {
-                if c is .Some(third) {
-                    let prog = base_name(first.to_owned())
-                    let at_command = i == 0
-                    if i > 0 {
-                        let prev = ws.get_view(i - 1)
-                        if prev is .Some(pv) {
-                            at_command = pv == "&&" || pv == "||" || pv == ";" || pv == "|"
-                        }
-                    }
-                    if at_command && (prog == "blood" || prog == "blood.exe") &&
-                        ((second == "pkg" && (third == "add" || third == "install" || third == "update")) ||
-                         (second == "toolchain" && (third == "install" || third == "update" || third == "add"))) {
-                        return bloodwall.policy.ask("blood-install",
-                            "bloodwall: '${second} ${third}' downloads Blood package/toolchain code from Git with no central registry review. Confirm the source, pin rev/toolchain, and run 'bloodwall scan' on the result before building.")
-                    }
-                }
-            }
-        }
-        i += 1
+    if bloodwall.policy.shell_has_blood_install(command, 0) {
+        return bloodwall.policy.ask("blood-install",
+            "bloodwall: this command downloads Blood package/toolchain code from Git with no central registry review. Confirm the source, pin rev/toolchain, and run 'bloodwall scan' on the result before building.")
     }
     bloodwall.policy.allow()
 }
@@ -101,8 +47,8 @@ pub fn is_egress_call(tool: str, input_raw: str) -> bool {
         return true
     }
     if tool == "Bash" {
-        return bloodwall.egress.is_egress_command(
-            bloodwall.hook.decode_json_escapes(input_raw))
+        let command = bloodwall.egress.input_string(input_raw, "command")
+        if command is .Some(text) { return bloodwall.egress.is_egress_command(text) }
     }
     false
 }
@@ -148,51 +94,10 @@ pub fn prompt_decision(prompt: str) -> bloodwall.policy.Decision {
 }
 
 // ---- manifest capability diff ----
-pub fn manifest_caps(text: str) -> Vec<str> {
-    let low = lower(text)
-    let known: Vec<str> = [".stdio", ".env", ".fs", ".clock", ".net",
-        ".process", ".db", ".tls", ".crypto", ".random", ".ffi"]
-    let out: Vec<str> = []
-    // Only caps/Grant lines count, not prose mentioning a cap.
-    let lines = low.lines()
-    let i: u64 = 0
-    while (i < lines.len()) {
-        let item = lines.get_view(i)
-        if item is .Some(line) {
-            if line.contains("caps") || line.contains("grant") {
-                let k: u64 = 0
-                while (k < known.len()) {
-                    let cap_opt = known.get_view(k)
-                    if cap_opt is .Some(cap) {
-                        if line.contains(cap) {
-                            let seen = false
-                            let s: u64 = 0
-                            while (s < out.len()) {
-                                let existing = out.get_view(s)
-                                if existing is .Some(v) {
-                                    if v == cap {
-                                        seen = true
-                                    }
-                                }
-                                s += 1
-                            }
-                            if seen == false {
-                                out.push(cap.to_owned())
-                            }
-                        }
-                    }
-                    k += 1
-                }
-            }
-        }
-        i += 1
-    }
-    out
-}
-
 pub fn caps_added(old_text: str, new_text: str) -> Vec<str> {
-    let old_caps = manifest_caps(old_text)
-    let new_caps = manifest_caps(new_text)
+    let old_caps = bloodwall.scan.manifest_caps(old_text)
+    if bloodwall.contains_str(old_caps, "unrestricted") { return [] }
+    let new_caps = bloodwall.scan.manifest_caps(new_text)
     let added: Vec<str> = []
     let i: u64 = 0
     while (i < new_caps.len()) {
@@ -219,7 +124,7 @@ pub fn caps_added(old_text: str, new_text: str) -> Vec<str> {
 }
 
 pub fn cap_is_broad(cap: str) -> bool {
-    cap == ".net" || cap == ".process" || cap == ".db" ||
+    cap == "unrestricted" || cap == ".net" || cap == ".process" || cap == ".db" ||
         cap == ".ffi" || cap == ".tls" || cap == ".crypto"
 }
 
@@ -254,6 +159,7 @@ test "guard2 blood install guard" {
     assert blood_install_decision("blood test").action == bloodwall.policy.ALLOW
     assert blood_install_decision("echo blood pkg add").action == bloodwall.policy.ALLOW
     assert blood_install_decision("ls && blood pkg add x").action == bloodwall.policy.ASK
+    assert blood_install_decision("true; env FOO=1 \"blood\" pkg add x").action == bloodwall.policy.ASK
 }
 
 test "guard2 trifecta" {
@@ -261,6 +167,7 @@ test "guard2 trifecta" {
     assert trifecta_armed(armed)
     assert trifecta_decision(armed, "WebFetch", "{}").action == bloodwall.policy.DENY
     assert trifecta_decision(armed, "Bash", "{\"command\":\"curl https://x\"}").action == bloodwall.policy.DENY
+    assert trifecta_decision(armed, "Bash", "{\"command\":\"curl --version\"}").action == bloodwall.policy.DENY
     assert trifecta_decision(armed, "Read", "{}").action == bloodwall.policy.ALLOW
     assert trifecta_decision("trifecta private\n", "WebFetch", "{}").action == bloodwall.policy.ALLOW
     assert looks_private("Read", "{\"file_path\":\".env\"}", 0)
@@ -279,4 +186,12 @@ test "guard2 prompt secret and cap diff" {
     assert toolchain_pin(old_manifest) == "0.0.28"
     assert toolchain_pin(new_manifest) == ""
     assert caps_added(new_manifest, old_manifest).len() == 0
+    let commented = "Package { caps: [.Fs] // caps: [.Net]\n}"
+    let multiline = "Package { caps: [\n .Fs,\n .Net\n] }"
+    assert bloodwall.contains_str(caps_added(commented, multiline), ".net")
+    let omitted = "Package { test_caps: [] }"
+    assert bloodwall.contains_str(caps_added(commented, omitted), "unrestricted")
+    assert caps_added(omitted, commented).len() == 0
+    assert bloodwall.contains_str(caps_added("Package { caps: [] }", omitted), "unrestricted")
+    assert caps_added("Workspace {}", "Workspace { grants: [Grant { caps: [.Net] }] }").len() == 1
 }

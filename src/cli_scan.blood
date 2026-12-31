@@ -145,6 +145,15 @@ pub fn run_scan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     rc
 }
 
+struct ScanAlias {
+    path: str
+    identity: str
+    hash: str
+    link: bool
+    audit: str
+    primary: u64
+}
+
 fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let json_out = parsed.json_out
     let accept_pins = parsed.accept_pins
@@ -162,8 +171,10 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
         while (c < candidates.len()) {
             let cand = candidates.get_view(c)
             if cand is .Some(path) {
-                if state.read_opt(path.to_owned()) is .Some(_) {
+                if state.read_lossy(path.to_owned()) is .Some(_) {
                     files.push(path.to_owned())
+                } else if state.path_info(path.to_owned()).kind != "missing" {
+                    missing.push(path.to_owned())
                 }
             }
             c += 1
@@ -194,51 +205,34 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
         }
         return error_exit("scan", "scan: cannot read '${first_missing}' (${missing.len()} unreadable path(s))", json_out)
     }
-    // Dedupe repeated paths: same device+inode, or a symlink
-    // whose content matches an already-listed file (stat reads
-    // the link itself, so inode alone cannot alias-match).
+    // Keep one generic scan and pin decision per file, while
+    // preserving every distinct Blood audit selected by its aliases.
     let deduped: Vec<str> = []
-    let seen_inodes: Vec<str> = []
-    let seen_contents: Vec<str> = []
-    let seen_symlink_contents: Vec<str> = []
-    let d: u64 = 0
-    while (d < files.len()) {
-        let item = files.get_view(d)
-        if item is .Some(path) {
-            let identity = state.file_identity(path.to_owned())
-            let content_id = ""
-            let lossy = state.read_lossy(path.to_owned())
-            if lossy is .Some(l) {
-                // Exact bytes, not lossy text: two binary files
-                // differing only in non-text bytes are not the
-                // same file (item 10).
-                content_id = l.exact_hash
-            }
-            let link = state.is_symlink(path.to_owned())
-            let duplicate = false
-            if identity.len() > 0 && contains_str(seen_inodes, identity) {
-                duplicate = true
-            }
-            if content_id.len() > 0 && link && contains_str(seen_contents, content_id) {
-                duplicate = true
-            }
-            if content_id.len() > 0 && link == false && contains_str(seen_symlink_contents, content_id) {
-                duplicate = true
-            }
-            if duplicate == false {
-                if identity.len() > 0 {
-                    seen_inodes.push(identity)
+    let scanned: Vec<str> = []
+    let aliases: Vec<ScanAlias> = []
+    for path in files {
+        let identity = state.file_identity(path)
+        let lossy = state.read_lossy(path)
+        if lossy is .Some(l) {
+            let link = state.is_symlink(path)
+            let audit = scan.blood_audit_class(path)
+            let primary = deduped.len()
+            for alias in aliases {
+                // Symlinks have their own inode; match exact bytes
+                // when at least one side is a symlink.
+                if (identity.len() > 0 && alias.identity == identity) ||
+                    ((link || alias.link) && alias.hash == l.exact_hash) {
+                    primary = alias.primary
+                    break
                 }
-                if content_id.len() > 0 {
-                    seen_contents.push(content_id.clone())
-                    if link {
-                        seen_symlink_contents.push(content_id)
-                    }
-                }
-                deduped.push(path.to_owned())
             }
+            if primary == deduped.len() {
+                deduped.push(path.clone())
+            }
+            aliases.push(ScanAlias { path: path.clone(), identity: identity, hash: l.exact_hash.clone(), link: link, audit: audit, primary: primary })
+        } else {
+            return error_exit("scan", "scan: cannot read '${path}'", json_out)
         }
-        d += 1
     }
     files = deduped
     let home = state.home_dir()
@@ -301,7 +295,19 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
             let lossy_opt = state.read_lossy(path.to_owned())
             if lossy_opt is .Some(lossy) {
                 let text = lossy.text
+                scanned.push(path.to_owned())
                 let file_findings = scan.assess(path.to_owned(), text)
+                let audits: Vec<str> = [scan.blood_audit_class(path.to_owned())]
+                for alias in aliases {
+                    if alias.primary == f && alias.audit.len() > 0 && contains_str(audits, alias.audit) == false {
+                        if alias.hash != lossy.exact_hash {
+                            return error_exit("scan", "scan: '${path}' changed while resolving scan aliases; retry the scan", json_out)
+                        }
+                        file_findings = scan.add_blood_findings(move file_findings, alias.path, text)
+                        audits.push(alias.audit.clone())
+                        scanned.push(alias.path.clone())
+                    }
+                }
                 if ends_with_ci(path, ".json") && scan.canonical_json(text) is .None {
                     // Invalid JSON was pinned as clean (RA2-11):
                     // the agent would fail or fall back, and the
@@ -553,6 +559,8 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
                     }
                     item_idx += 1
                 }
+            } else {
+                return error_exit("scan", "scan: cannot read '${path}'", json_out)
             }
         }
         f += 1
@@ -583,8 +591,8 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
         let out = std.bytes.Bytes.new()
         out.push_str("{\"scanned\":[")
         let sidx: u64 = 0
-        while (sidx < files.len()) {
-            let item = files.get_view(sidx)
+        while (sidx < scanned.len()) {
+            let item = scanned.get_view(sidx)
             if item is .Some(path) {
                 if sidx > 0 {
                     out.push_str(",")
@@ -617,12 +625,12 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
             }
             n += 1
         }
-        out.push_str("],\"nothing_scanned\":${files.len() == 0},\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n")
+        out.push_str("],\"nothing_scanned\":${scanned.len() == 0},\"summary\":{\"high\":${high},\"medium\":${medium},\"low\":${low_count}}}\n")
         let rendered = try out.to_str()
         if rendered is .Ok(text) {
             let written = try std.sys.Stdio.write_out(text)
             if written is .Ok(_) {
-                if high + medium > 0 || files.len() == 0 {
+                if high + medium > 0 || scanned.len() == 0 {
                     return 1
                 }
                 return 0
@@ -631,16 +639,16 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
         return error_exit("scan", "scan: could not write output", true)
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("bloodwall scan: ${files.len()} file(s) scanned\n")
+    out.push_str("bloodwall scan: ${scanned.len()} file(s) scanned\n")
     let sidx: u64 = 0
-    while (sidx < files.len()) {
-        let item = files.get_view(sidx)
+    while (sidx < scanned.len()) {
+        let item = scanned.get_view(sidx)
         if item is .Some(path) {
             out.push_str("  scanned ${path}\n")
         }
         sidx += 1
     }
-    if files.len() == 0 {
+    if scanned.len() == 0 {
         if paths.len() == 0 {
             out.push_str("  nothing found to scan (looked for .mcp.json, SKILL.md, AGENTS.md, .claude/settings.json, ~/.claude/settings.json); this is not a clean result\n")
         } else {
@@ -668,7 +676,7 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
     if rendered is .Ok(text) {
         let written = try std.sys.Stdio.write_out(text)
         if written is .Ok(_) {
-            if high + medium > 0 || files.len() == 0 {
+            if high + medium > 0 || scanned.len() == 0 {
                 return 1
             }
             return 0
