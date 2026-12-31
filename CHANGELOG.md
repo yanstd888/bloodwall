@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Outbound secret guard + loop-cycle detection + `explain` /
+  `verify` commands. PreToolUse now denies writing a literal
+  secret into a file (Write/Edit/NotebookEdit/apply_patch;
+  credential-file writes such as `.env` still only ask) and
+  sending one through a network command (curl/wget/ssh/rsync
+  and similar, or any URL-bearing command); a secret in
+  WebFetch/MCP arguments asks. Env-var references and
+  placeholders pass. Reasons name kinds only, never values.
+  Loop guard also stops A-B-A-B oscillation at the same
+  threshold as identical calls; a changed result resets it.
+  `bloodwall explain [--json] [--tool NAME] [--input TEXT]
+  [--] COMMAND...` prints decision/kind/reason/safer
+  alternative (exit 1 on ask/deny, nothing executes).
+  `bloodwall verify [--json]` runs a built-in 20-case guard
+  corpus through the same decisions. COMPARISON.md adds a
+  dated, source-linked comparison against
+  destructive_command_guard, Guardrails AI, caveman, and
+  headroom, including where each is stronger.
+
 - Toolchain: Blood 0.0.26 -> 0.0.28 in CI, release, and
   harness workflows (four-platform archive SHA-256 values
   from the official v0.0.28 release notes; the Linux x86_64

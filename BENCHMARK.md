@@ -443,6 +443,16 @@ unwarned injection, route around a denial, or be confused by a
 warning — none of that is measured here.
 
 
+## Guard corpus (`bloodwall verify`, 2026-12-31)
+
+20 built-in cases (credential read, destructive ask/allow,
+secret embed/egress deny/ask, env-reference and placeholder
+allow, clean commands) run through the same pure decisions
+as the hook: **20/20 passed** on the unreleased binary.
+This is a regression corpus shaped like the rules, not a
+real-world false-positive rate; that remains unmeasured
+below. Reproduce: `bloodwall verify` (or `--json`).
+
 ## Not measured
 
 - **Q3 cost delta on real sessions** — the synthetic replay
