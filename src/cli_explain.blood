@@ -156,7 +156,7 @@ pub fn explain_decision(tool: str, input: str) -> policy.Decision {
         decision = guard2.prompt_decision(input)
     }
     if decision.action != policy.DENY {
-        let allow_embed = decision.action == policy.ASK &&
+        let _allow_embed = decision.action == policy.ASK &&
             decision.kind == "credential-path"
         let outbound = egress.decide_outbound(tool, input)
         if outbound.action == policy.DENY ||
