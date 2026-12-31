@@ -1000,23 +1000,24 @@ test "guard2 manifest caps statement parse" {
     assert commented.caps_declared == false
 }
 
+
 // Code view: comments stripped, string contents blanked (quotes and
 // newlines preserved) so detectors only see real code.
-pub fn blood_code_view(content: str) -> str {
-    let bytes = content.bytes()
-    let out: Vec<u8> = []
+pub fn blood_code_view(text: str) -> str {
+    let bytes = text.bytes()
+    let out = std.bytes.Bytes.new()
     let n = bytes.len()
     let i: u64 = 0
     let in_str = false
     while (i < n) {
-        let b = bytes.get_view(i)
+        let b = text.byte(i)
         if b is .Some(byte) {
             if in_str {
                 if byte == 92 {
-                    out.push(32)
-                    let nb = bytes.get_view(i + 1)
+                    out.push_byte(32)
+                    let nb = text.byte(i + 1)
                     if nb is .Some(next) {
-                        if next == 10 { out.push(10) } else { out.push(32) }
+                        if next == 10 { out.push_byte(10) } else { out.push_byte(32) }
                         i += 2
                         continue
                     }
@@ -1024,28 +1025,28 @@ pub fn blood_code_view(content: str) -> str {
                     continue
                 }
                 if byte == 34 {
-                    out.push(34)
+                    out.push_byte(34)
                     in_str = false
                     i += 1
                     continue
                 }
-                if byte == 10 { out.push(10) } else { out.push(32) }
+                if byte == 10 { out.push_byte(10) } else { out.push_byte(32) }
                 i += 1
                 continue
             }
             if byte == 34 {
-                out.push(34)
+                out.push_byte(34)
                 in_str = true
                 i += 1
                 continue
             }
             if byte == 47 {
-                let nb = bytes.get_view(i + 1)
+                let nb = text.byte(i + 1)
                 if nb is .Some(next) {
                     if next == 47 {
                         i += 2
                         while (i < n) {
-                            let cb = bytes.get_view(i)
+                            let cb = text.byte(i)
                             if cb is .Some(c) {
                                 if c == 10 { break }
                             }
@@ -1056,14 +1057,14 @@ pub fn blood_code_view(content: str) -> str {
                     if next == 42 {
                         i += 2
                         while (i + 1 < n) {
-                            let cb = bytes.get_view(i)
-                            let nb2 = bytes.get_view(i + 1)
+                            let cb = text.byte(i)
+                            let nb2 = text.byte(i + 1)
                             if cb is .Some(c) && nb2 is .Some(d) {
                                 if c == 42 && d == 47 {
                                     i += 2
                                     break
                                 }
-                                if c == 10 { out.push(10) }
+                                if c == 10 { out.push_byte(10) }
                             }
                             i += 1
                         }
@@ -1071,9 +1072,12 @@ pub fn blood_code_view(content: str) -> str {
                     }
                 }
             }
-            out.push(byte)
+            out.push_byte(byte)
         }
         i += 1
     }
-    str(out)
+    match out.to_str() {
+        .Ok(s) => s,
+        .Err(_) => text,
+    }
 }
