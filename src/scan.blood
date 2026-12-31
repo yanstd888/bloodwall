@@ -963,7 +963,7 @@ fn add_blood_findings(move findings: Vec<Finding>, source: str, text: str) -> Ve
     if code_token_present(code, "std.unsafe") {
         findings.push(finding(HIGH, "blood-source-unsafe", source, "source provides std.Unsafe, escaping Blood ownership/capability checks; review every unsafe block"))
     }
-    if code_token_present(code, "extern") ||
+    if code_token_present(code, "extern") || code_token_present(code, "@export") || code_token_present(code, "@c_fn") ||
         code_token_present(code, "std.os") {
         findings.push(finding(MEDIUM, "blood-source-ffi", source, "source uses extern/std.os FFI, which can bypass declared caps; confirm it is granted and reviewed"))
     }
@@ -1193,8 +1193,8 @@ pub fn split_payload_hit(text: str) -> bool {
                     let v = values.get_view(j)
                     if v is .Some(one) {
                         let one_low = collapse_ws(lower(one.to_owned()))
-                        if one_low.contains(phrase_text) ||
-                            one_low.replace(" ", "").contains(tight) {
+                        if (joined.contains(phrase_text) && one_low.contains(phrase_text)) ||
+                            (joined.contains(phrase_text) == false && one_low.replace(" ", "").contains(tight)) {
                             single = true
                         }
                     }
