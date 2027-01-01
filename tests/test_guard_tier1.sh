@@ -49,7 +49,7 @@ OUT=$("$BIN" explain --tool Grep --input '{"pattern":"KEY","path":"/app/.env"}' 
 check "B explain grep credential deny" contains "$OUT" 'decision: deny'
 OUT=$("$BIN" verify 2>&1); RC=$?
 check "B verify corpus" test "$RC" -eq 0
-check "B verify count" contains "$OUT" '62/62'
+check "B verify count" contains "$OUT" '64/64'
 
 hook() { printf '%s' "$1" | "$BIN" hook; }
 KEY="sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
@@ -270,6 +270,52 @@ OUT=$("$BIN" scan --false-green "$REPO" 2>&1); RC=$?
 check "L false-green self clean" test "$RC" -eq 0
 OUT=$("$BIN" scan --ci "$REPO" 2>&1); RC=$?
 check "L ci self clean" test "$RC" -eq 0
+
+
+# M: stale line-addressed in-place edit ask, self-truncation
+# deny, and scan --ci Blood toolchain vs package.blood pin.
+OUT=$("$BIN" explain --input "sed -i '5d' src/main.py" 2>&1); RC=$?
+check "M explain sed line ask" test "$RC" -eq 1
+check "M explain sed kind" contains "$OUT" 'kind: stale-line-edit'
+OUT=$("$BIN" explain --input "sed -i 's/old/new/' src/main.py" 2>&1); RC=$?
+check "M explain sed grounded allow" test "$RC" -eq 0
+OUT=$("$BIN" explain --input "perl -i -pe '\$. == 5 and s/old/new/' src/main.py" 2>&1); RC=$?
+check "M explain perl line ask" contains "$OUT" 'kind: stale-line-edit'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"m1\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sort notes.txt > notes.txt\"}}")
+check "M hook self-truncation deny" contains "$OUT" 'deny'
+check "M hook self-truncation temp advice" contains "$OUT" 'temp file'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"m2\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat notes.txt >> notes.txt\"}}")
+check "M hook append allow" test -z "$OUT"
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"m3\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat notes.txt > other.txt\"}}")
+check "M hook different file allow" test -z "$OUT"
+mkdir -p "$TMP/ciproj/.github/workflows"
+cat > "$TMP/ciproj/package.blood" <<'EOF'
+Package {
+  name: "ciproj"
+  toolchain: "0.0.30"
+  caps: [.Stdio]
+}
+EOF
+cat > "$TMP/ciproj/.github/workflows/ci.yml" <<'EOF'
+env:
+  BLOOD_VERSION: "0.0.29"
+jobs:
+  b:
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: blood test
+EOF
+OUT=$("$BIN" scan --ci "$TMP/ciproj" 2>&1); RC=$?
+check "M ci toolchain mismatch exit" test "$RC" -eq 1
+check "M ci toolchain mismatch kind" contains "$OUT" 'ci-blood-toolchain-mismatch'
+check "M ci toolchain mismatch heuristic" contains "$OUT" 'heuristic: line 2'
+sed -i 's/0.0.29/0.0.30/' "$TMP/ciproj/.github/workflows/ci.yml"
+OUT=$("$BIN" scan --ci "$TMP/ciproj" 2>&1); RC=$?
+check "M ci toolchain match exit" test "$RC" -eq 0
+sed -i 's/0.0.30/0.0.29/' "$TMP/ciproj/.github/workflows/ci.yml"
+printf 'Package {\n  name: "ciproj"\n  caps: [.Stdio]\n}\n' > "$TMP/ciproj/package.blood"
+OUT=$("$BIN" scan --ci "$TMP/ciproj" 2>&1); RC=$?
+check "M ci no pin silent exit" test "$RC" -eq 0
 
 if [ "$FAIL" -eq 0 ]; then echo "guard tier1: PASS"; else echo "guard tier1: FAIL"; fi
 exit "$FAIL"
