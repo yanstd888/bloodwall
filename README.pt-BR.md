@@ -29,11 +29,11 @@ Cursor (`adapters/cursor/`) é protótipo, verificado só com mock,
 ainda não contra uma instalação real do Cursor. Outros agentes ainda
 não são suportados.
 
-> Status: **v0.3.4, lançada em 2026-12-29.** Adapter do Codex, dedup
+> Status: **v0.3.5, lançada em 2027-01-01.** Adapter do Codex, dedup
 > reversível (opt-in, desligado por padrão) e endurecimento de
-> shell/scan, sobre a v0.3.3. Coberto por 162 package tests.
-> `bloodwall version` reporta `0.3.4`. Build a partir do código-fonte
-> precisa de Blood 0.0.28 e Clang 16+.
+> shell/scan, sobre a v0.3.3. Coberto por 190 package tests.
+> `bloodwall version` reporta `0.3.5`. Build a partir do código-fonte
+> precisa de Blood 0.0.30 e Clang 16+.
 
 | Plataforma | Verificação |
 |---|---|
@@ -51,7 +51,7 @@ plataforma, verifica contra o `SHA256SUMS.txt` da release (checksum
 divergente não instala nada) e coloca em `~/.local/bin/bloodwall`.
 Leia antes de fazer pipe para um shell; esse conselho vale para todo
 instalador, incluindo este. O script está neste repo como
-`install.sh`, e a forma com versão fixada é `sh install.sh v0.3.4`.
+`install.sh`, e a forma com versão fixada é `sh install.sh v0.3.5`.
 Para atualizar, rode o instalador de novo; ele substitui o binário no
 lugar e não mexe nos seus hooks nem na config.
 
@@ -73,7 +73,7 @@ build-provenance do GitHub para cada binário; com o GitHub CLI,
 verifique onde o arquivo foi buildado antes de executá-lo:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Depois mova para o `PATH` com o nome simples `bloodwall` (para o
@@ -141,8 +141,9 @@ repetitivo com parágrafos grandes estáveis, por isso o dedup fica
 desligado por padrão; nenhum percentual de economia em sessões reais é
 afirmado (números do corpus sintético em [BENCHMARK.md](BENCHMARK.md)).
 
-**UNRELEASED — na `main`, ainda não na v0.3.4.** O seguinte não faz
-parte da release v0.3.4 e existe apenas na branch `main`:
+**Novo na v0.3.5.**
+
+O seguinte faz parte do binário v0.3.5:
 
 - Outbound secret guard: escrever um secret literal em arquivo
   (Write/Edit/apply_patch) é negado, enviá-lo por comando de rede
@@ -154,7 +155,7 @@ parte da release v0.3.4 e existe apenas na branch `main`:
   idênticas.
 - `bloodwall explain -- rm -rf src` imprime a decisão, o tipo de
   regra e uma alternativa mais segura sem executar nada.
-- `bloodwall verify` roda o corpus de guard embutido (20 casos de
+- `bloodwall verify` roda o corpus de guard embutido (54 casos de
   ataque + limpos) pelas mesmas decisões.
 - Auditoria de scan de pacotes Blood (`package.blood` /
   `workspace.blood` / fontes `.blood`: `caps` ausente, caps
@@ -179,6 +180,7 @@ parte da release v0.3.4 e existe apenas na branch `main`:
 - Um hook UserPromptSubmit bloqueia secret literal colado antes de ele
   entrar no transcript (só o tipo do secret é reportado, nunca o
   valor).
+- **Mais auditorias e guardas na v0.3.5:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, guarda de escrita persistente (memória do agente, configurações, shell rc, git config), guarda de instalação contra pacotes alucinados e recusa do `git add` explícito de arquivos de credenciais.
 
 A comparação com destructive_command_guard, Guardrails AI, caveman e
 headroom — incluindo onde eles são mais fortes — está em

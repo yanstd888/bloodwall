@@ -4,7 +4,7 @@ Thanks for looking. Small pull requests review fastest. A failing test that show
 
 ## Toolchain
 
-bloodwall is written in Blood, and CI and releases currently use **Blood 0.0.28**, so use that version when you reproduce a problem or prepare a change because other Blood versions may behave differently while the language is still moving quickly. You also need a C toolchain that Blood can use on your platform; on Linux, CI installs Clang and LLD.
+bloodwall is written in Blood, and CI and releases currently use **Blood 0.0.30**, so use that version when you reproduce a problem or prepare a change because other Blood versions may behave differently while the language is still moving quickly. You also need a C toolchain that Blood can use on your platform; on Linux, CI installs Clang and LLD.
 
 ## Before you open a pull request
 

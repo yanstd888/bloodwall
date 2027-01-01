@@ -14,7 +14,7 @@
 
 **Claude Code가 우선이며, OpenCode와 Codex는 어댑터를 통해 지원합니다.** 훅 계약은 Claude Code에서 입증되었습니다. OpenCode(`adapters/opencode/`)와 Codex(`adapters/codex/`)는 동일한 엔진을 실행하며, 각각 로컬 목(mock) 프로바이더로 실제 런타임에서 검증되었습니다. Cursor 어댑터 프로토타입(`adapters/cursor/`)은 목으로만 검증되었고 실제 Cursor 설치에서는 아직 검증되지 않았습니다. 다른 에이전트는 아직 지원되지 않습니다(FAQ 참조).
 
-> 상태: **v0.3.4** (2026-12-29). Codex 어댑터, 되돌릴 수 있는 중복 제거(옵트인, 기본 꺼짐), 셸/스캔 강화. 패키지 테스트 162개로 커버됩니다. `bloodwall version`은 `0.3.4`를 보고합니다. 소스에서 빌드하려면 Blood 0.0.28과 Clang 16+가 필요합니다.
+> 상태: **v0.3.5** (2027-01-01). Codex 어댑터, 되돌릴 수 있는 중복 제거(옵트인, 기본 꺼짐), 셸/스캔 강화. 패키지 테스트 190개로 커버됩니다. `bloodwall version`은 `0.3.5`를 보고합니다. 소스에서 빌드하려면 Blood 0.0.30과 Clang 16+가 필요합니다. `verify` 코퍼스는 54개 케이스입니다.
 
 | 플랫폼 | 검증 |
 |---|---|
@@ -27,7 +27,7 @@
 
 ## Install (설치)
 
-Linux/macOS, 한 줄. 스크립트는 플랫폼용 릴리스 바이너리를 다운로드하고, 릴리스 `SHA256SUMS.txt`와 대조해 검증한 뒤(불일치하면 아무것도 설치하지 않음) `~/.local/bin/bloodwall`에 넣습니다. 셸에 파이프하기 전에 읽어보세요. 이 저장소의 `install.sh`이며, 버전 고정 형태는 `sh install.sh v0.3.4`입니다. 업그레이드는 설치 프로그램을 다시 실행하면 됩니다. 바이너리를 제자리에서 교체하고 훅과 설정은 건드리지 않습니다. 훅 병합과 `doctor` 실행까지 원하면 `--init`을 추가하세요.
+Linux/macOS, 한 줄. 스크립트는 플랫폼용 릴리스 바이너리를 다운로드하고, 릴리스 `SHA256SUMS.txt`와 대조해 검증한 뒤(불일치하면 아무것도 설치하지 않음) `~/.local/bin/bloodwall`에 넣습니다. 셸에 파이프하기 전에 읽어보세요. 이 저장소의 `install.sh`이며, 버전 고정 형태는 `sh install.sh v0.3.5`입니다. 업그레이드는 설치 프로그램을 다시 실행하면 됩니다. 바이너리를 제자리에서 교체하고 훅과 설정은 건드리지 않습니다. 훅 병합과 `doctor` 실행까지 원하면 `--init`을 추가하세요.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
@@ -40,20 +40,20 @@ Windows(PowerShell): 이 저장소의 `install.ps1`이 체크섬을 먼저 확�
 수동 설치를 선호하시나요? 릴리스 페이지에서 플랫폼용 바이너리(`linux-x86_64`, `linux-arm64`, `macos-arm64`, `windows-x86_64.exe`)와 `SHA256SUMS.txt`를 다운로드하고, 다운로드한 파일을 검증하세요. v0.3.1부터의 릴리스에는 각 바이너리에 대한 GitHub 빌드 출처 증명(attestation)도 포함됩니다. GitHub CLI가 있으면 실행 전에 파일이 어디서 빌드되었는지 확인하세요.
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 그다음 `PATH`에 일반 이름 `bloodwall`로 옮기고(그래야 `init`이 버전이 붙은 다운로드 파일명이 아닌 그 안정적인 이름을 훅 설정에 기록합니다) 훅을 설치하세요.
 
 ```sh
-grep 'bloodwall-v0.3.4-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.4-linux-x86_64
+grep 'bloodwall-v0.3.5-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.5-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.4-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.5-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
-macOS는 같은 흐름에서 `sha256sum` 대신 `shasum -a 256 -c -`를 사용합니다. Windows에서는 `(Get-FileHash .\bloodwall-v0.3.4-windows-x86_64.exe -Algorithm SHA256).Hash`를 `SHA256SUMS.txt`의 해당 줄과 비교한 뒤, `PATH`에 있는 폴더에 `bloodwall.exe`로 이름을 바꾸세요. `~/.local/bin`(또는 Windows 폴더)이 아직 `PATH`에 없으면 먼저 추가하거나, 이름을 바꾼 바이너리의 전체 경로로 `init`을 실행하세요.
+macOS는 같은 흐름에서 `sha256sum` 대신 `shasum -a 256 -c -`를 사용합니다. Windows에서는 `(Get-FileHash .\bloodwall-v0.3.5-windows-x86_64.exe -Algorithm SHA256).Hash`를 `SHA256SUMS.txt`의 해당 줄과 비교한 뒤, `PATH`에 있는 폴더에 `bloodwall.exe`로 이름을 바꾸세요. `~/.local/bin`(또는 Windows 폴더)이 아직 `PATH`에 없으면 먼저 추가하거나, 이름을 바꾼 바이너리의 전체 경로로 `init`을 실행하세요.
 
 모든 빌드는 일반적인 CPU 하한을 사용하므로 오래된 x86_64 및 arm64 머신이 AVX2나 Graviton2 요구 사항으로 배제되지 않습니다. `init`은 멱등하며, 다른 훅은 건드리지 않고, 잘못된 JSON 설정을 덮어쓰지 않고 거부합니다. `bloodwall init --remove`는 bloodwall 항목만 제거합니다. 소스에서 빌드: `blood test && BLOOD_CPU=generic blood build -o bloodwall`.
 
@@ -63,11 +63,15 @@ macOS는 같은 흐름에서 `sha256sum` 대신 `shasum -a 256 -c -`를 사용�
 
 **실행 전 가드.** `.env*`(`.env.example` 제외), `~/.ssh/`, `~/.aws/credentials`, `*.pem`, `id_*`, 알려진 토큰 저장소 읽기는 Read 도구와 명백한 셸 읽기를 통해 모두 거부됩니다. 파괴적인 명령은 먼저 묻습니다: 빌드 디렉터리 밖의 재귀 삭제, `git reset --hard`, `git push --force`(`--force-with-lease`는 아님), 재귀 `chmod 777`, 파괴적인 SQL, 다운로드를 셸에 파이프하기. bloodwall이 확신을 갖고 토큰화할 수 없는 명령은 보지 못한 채 실행되지 않고 묻습니다. 동일한 인수로 같은 도구를 결과 변화 없이 4회 초과 호출하면 루프로 중단됩니다. 선택적인 예산 상한은 측정된 토큰 기준, 또는 직접 작성한 날짜가 있는 `prices.toml` 요율에 따른 USD 기준으로 80%에서 경고하고 상한을 넘으면 거부합니다. 기본적으로 상한은 없습니다. USD 상한은 세션의 모든 모델 사용량을 사용 날짜별로 가격 책정할 수 있을 때만 적용되며, 그렇지 않으면 적용되지 않는다고 보고될 뿐 추측으로 가격을 매기지 않습니다.
 
-**아웃바운드 시크릿 가드 (UNRELEASED).** 마스킹이 시크릿이 모델에 도달하는 것을 막는다면, 아웃바운드 계층은 에이전트가 시크릿을 다시 넣는 것을 막습니다: 파일에 리터럴 시크릿 쓰기(Write/Edit/apply_patch)는 거부되고, 네트워크 명령(curl/wget/ssh/rsync 등)으로 보내는 것은 거부되며, WebFetch/MCP split-payload 인수에 든 시크릿은 먼저 묻습니다. 환경 변수 참조와 플레이스홀더는 통과합니다. `.env` 같은 자격 증명 파일에 쓰는 것은 그 파일의 목적이므로 묻기만 합니다. 루프 감지는 동일한 반복뿐 아니라 A-B-A-B 진동도 잡습니다(UNRELEASED). `bloodwall explain -- rm -rf src`는 아무것도 실행하지 않고 결정, 규칙 종류, 더 안전한 대안을 출력합니다(UNRELEASED). `bloodwall verify`는 내장 가드 코퍼스(공격 + 깨끗한 케이스 20개)를 동일한 결정으로 실행합니다(UNRELEASED). destructive_command_guard, Guardrails AI, caveman, headroom과의 비교(그들이 더 강한 부분 포함)는 [COMPARISON.md](COMPARISON.md)에 있습니다.
+**아웃바운드 시크릿 가드 (v0.3.5).** 마스킹이 시크릿이 모델에 도달하는 것을 막는다면, 아웃바운드 계층은 에이전트가 시크릿을 다시 넣는 것을 막습니다: 파일에 리터럴 시크릿 쓰기(Write/Edit/apply_patch)는 거부되고, 네트워크 명령(curl/wget/ssh/rsync 등)으로 보내는 것은 거부되며, WebFetch/MCP split-payload 인수에 든 시크릿은 먼저 묻습니다. 환경 변수 참조와 플레이스홀더는 통과합니다. `.env` 같은 자격 증명 파일에 쓰는 것은 그 파일의 목적이므로 묻기만 합니다. 루프 감지는 동일한 반복뿐 아니라 A-B-A-B 진동도 잡습니다(v0.3.5). `bloodwall explain -- rm -rf src`는 아무것도 실행하지 않고 결정, 규칙 종류, 더 안전한 대안을 출력합니다(v0.3.5). `bloodwall verify`는 내장 가드 코퍼스(공격 + 깨끗한 케이스 54개)를 동일한 결정으로 실행합니다(v0.3.5). destructive_command_guard, Guardrails AI, caveman, headroom과의 비교(그들이 더 강한 부분 포함)는 [COMPARISON.md](COMPARISON.md)에 있습니다.
 
-**세션 수준 가드 (UNRELEASED).** 세션이 비공개 데이터를 읽고 인젝션으로 표시된 콘텐츠를 모두 받은 뒤에는 아웃바운드 호출(WebFetch, MCP, 네트워크 명령)이 거부됩니다 — 치명적 삼중 요소(lethal trifecta) 유출 형태입니다. 파괴적인 명령에 대한 묻기(ask)는 먼저 `~/.bloodwall/snapshots/` 아래에 제한된 워크트리 스냅샷을 저장합니다(자격 증명 이름은 건너뜀, 깊이 2, 파일 최대 200개, 최대 8 MiB; 파일 복사이며 git stash가 아닙니다). `init`은 붙여넣은 리터럴 시크릿이 트랜스크립트에 남기 전에 차단하는 UserPromptSubmit 훅도 설치합니다(종류(kind)만 기록). `blood pkg add`와 `blood toolchain install`은 Blood에 중앙 레지스트리가 없으므로 먼저 묻습니다. `bloodwall scan --cap-diff OLD NEW`는 매니페스트 업데이트가 추가하는 기능을 나열하고, `doctor`는 매니페스트 툴체인 핀을 확인합니다(실행하지 않음). MCP 스캔은 도구 설명을 결합해 여러 설명에 나뉜 지시 문구도 잡습니다.
+**v0.3.5의 새 기능.** 아래 내용은 모두 v0.3.5 바이너리에 포함됩니다:
 
-**스캔과 보고.** `bloodwall scan`은 설치 전에 MCP 설정, `SKILL.md`, `AGENTS.md`, 에이전트 설정, Blood 패키지(`package.blood` / `workspace.blood` / `.blood` 소스: 누락된 `caps` — Blood에서 caps를 생략하면 로컬에서 모든 호스트 접근이 허용됨 — 넓은 Net/Process/Db caps와 Grants, 고정되지 않았거나 브랜치로 고정된 Git 의존성, `allow_ffi`/`allow_callbacks`, 감사되지 않은 암호화/TLS 의존성, 초기 MCP 스위트 의존성, 고정되지 않은 툴체인, 소스의 `std.Unsafe`/FFI)를 확인합니다(패키지 스캔은 UNRELEASED): 내장된 시크릿(종류와 위치만, 값은 절대 아님), 지시 무시 텍스트, 자격 증명 요청, 유출 가능성, 다운로드-셸 실행, 숨겨진 제로 너비 지시, 넓은 권한, 보이는 인증 없는 원격 MCP. 깨끗한 항목은 해시로 고정되며, 나중에 설명이 바뀌면 높은 심각도의 `pin-changed` 발견이 되고, `--accept-pins`만이 이를 승인하는 방법입니다. 고정된 심볼릭 링크의 대상 변경도 해당됩니다. `bloodwall report`는 Claude Code 트랜스크립트에서 모델 및 캐시 클래스별 측정 토큰과 가드 이벤트 수를 집계합니다. 비용은 직접 제공하는 날짜가 있는 가격표(`~/.bloodwall/prices.toml`)에서만 나오며, 그렇지 않으면 보고서는 토큰을 보여주고 그렇다고 말합니다. 가격 책정은 사용 날짜별입니다: 각 날짜의 사용량은 `effective_from`이 그 날짜 이하인 가장 최근 행을 사용하므로, 더 새로운 행을 추가해도 오래된 사용량이 오늘 요율로 다시 책정되지 않습니다.
+- **v0.3.5의 추가 감사/가드:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, 지속성 쓰기 가드(에이전트 메모리, 설정, shell rc, git config), 환각 패키지 방지 신규 의존성 설치 가드, 자격 증명 파일의 명시적 `git add` 거부. `verify` 코퍼스는 54개 케이스입니다.
+
+**세션 수준 가드 (v0.3.5).** 세션이 비공개 데이터를 읽고 인젝션으로 표시된 콘텐츠를 모두 받은 뒤에는 아웃바운드 호출(WebFetch, MCP, 네트워크 명령)이 거부됩니다 — 치명적 삼중 요소(lethal trifecta) 유출 형태입니다. 파괴적인 명령에 대한 묻기(ask)는 먼저 `~/.bloodwall/snapshots/` 아래에 제한된 워크트리 스냅샷을 저장합니다(자격 증명 이름은 건너뜀, 깊이 2, 파일 최대 200개, 최대 8 MiB; 파일 복사이며 git stash가 아닙니다). `init`은 붙여넣은 리터럴 시크릿이 트랜스크립트에 남기 전에 차단하는 UserPromptSubmit 훅도 설치합니다(종류(kind)만 기록). `blood pkg add`와 `blood toolchain install`은 Blood에 중앙 레지스트리가 없으므로 먼저 묻습니다. `bloodwall scan --cap-diff OLD NEW`는 매니페스트 업데이트가 추가하는 기능을 나열하고, `doctor`는 매니페스트 툴체인 핀을 확인합니다(실행하지 않음). MCP 스캔은 도구 설명을 결합해 여러 설명에 나뉜 지시 문구도 잡습니다.
+
+**스캔과 보고.** `bloodwall scan`은 설치 전에 MCP 설정, `SKILL.md`, `AGENTS.md`, 에이전트 설정, Blood 패키지(`package.blood` / `workspace.blood` / `.blood` 소스: 누락된 `caps` — Blood에서 caps를 생략하면 로컬에서 모든 호스트 접근이 허용됨 — 넓은 Net/Process/Db caps와 Grants, 고정되지 않았거나 브랜치로 고정된 Git 의존성, `allow_ffi`/`allow_callbacks`, 감사되지 않은 암호화/TLS 의존성, 초기 MCP 스위트 의존성, 고정되지 않은 툴체인, 소스의 `std.Unsafe`/FFI)를 확인합니다(패키지 스캔은 v0.3.5): 내장된 시크릿(종류와 위치만, 값은 절대 아님), 지시 무시 텍스트, 자격 증명 요청, 유출 가능성, 다운로드-셸 실행, 숨겨진 제로 너비 지시, 넓은 권한, 보이는 인증 없는 원격 MCP. 깨끗한 항목은 해시로 고정되며, 나중에 설명이 바뀌면 높은 심각도의 `pin-changed` 발견이 되고, `--accept-pins`만이 이를 승인하는 방법입니다. 고정된 심볼릭 링크의 대상 변경도 해당됩니다. `bloodwall report`는 Claude Code 트랜스크립트에서 모델 및 캐시 클래스별 측정 토큰과 가드 이벤트 수를 집계합니다. 비용은 직접 제공하는 날짜가 있는 가격표(`~/.bloodwall/prices.toml`)에서만 나오며, 그렇지 않으면 보고서는 토큰을 보여주고 그렇다고 말합니다. 가격 책정은 사용 날짜별입니다: 각 날짜의 사용량은 `effective_from`이 그 날짜 이하인 가장 최근 행을 사용하므로, 더 새로운 행을 추가해도 오래된 사용량이 오늘 요율로 다시 책정되지 않습니다.
 
 **되돌릴 수 있는 중복 제거(옵트인, 기본 꺼짐).** 자신의 설정(`~/.bloodwall/config.toml`)에서 다음을 설정하세요.
 

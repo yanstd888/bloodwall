@@ -14,7 +14,7 @@ Les secrets dans la sortie des outils sont rédigés avant que le modèle ne les
 
 **Claude Code d'abord, OpenCode et Codex via des adaptateurs.** Le contrat de hooks est prouvé sur Claude Code ; OpenCode (`adapters/opencode/`) et Codex (`adapters/codex/`) exécutent le même moteur, chacun vérifié contre son runtime réel avec un fournisseur mock local. L'adaptateur Cursor (`adapters/cursor/`) est un prototype vérifié en mock uniquement, pas encore contre une vraie installation de Cursor. Les autres agents ne sont pas encore pris en charge (voir la FAQ).
 
-> État : **v0.3.4** (2026-12-29). Adaptateur Codex, déduplication réversible (opt-in, désactivée par défaut) et durcissement shell/scan, par-dessus v0.3.3. Couvert par 162 tests de package. `bloodwall version` rapporte `0.3.4`. Compiler depuis les sources demande Blood 0.0.28 et Clang 16+.
+> État : **v0.3.5** (2027-01-01). Adaptateur Codex, déduplication réversible (opt-in, désactivée par défaut) et durcissement shell/scan, par-dessus v0.3.3. Couvert par 190 tests de package. `bloodwall version` rapporte `0.3.5`. Compiler depuis les sources demande Blood 0.0.30 et Clang 16+.
 
 | Plateforme | Vérification |
 |---|---|
@@ -27,7 +27,7 @@ Les binaires de release sont ces artefacts de CI. OpenCode 1.19.6 et Codex 0.164
 
 ## Installation
 
-Linux/macOS, une ligne. Le script télécharge le binaire de release de votre plateforme, le vérifie contre le `SHA256SUMS.txt` de la release (en cas de discordance, il n'installe rien) et le place dans `~/.local/bin/bloodwall`. Lisez-le avant de le passer à un shell ; ce conseil vaut pour tout installateur, celui-ci compris. Il vit dans ce repo sous le nom `install.sh`, et la forme à version épinglée est `sh install.sh v0.3.4`. Pour mettre à jour, relancez l'installateur : il remplace le binaire sur place et ne touche ni à vos hooks ni à votre configuration. Ajoutez `--init` si vous voulez aussi qu'il fusionne les hooks et lance `doctor`.
+Linux/macOS, une ligne. Le script télécharge le binaire de release de votre plateforme, le vérifie contre le `SHA256SUMS.txt` de la release (en cas de discordance, il n'installe rien) et le place dans `~/.local/bin/bloodwall`. Lisez-le avant de le passer à un shell ; ce conseil vaut pour tout installateur, celui-ci compris. Il vit dans ce repo sous le nom `install.sh`, et la forme à version épinglée est `sh install.sh v0.3.5`. Pour mettre à jour, relancez l'installateur : il remplace le binaire sur place et ne touche ni à vos hooks ni à votre configuration. Ajoutez `--init` si vous voulez aussi qu'il fusionne les hooks et lance `doctor`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
@@ -40,7 +40,7 @@ Windows (PowerShell) : `install.ps1`, dans ce repo, fait la même chose dans `%L
 Vous préférez le faire à la main ? Téléchargez le binaire de votre plateforme (`linux-x86_64`, `linux-arm64`, `macos-arm64` ou `windows-x86_64.exe`) plus `SHA256SUMS.txt` depuis la page de la release, et vérifiez le fichier téléchargé. Les releases à partir de v0.3.1 portent aussi une attestation de provenance de compilation GitHub pour chaque binaire ; avec la CLI GitHub installée, vérifiez où le fichier a été compilé avant de l'exécuter :
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Déplacez-le ensuite dans votre `PATH` sous le nom simple `bloodwall` (pour que `init` enregistre ce nom stable dans vos hooks, pas le nom de téléchargement versionné), puis lancez `bloodwall init` et `bloodwall doctor`. Si `~/.local/bin` (ou votre dossier Windows) n'est pas encore dans le `PATH`, ajoutez-le d'abord ou lancez `init` avec le chemin complet du binaire renommé. Toutes les compilations utilisent un plancher CPU générique, sans exigence AVX2 ni Graviton2. `init` est idempotent, laisse vos autres hooks tranquilles et refuse des réglages JSON invalides au lieu de les écraser. `bloodwall init --remove` désinstalle uniquement les entrées de bloodwall. Depuis les sources : `blood test && BLOOD_CPU=generic blood build -o bloodwall`.
@@ -55,14 +55,14 @@ Déplacez-le ensuite dans votre `PATH` sous le nom simple `bloodwall` (pour que 
 
 **Déduplication réversible (opt-in, désactivée par défaut).** Avec `dedup_mode = "on"` sous `[hook]` dans votre `~/.bloodwall/config.toml`, un grand bloc de sortie d'outil — un paragraphe séparé par des lignes vides d'au moins 1024 octets — passe en entier la première fois et son texte rédigé est stocké localement par hash sous `~/.bloodwall/dedup/` (propriétaire uniquement). Un bloc identique ultérieur est remplacé par une courte référence `[bloodwall dedup: repeated block <hash> ...]`, et `bloodwall recall <hash>` affiche l'original rédigé stocké, exactement. Seul du texte rédigé est stocké, donc recall ne peut pas ressusciter un secret ; une sortie marquée comme injection probable n'est jamais dédupliquée ; un `.bloodwall.toml` de projet ne peut ni l'activer ni la désactiver. Répétitions exactes uniquement : un bloc changé d'un caractère, une petite répétition ou un bloc unique ne fait rien économiser. Elle reste désactivée par défaut car l'économie se concentre sur le travail très répétitif et les taux réels de répétition/recall ne sont pas encore mesurés ; aucun pourcentage d'économie en session réelle n'est revendiqué.
 
-### UNRELEASED — sur `main`, pas encore dans v0.3.4
+### Nouveau dans v0.3.5
 
-Les fonctions suivantes sont sur `main` et **ne font pas encore partie de v0.3.4** ; ne comptez pas dessus dans le binaire de release :
+Les fonctions suivantes font partie de v0.3.5 :
 
 - **Garde sortante (outbound guard).** Écrire un secret littéral dans un fichier (Write/Edit/apply_patch) est refusé, l'envoyer via une commande réseau (curl/wget/ssh/rsync et compagnie) est refusé, et un secret dans les arguments WebFetch/MCP demande d'abord. Les références de variables d'environnement et les placeholders passent ; écrire dans un fichier d'identifiants comme `.env` demande toujours seulement, car c'est le but du fichier.
 - **Boucle A-B-A-B.** La détection de boucle attrape aussi l'oscillation A-B-A-B, pas seulement les répétitions identiques.
 - **`bloodwall explain`.** `bloodwall explain -- rm -rf src` affiche la décision, le type de règle et une alternative plus sûre, sans rien exécuter.
-- **`bloodwall verify`.** Exécute le corpus de garde intégré (20 cas d'attaque + propres) à travers les mêmes décisions.
+- **`bloodwall verify`.** Exécute le corpus de garde intégré (54 cas d'attaque + propres) à travers les mêmes décisions.
 - **Scan de `package.blood`.** `scan` couvre les packages Blood : `caps` manquantes (omettre les caps autorise tout l'accès à l'hôte localement dans Blood), caps larges Net/Process/Db et Grants, dépendances Git non épinglées ou épinglées par branche, `allow_ffi`/`allow_callbacks`, dépendances crypto/TLS non auditées, dépendances précoces de la suite MCP, toolchain non épinglée, `std.Unsafe`/FFI dans les sources.
 - **Sept gardes de plus :**
   1. `bloodwall scan --cap-diff OLD NEW` liste les capacités qu'une mise à jour de manifeste ajoute.
@@ -72,6 +72,7 @@ Les fonctions suivantes sont sur `main` et **ne font pas encore partie de v0.3.4
   5. Triade létale (lethal-trifecta) : après une session qui lit des données privées et reçoit du contenu marqué comme injection, les appels sortants (WebFetch, MCP, commandes réseau) sont refusés.
   6. Une demande de confirmation de commande destructrice sauvegarde d'abord un instantané borné du worktree sous `~/.bloodwall/snapshots/` (profondeur 2, 200 fichiers maximum, 8 Mio maximum ; noms d'identifiants ignorés ; une copie de fichiers, pas un git stash).
   7. `init` installe un hook UserPromptSubmit qui bloque un secret littéral collé avant qu'il n'entre dans une transcription, uniquement pour les types de secret connus.
+- **Autres audits et gardes dans v0.3.5 :** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, garde d'écriture persistante (mémoire de l'agent, réglages, shell rc, git config), garde d'installation contre les paquets hallucinés et refus du `git add` explicite de fichiers d'identifiants.
 
 ## Comment ça marche
 

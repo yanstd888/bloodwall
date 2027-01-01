@@ -27,10 +27,10 @@ runtime के विरुद्ध local mock provider से सत्या�
 (`adapters/cursor/`) अभी prototype है, केवल mock-verified है, असली
 Cursor install के विरुद्ध अभी नहीं। अन्य agents अभी समर्थित नहीं हैं।
 
-> स्थिति: **v0.3.4, रिलीज़ 2026-12-29।** Codex adapter, reversible
+> स्थिति: **v0.3.5, रिलीज़ 2027-01-01।** Codex adapter, reversible
 > dedup (opt-in, डिफ़ॉल्ट रूप से बंद) और shell/scan hardening,
-> v0.3.3 के ऊपर। 162 package tests से कवर। `bloodwall version`
-> `0.3.4` बताता है। Source से build करने के लिए Blood 0.0.28 और
+> v0.3.3 के ऊपर। 190 package tests से कवर। `bloodwall version`
+> `0.3.5` बताता है। Source से build करने के लिए Blood 0.0.30 और
 > Clang 16+ चाहिए।
 
 | Platform | सत्यापन |
@@ -50,7 +50,7 @@ download करती है, उसे release के `SHA256SUMS.txt` से �
 `~/.local/bin/bloodwall` में रखती है। Shell में pipe करने से पहले
 उसे पढ़ें; यह सलाह हर installer पर लागू होती है, इस पर भी। Script
 इस repo में `install.sh` है, और pinned-version रूप
-`sh install.sh v0.3.4` है। Upgrade के लिए installer फिर चलाएँ;
+`sh install.sh v0.3.5` है। Upgrade के लिए installer फिर चलाएँ;
 binary जगह पर बदल जाता है और आपके hooks व config अछूते रहते हैं।
 
 ```sh
@@ -70,7 +70,7 @@ Download करें, पढ़ें, फिर `.\install.ps1` चलाए�
 भी है; GitHub CLI हो तो चलाने से पहले जाँचें कि file कहाँ बनी थी:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 फिर उसे `PATH` पर साधारण नाम `bloodwall` से रखें (ताकि `init`
@@ -136,8 +136,9 @@ paragraphs वाले दोहराव-भरे काम में के�
 नहीं किया जाता (synthetic corpus के आँकड़े
 [BENCHMARK.md](BENCHMARK.md) में हैं)।
 
-**UNRELEASED — `main` में है, v0.3.4 में अभी नहीं।** निम्नलिखित
-v0.3.4 release का हिस्सा नहीं हैं और केवल `main` branch में हैं:
+**v0.3.5 में नया।**
+
+निम्नलिखित सब v0.3.5 binary का हिस्सा हैं:
 
 - Outbound secret guard: file में literal secret लिखना
   (Write/Edit/apply_patch) deny होता है, network command
@@ -149,7 +150,7 @@ v0.3.4 release का हिस्सा नहीं हैं और केव
   दोहराव नहीं।
 - `bloodwall explain -- rm -rf src` बिना कुछ चलाए निर्णय, rule का
   प्रकार और सुरक्षित विकल्प छापता है।
-- `bloodwall verify` अंतर्निहित guard corpus (20 attack + clean
+- `bloodwall verify` अंतर्निहित guard corpus (54 attack + clean
   cases) उन्हीं निर्णयों से चलाता है।
 - Blood package scan audit (`package.blood` / `workspace.blood` /
   `.blood` sources: गायब `caps`, व्यापक Net/Process/Db caps और
@@ -174,6 +175,7 @@ v0.3.4 release का हिस्सा नहीं हैं और केव
 - UserPromptSubmit hook चिपकाया गया literal secret transcript में
   जाने से पहले block करता है (केवल secret का प्रकार बताया जाता है,
   कभी value नहीं)।
+- **v0.3.5 में और audits/guards:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, persistence-write guard (agent memory, settings, shell rc, git config), hallucinated packages के विरुद्ध new-dependency install guard, और credential file का explicit `git add` deny।
 
 destructive_command_guard, Guardrails AI, caveman और headroom से
 तुलना — वे कहाँ मज़बूत हैं समेत — [COMPARISON.md](COMPARISON.md)

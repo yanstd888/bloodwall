@@ -28,11 +28,11 @@ thật của nó bằng mock provider cục bộ. Một prototype adapter Cursor
 (`adapters/cursor/`) chỉ được xác minh bằng mock, chưa phải với bản cài
 Cursor thật. Các agent khác chưa được hỗ trợ (xem FAQ).
 
-> Trạng thái: **v0.3.4** (2026-12-29). Adapter Codex, dedup có thể đảo
+> Trạng thái: **v0.3.5** (2027-01-01). Adapter Codex, dedup có thể đảo
 > ngược (opt-in, tắt theo mặc định) và tăng cứng shell/scan, trên nền
-> v0.3.3. Được bao phủ bởi 162 test của package.
-> `bloodwall version` báo `0.3.4`.
-> Build từ source cần Blood 0.0.28 và Clang 16+.
+> v0.3.3. Được bao phủ bởi 190 test của package.
+> `bloodwall version` báo `0.3.5`.
+> Build từ source cần Blood 0.0.30 và Clang 16+.
 
 | Nền tảng | Xác minh |
 |---|---|
@@ -52,7 +52,7 @@ xác minh checksum với `SHA256SUMS.txt` của bản phát hành (không khớp
 không cài gì cả) và đặt vào `~/.local/bin/bloodwall`. Hãy đọc nó trước
 khi pipe vào shell; lời khuyên đó áp dụng cho mọi installer, kể cả cái
 này. Nó nằm trong repo này dưới tên `install.sh`, dạng ghim phiên bản là
-`sh install.sh v0.3.4`. Để nâng cấp, chạy lại installer; nó thay binary
+`sh install.sh v0.3.5`. Để nâng cấp, chạy lại installer; nó thay binary
 tại chỗ và không đụng hook hay config của bạn. Thêm `--init` nếu bạn cũng
 muốn nó merge hook và chạy `doctor`.
 
@@ -74,7 +74,7 @@ GitHub cho mỗi binary; nếu đã cài GitHub CLI, hãy kiểm tra file đư�
 build ở đâu trước khi chạy:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Sau đó đưa nó lên `PATH` với tên đơn giản `bloodwall` (để `init` ghi tên
@@ -121,8 +121,9 @@ bản đã redact được lưu, nên recall không thể hồi sinh secret; out
 gắn cờ giống injection không bao giờ bị dedup; `.bloodwall.toml` của dự
 án không thể bật hay tắt nó. Chỉ lặp lại chính xác mới tiết kiệm được.
 
-**UNRELEASED (sau v0.3.4, chưa có trong bản phát hành).** Những điều sau
-là thay đổi chưa phát hành, không phải một phần của binary v0.3.4:
+**Mới trong v0.3.5.**
+
+Những điều sau là một phần của binary v0.3.5:
 
 - **Outbound secret guard.** Viết một secret literal vào file
   (Write/Edit/apply_patch) bị từ chối, gửi nó qua lệnh mạng
@@ -132,7 +133,7 @@ là thay đổi chưa phát hành, không phải một phần của binary v0.3.
   cũng bắt dao động A-B-A-B, không chỉ lặp giống hệt.
 - `bloodwall explain -- rm -rf src` in quyết định, loại quy tắc và lựa
   chọn thay thế an toàn hơn mà không thực thi gì; `bloodwall verify`
-  chạy corpus guard tích hợp (20 trường hợp tấn công + sạch) qua cùng
+  chạy corpus guard tích hợp (54 trường hợp tấn công + sạch) qua cùng
   các quyết định.
 - **Scan** cũng kiểm tra package Blood (`package.blood` /
   `workspace.blood` / source `.blood`: thiếu `caps` — caps bị bỏ qua cho
@@ -154,6 +155,7 @@ là thay đổi chưa phát hành, không phải một phần của binary v0.3.
   credential; là bản sao file, không phải git stash); `init` cài hook
   UserPromptSubmit chặn secret literal được dán trước khi nó vào
   transcript (chỉ ghi loại, không bao giờ ghi giá trị).
+- **Thêm audit/guard trong v0.3.5:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, guard ghi bền vững (bộ nhớ agent, cài đặt, shell rc, git config), guard cài đặt chống package ảo giác và từ chối `git add` rõ ràng tệp thông tin xác thực.
 
 **Quét và báo cáo.** `bloodwall scan` kiểm tra config MCP, `SKILL.md`,
 `AGENTS.md`, cài đặt agent và package Blood trước khi cài: secret nhúng
