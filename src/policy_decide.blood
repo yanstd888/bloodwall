@@ -809,3 +809,63 @@ pub fn transcript_tokens(text: str) -> u64 {
     }
     total
 }
+
+// Match program positions using the same tokenizer and resolution as
+// the Bash policy, including inline scripts passed to a shell.
+// Restored: egress.blood calls bloodwall.policy.shell_has_program, so
+// dropping these helpers breaks the workspace test scope (unbound_name).
+pub fn shell_has_program(command: str, programs: Vec<str>, depth: u64) -> bool {
+    shell_matches(command, programs, false, depth)
+}
+
+pub fn shell_has_blood_install(command: str, depth: u64) -> bool {
+    shell_matches(command, [], true, depth)
+}
+
+fn shell_matches(command: str, programs: Vec<str>, match_install: bool, depth: u64) -> bool {
+    let parsed = tokenize(command)
+    let segments = resolve_all(parsed.segments, segment_snapshots(parsed.segments))
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let item = segments.get_view(i)
+        if item is .Some(seg) {
+            let name = program_name(seg)
+            if match_install && (name == "blood" || name == "blood.exe") {
+                let (idx, found) = program_index(seg)
+                if found {
+                    let sub = seg.tokens.get_view(idx + 1)
+                    let verb = seg.tokens.get_view(idx + 2)
+                    if sub is .Some(category) && verb is .Some(action) {
+                        if (category == "pkg" || category == "toolchain") &&
+                        (action == "add" || action == "install" || action == "update") {
+                            return true
+                        }
+                    }
+                }
+            }
+            let k: u64 = 0
+            while (k < programs.len()) {
+                let program = programs.get_view(k)
+                if program is .Some(candidate) {
+                    if name == candidate { return true }
+                }
+                k += 1
+            }
+            if depth < 4 && is_shell(name) {
+                let codes = inline_codes(seg, name)
+                let j: u64 = 0
+                while (j < codes.len()) {
+                    let code = codes.get_view(j)
+                    if code is .Some(text) {
+                        if shell_matches(text, programs, match_install, depth + 1) {
+                            return true
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
