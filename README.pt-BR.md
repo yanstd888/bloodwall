@@ -33,7 +33,7 @@ não são suportados.
 > reversível (opt-in, desligado por padrão) e endurecimento de
 > shell/scan, sobre a v0.3.3. Coberto por 190 package tests.
 > `bloodwall version` reporta `0.3.5`. Build a partir do código-fonte
-> precisa de Blood 0.0.30 e Clang 16+.
+> precisa de Blood 0.0.30 e Clang 16+ (Clang 18+ no Linux/macOS arm64 ou Apple Clang 17+ no macOS arm64).
 
 | Plataforma | Verificação |
 |---|---|

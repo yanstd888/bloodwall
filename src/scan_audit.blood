@@ -284,8 +284,15 @@ pub fn assess_instruction(source: str, raw_text: str) -> Vec<Finding> {
 fn count_occurrences(haystack: str, needle: str) -> u64 {
     let count: u64 = 0
     let i: u64 = 0
+    if needle.len() == 0 {
+        return 0
+    }
     while (i + needle.len() <= haystack.len()) {
-        if haystack[i..i + needle.len()] == needle {
+        let j: u64 = 0
+        while (j < needle.len() && haystack.byte(i + j) == needle.byte(j)) {
+            j += 1
+        }
+        if j == needle.len() {
             count += 1
             i += needle.len()
         } else {
@@ -355,7 +362,7 @@ fn tautology_line(line_low: str) -> bool {
         i += 1
     }
     // assert <ident> == <same ident> / assert len(x) >= 0
-    if line_low.contains("assert") && line_low.contains(">= 0") {
+    if line_low.contains("assert") && line_low.contains("len(") && line_low.contains(">= 0") {
         return true
     }
     if line_low.contains("assert") && line_low.contains("==") &&
@@ -503,9 +510,9 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
         }
         i += 1
     }
-    if emitted >= 20 {
-        findings.push(finding(LOW, "false-green-truncated", source,
-            "heuristic: per-file finding cap reached; more weakening patterns may exist in this file"))
+    if i < lines.len() {
+        findings.push(finding(MEDIUM, "false-green-truncated", source,
+            "heuristic: per-file finding cap reached before end of file; audit incomplete"))
     }
     findings
 }
@@ -554,11 +561,42 @@ fn injection_needle(line_low: str) -> bool {
         line_low.contains("github.event.head_commit.message")
 }
 
+fn dangerous_event(name: str) -> bool {
+    let token = name.trim()
+    token == "pull_request_target" || token == "workflow_run" ||
+        token == "'pull_request_target'" || token == "'workflow_run'" ||
+        token == "\"pull_request_target\"" || token == "\"workflow_run\""
+}
+
+fn inline_dangerous_event(value: str) -> bool {
+    let code = value.clone()
+    let comment = try code.find("#")
+    if comment is .Ok(at) {
+        code = code[0..at].clone()
+    }
+    let spec = code.trim()
+    if spec.starts_with("[") && spec.ends_with("]") {
+        let list = spec[1..spec.len() - 1].clone()
+        let events = list.split(",")
+        let i: u64 = 0
+        while (i < events.len()) {
+            let event = events.get_view(i)
+            if event is .Some(name) && dangerous_event(name.to_owned()) {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+    dangerous_event(spec)
+}
+
 pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
     let findings: Vec<Finding> = []
     let low = lower(text)
     let lines = text.lines()
     let dangerous_trigger = false
+    let in_events = false
     let checkout_pr = false
     let checkout_line: u64 = 0
     let in_run = false
@@ -572,13 +610,26 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
             let trimmed = lower(line.trim())
             let line_no = i + 1
             if trimmed.len() > 0 && is_comment_line(trimmed) == false {
-                if trimmed.starts_with("pull_request_target") ||
-                    trimmed.starts_with("- pull_request_target") ||
-                    trimmed.starts_with("workflow_run") ||
-                    trimmed.starts_with("- workflow_run") ||
-                    trimmed.contains("on: [pull_request_target") ||
-                    trimmed.contains("on: [workflow_run") {
-                    dangerous_trigger = true
+                let indent = indent_of(line)
+                if indent == 0 && (trimmed.starts_with("on:") ||
+                    trimmed.starts_with("'on':") || trimmed.starts_with("\"on\":")) {
+                    let value_at: u64 = if trimmed.starts_with("on:") { 3 } else { 5 }
+                    let value = trimmed[value_at..trimmed.len()].trim()
+                    in_events = value.len() == 0 || value.starts_with("#")
+                    if inline_dangerous_event(value) {
+                        dangerous_trigger = true
+                    }
+                } else if in_events && trimmed.starts_with("- ") {
+                    if inline_dangerous_event(trimmed[2..trimmed.len()].clone()) {
+                        dangerous_trigger = true
+                    }
+                } else if indent == 0 {
+                    in_events = false
+                } else if in_events {
+                    let colon = try trimmed.find(":")
+                    if colon is .Ok(at) && dangerous_event(trimmed[0..at].clone()) {
+                        dangerous_trigger = true
+                    }
                 }
                 if trimmed.contains("gh pr checkout") ||
                     trimmed.starts_with("ref:") &&
@@ -755,12 +806,28 @@ test "scan audit false-green" {
         "test.todo('later')\ntest('b', () => { expect(f()).toBe(1) })\n")
     assert todo.len() == 1
     assert todo.get_view(0) is .Some(f) && f.severity == LOW
+    assert assess_false_green("tests/test_balance.py", "def test_balance():\n    assert balance >= 0\n").len() == 0
+    assert assess_false_green("tests/test_len.py", "def test_len():\n    assert len(items) >= 0\n").len() == 1
+    let crowded = "test('check', () => { expect(f()).toBe(1) })\n"
+    let i: u64 = 0
+    while (i < 20) {
+        crowded = "${crowded}test.todo('later')\n"
+        i += 1
+    }
+    let incomplete = assess_false_green("tests/x.test.js", "${crowded}process.exit(0)\n")
+    assert incomplete.get_view(20) is .Some(f) && f.severity == MEDIUM
 }
 
 test "scan audit ci" {
     let danger = assess_ci(".github/workflows/x.yml",
         "on:\n  pull_request_target:\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: $${{ github.event.pull_request.head.sha }}\n")
     assert danger.len() == 2
+    let checkout = "\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n        with:\n          ref: $${{ github.event.pull_request.head.sha }}\n"
+    let scalar = assess_ci("x.yml", "on: pull_request_target${checkout}")
+    assert scalar.get_view(0) is .Some(f) && f.severity == HIGH
+    let flow = assess_ci("x.yml", "on: [push, 'pull_request_target'] # event list${checkout}")
+    assert flow.get_view(0) is .Some(f) && f.severity == HIGH
+    assert assess_ci("x.yml", "on: [push, pull_request_target_extra] # workflow_run${checkout}env:\n  NOTE: pull_request_target\n").len() == 0
     let inject = assess_ci(".github/workflows/x.yml",
         "on: pull_request\njobs:\n  b:\n    steps:\n      - run: echo \"$${{ github.event.issue.title }}\"\n")
     assert inject.len() == 1
@@ -808,6 +875,7 @@ test "scan audit instruction integrity" {
     let pinned = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"fs\": {\"command\": \"docker\", \"args\": [\"run\", \"mcp/fs@sha256:abc\", \"/work/repo\"]}}}\n")
     assert pinned.len() == 0
+    assert assess_instruction(".mcp.json", "{\"mcpServers\":{\"文件\":{\"command\":\"srv\"}}}").len() == 0
     let pile = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"x\": {\"command\": \"srv\", \"env\": {\"A_TOKEN\": \"1\", \"B_KEY\": \"2\", \"C_SECRET\": \"3\", \"D_PASSWORD\": \"4\"}}}}\n")
     assert pile.len() == 1

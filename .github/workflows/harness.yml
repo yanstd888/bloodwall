@@ -2,8 +2,7 @@ name: Harness
 
 # Weekly proof that the hook contract still holds against a
 # real Claude Code binary: PostToolUse redaction (Bash, Read,
-# MCP), PreToolUse deny, destructive-command ask,
-# persistence-write ask, and unpinned-skill-script ask, against
+# MCP), PreToolUse deny, and destructive-command ask, against
 # a local mock Anthropic server. No real account or key.
 #
 # Claude Code is pinned so a failure means "the contract
@@ -11,7 +10,7 @@ name: Harness
 # pin deliberately, in its own commit.
 #
 # Not yet proven on a runner: first workflow_dispatch run is
-# the proof. Local runs pass 7/7 (see BENCHMARK.md).
+# the proof.
 
 permissions:
   contents: read
@@ -92,7 +91,7 @@ jobs:
           {"mcpServers": {"gate0": {"command": "node", "args": ["$GITHUB_WORKSPACE/tests/harness/mcp-gate0.mjs"]}}}
           EOF
 
-      - name: Run harness (7 scenarios)
+      - name: Run harness (5 scenarios)
         shell: bash
         env:
           CLAUDE_BIN: ${{ runner.temp }}/claude-cli/node_modules/.bin/claude

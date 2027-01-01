@@ -32,7 +32,7 @@ Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 > 可逆 dedup（opt-in、デフォルト無効）、shell/scan の強化を v0.3.3
 > の上に重ねたものです。190 package tests でカバーされています。
 > `bloodwall version` は `0.3.5` を報告します。ソースからの build
-> には Blood 0.0.30 と Clang 16+ が必要です。
+> には Blood 0.0.30 と Clang 16+ (Linux/macOS arm64 では Clang 18+、macOS arm64 では Apple Clang 17+ も可) が必要です。
 
 | プラットフォーム | 検証 |
 |---|---|

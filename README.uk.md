@@ -34,7 +34,7 @@ Cursor (`adapters/cursor/`) перевірено лише на mock, ще не �
 > (opt-in, вимкнена за замовчуванням) і зміцнення shell/scan поверх
 > v0.3.3. Покрито 190 тестами пакета.
 > `bloodwall version` повідомляє `0.3.5`.
-> Збірка з джерел потребує Blood 0.0.30 і Clang 16+.
+> Збірка з джерел потребує Blood 0.0.30 і Clang 16+ (Clang 18+ на Linux/macOS arm64 або Apple Clang 17+ на macOS arm64).
 
 | Платформа | Перевірка |
 |---|---|

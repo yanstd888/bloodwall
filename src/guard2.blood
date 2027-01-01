@@ -51,6 +51,29 @@ pub fn blood_install_decision(command: str) -> bloodwall.policy.Decision {
     blood_install_at(command, 0)
 }
 
+// Skip only recognized global options; a positional token is the verb.
+fn blood_verb_index(tokens: Vec<str>, start: u64) -> u64 {
+    let i = start
+    while (i < tokens.len()) {
+        let flag = token_at(tokens, i)
+        if flag == "--db" || flag == "--slot" || flag == "--store-branch" ||
+            flag == "--color" || flag == "--self-profile-trace" {
+            i += 2
+        } else if flag == "--json" || flag == "--no-color" ||
+            flag == "--frozen" || flag == "--read-only-store" ||
+            flag == "--self-profile" || flag == "--self-profile-json" ||
+            flag == "--all-errors" || flag.starts_with("--format=") ||
+            flag.starts_with("--db=") || flag.starts_with("--slot=") ||
+            flag.starts_with("--store-branch=") || flag.starts_with("--color=") ||
+            flag.starts_with("--self-profile-trace=") {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
 fn blood_install_at(command: str, depth: u64) -> bloodwall.policy.Decision {
     if depth > 3 {
         return bloodwall.policy.allow()
@@ -85,8 +108,9 @@ fn blood_install_at(command: str, depth: u64) -> bloodwall.policy.Decision {
                 }
                 if (prog == "blood" || prog == "blood.exe") &&
                     idx + 1 < seg.tokens.len() {
-                    let second = token_at(seg.tokens, idx + 1)
-                    let third = token_at(seg.tokens, idx + 2)
+                    let verb = blood_verb_index(seg.tokens, idx + 1)
+                    let second = token_at(seg.tokens, verb)
+                    let third = token_at(seg.tokens, verb + 1)
                     if (second == "pkg" && (third == "add" || third == "install" || third == "update")) ||
                         (second == "toolchain" && (third == "install" || third == "update" || third == "add")) {
                         return bloodwall.policy.ask("blood-install",
@@ -102,7 +126,7 @@ fn blood_install_at(command: str, depth: u64) -> bloodwall.policy.Decision {
                             "bloodwall: 'blood update' moves the toolchain; Blood breaks compatibility between pre-1.0 releases. Confirm the target version, then re-run 'bloodwall scan --cap-diff' and your tests before building on it.")
                     }
                     if second == "rewrite" {
-                        let j = idx + 2
+                        let j = verb + 1
                         while (j < seg.tokens.len()) {
                             let flag = token_at(seg.tokens, j)
                             if flag == "--apply" || flag == "--allow-dirty" {
@@ -262,29 +286,58 @@ pub fn prompt_decision(prompt: str) -> bloodwall.policy.Decision {
 // code view identified (blanking preserves length/offsets).
 
 pub fn strip_blood_comments(text: str) -> str {
+    blood_lex_view(text, false)
+}
+
+// In source mode, blank string text but keep interpolation code. A
+// stack tracks quote and brace contexts, including interpolated strings
+// nested inside expressions. Manifests use opaque strings instead.
+fn blood_lex_view(text: str, source: bool) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
-    let in_str = false
+    let frames: Vec<u8> = []
     while (i < text.len()) {
         let b = text.byte(i)
-        if in_str {
-            out.push_byte(b)
+        let frame = if frames.len() == 0 { 0 } else {
+            let top = frames.get_cloned(frames.len() - 1)
+            if top is .Some(value) { value } else { 0 }
+        }
+        if frame == 34 {
+            if source && b == 36 && i + 1 < text.len() && text.byte(i + 1) == 123 {
+                out.push_byte(36)
+                out.push_byte(123)
+                frames.push(123)
+                i += 2
+                continue
+            }
             if b == 92 && i + 1 < text.len() {
-                out.push_byte(text.byte(i + 1))
+                let next = text.byte(i + 1)
+                out.push_byte(if source { 32 } else { b })
+                out.push_byte(if source && next != 10 { 32 } else { next })
                 i += 2
                 continue
             }
             if b == 34 {
-                in_str = false
+                let popped = try frames.pop()
+                if popped is .Err(_) {
+                    return text.clone()
+                }
             }
+            out.push_byte(if source && b != 34 && b != 10 { 32 } else { b })
             i += 1
             continue
         }
         if b == 34 {
-            in_str = true
-            out.push_byte(b)
-            i += 1
-            continue
+            frames.push(34)
+        } else if frame == 123 {
+            if b == 123 {
+                frames.push(123)
+            } else if b == 125 {
+                let popped = try frames.pop()
+                if popped is .Err(_) {
+                    return text.clone()
+                }
+            }
         }
         if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 47 {
             while (i < text.len() && text.byte(i) != 10) {
@@ -353,9 +406,11 @@ pub fn blank_blood_strings(text: str) -> str {
     text.clone()
 }
 
-// Code-only view of a manifest/source: no comments, no string
-// contents. Structural searches run on this, never raw text.
 pub fn blood_code_view(text: str) -> str {
+    blood_lex_view(text, true)
+}
+
+pub fn blood_manifest_view(text: str) -> str {
     blank_blood_strings(strip_blood_comments(text))
 }
 
@@ -390,8 +445,12 @@ fn token_at_code(code: str, i: u64, word: str) -> bool {
     if i + word.len() > code.len() {
         return false
     }
-    if code[i..i + word.len()] != word {
-        return false
+    let j: u64 = 0
+    while (j < word.len()) {
+        if code.byte(i + j) != word.byte(j) {
+            return false
+        }
+        j += 1
     }
     if i > 0 {
         let prev = code.byte(i - 1)
@@ -491,16 +550,13 @@ pub fn manifest_caps(text: str) -> Vec<str> {
 
 // max_lists 0 = every caps list; 1 = first list only.
 fn manifest_caps_n(text: str, max_lists: u64) -> Vec<str> {
-    let low = lower(blood_code_view(text))
+    let low = lower(blood_manifest_view(text))
     let out: Vec<str> = []
     let lists_seen: u64 = 0
     let i: u64 = 0
     while (i + 4 <= low.len()) {
         let plain = token_at_code(low, i, "caps")
-        let test_prefixed = i >= 5 && low[i - 5..i] == "test_" &&
-            (i == 5 || is_word_byte(low.byte(i - 6)) == false) &&
-            i + 4 <= low.len() &&
-            (i + 4 >= low.len() || is_word_byte(low.byte(i + 4)) == false)
+        let test_prefixed = i >= 5 && token_at_code(low, i - 5, "test_caps")
         if plain || test_prefixed {
             let j = skip_ws_at(low, i + 4)
             if j < low.len() && low.byte(j) == 58 {
@@ -1079,12 +1135,29 @@ test "guard2 blood install guard" {
     assert blood_install_decision("blood pkg add https://github.com/x/y").action == bloodwall.policy.ASK
     assert blood_install_decision("./blood toolchain install 0.0.28").action == bloodwall.policy.ASK
     assert blood_install_decision("blood update").action == bloodwall.policy.ASK
+    assert blood_install_decision("blood --json update").action == bloodwall.policy.ASK
+    assert blood_install_decision("blood --db DIR update").action == bloodwall.policy.ASK
+    assert blood_install_decision("blood --json rewrite --apply --to 0.0.30").action == bloodwall.policy.ASK
+    assert blood_install_decision("blood --json rewrite --to 0.0.30").action == bloodwall.policy.ALLOW
+    assert blood_install_decision("blood --color never --self-profile-trace trace.json --store-branch main rewrite --allow-dirty --to 0.0.30").action == bloodwall.policy.ASK
+    assert blood_install_decision("blood --db update build").action == bloodwall.policy.ALLOW
     assert blood_install_decision("blood rewrite --to 0.0.30").action == bloodwall.policy.ALLOW
     assert blood_install_decision("blood rewrite --apply --to 0.0.30").action == bloodwall.policy.ASK
     assert blood_install_decision("blood build").action == bloodwall.policy.ALLOW
     assert blood_install_decision("blood test").action == bloodwall.policy.ALLOW
     assert blood_install_decision("echo blood pkg add").action == bloodwall.policy.ALLOW
     assert blood_install_decision("ls && blood pkg add x").action == bloodwall.policy.ASK
+}
+
+test "guard2 source and manifest code views" {
+    let text = "let x = \"std.fs $${std.os.getpid() /* std.net */} $${wrap(\"$${std.unsafe.call()} std.env\")}\""
+    let code = blood_code_view(text)
+    assert code.contains("std.os.getpid()")
+    assert code.contains("std.unsafe.call()")
+    assert code.contains("std.fs") == false
+    assert code.contains("std.net") == false
+    assert code.contains("std.env") == false
+    assert blood_manifest_view("Package { description: \"$${caps: [.Net]}\" }").contains("caps:") == false
 }
 
 test "guard2 trifecta" {
@@ -1108,6 +1181,7 @@ test "guard2 prompt secret and cap diff" {
     assert cap_is_broad(".net")
     assert cap_is_broad(".fs") == false
     assert toolchain_pin(old_manifest) == "0.0.28"
+    assert toolchain_pin("\u{feff}Package { toolchain: \"0.0.30\" }") == "0.0.30"
     assert toolchain_pin(new_manifest) == ""
     assert caps_added(new_manifest, old_manifest).len() == 0
 }

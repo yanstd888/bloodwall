@@ -37,7 +37,7 @@ niet ondersteund (zie FAQ).
 > loop-cyclusdetectie, `explain`/`verify`, Blood-manifestscan en de
 > zeven sessieguards hieronder.
 > `bloodwall version` meldt `0.3.5`.
-> Vanuit bron bouwen vereist Blood 0.0.30 en Clang 16+.
+> Vanuit bron bouwen vereist Blood 0.0.30 en Clang 16+ (Clang 18+ op Linux/macOS arm64 of Apple Clang 17+ op macOS arm64).
 
 | Platform | Verificatie |
 |---|---|

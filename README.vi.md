@@ -32,7 +32,7 @@ Cursor thật. Các agent khác chưa được hỗ trợ (xem FAQ).
 > ngược (opt-in, tắt theo mặc định) và tăng cứng shell/scan, trên nền
 > v0.3.3. Được bao phủ bởi 190 test của package.
 > `bloodwall version` báo `0.3.5`.
-> Build từ source cần Blood 0.0.30 và Clang 16+.
+> Build từ source cần Blood 0.0.30 và Clang 16+ (Clang 18+ trên Linux/macOS arm64 hoặc Apple Clang 17+ trên macOS arm64).
 
 | Nền tảng | Xác minh |
 |---|---|

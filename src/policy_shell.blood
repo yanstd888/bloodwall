@@ -560,6 +560,42 @@ fn cp_no_clobber(seg: Segment) -> bool {
     no_clobber
 }
 
+fn git_worktree_remove(seg: Segment) -> bool {
+    let (idx, found) = program_index(seg)
+    if found == false {
+        return false
+    }
+    let i = idx + 1
+    while (i < seg.tokens.len()) {
+        let t = seg.tokens.get_view(i)
+        if t is .Some(flag) {
+            if flag == "-C" || flag == "-c" {
+                i += 2
+                continue
+            }
+            if flag == "-p" || flag == "--paginate" || flag == "-P" ||
+                flag == "--no-pager" || flag == "--bare" ||
+                flag == "--no-replace-objects" || flag == "--no-lazy-fetch" ||
+                flag == "--no-optional-locks" || flag == "--no-advice" ||
+                flag.starts_with("--git-dir=") || flag.starts_with("--work-tree=") ||
+                flag.starts_with("--namespace=") || flag.starts_with("--config-env=") ||
+                flag.starts_with("--exec-path=") || flag.starts_with("--attr-source=") {
+                i += 1
+                continue
+            }
+            if flag == "--git-dir" || flag == "--work-tree" ||
+                flag == "--namespace" || flag == "--config-env" || flag == "--attr-source" {
+                i += 2
+                continue
+            }
+            let subcommand = seg.tokens.get_view(i + 1)
+            return flag == "worktree" && subcommand is .Some(sub) && sub == "remove"
+        }
+        break
+    }
+    false
+}
+
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
     let seg = strip_redirects(raw_seg)
     let program = program_name(seg)
@@ -947,7 +983,7 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     }
     // Cloud/object and worktree deletion (item 10). A single
     // object rm stays allowed, like a single local rm; removing
-    // the bucket, a recursive prefix, or a forced worktree asks.
+    // the bucket, a recursive prefix, or a worktree asks.
     if program == "aws" && seg_has(seg, "s3") && seg_has(seg, "rb") {
         return ask("destructive", "bloodwall: aws s3 rb deletes a bucket. Confirm before running.")
     }
@@ -959,7 +995,7 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
         (seg_has(seg, "delete-bucket") || seg_has(seg, "delete-objects")) {
         return ask("destructive", "bloodwall: this aws s3api call deletes a bucket or a batch of objects. Confirm before running.")
     }
-    if program == "git" && seg_has(seg, "worktree") && seg_has(seg, "remove") {
+    if program == "git" && git_worktree_remove(seg) {
         // Even without --force, removing a worktree deletes
         // its ignored files (checkpoints, local data) that
         // git status calls clean; that loss is silent.

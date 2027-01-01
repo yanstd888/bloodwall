@@ -36,7 +36,7 @@ są jeszcze wspierane (zobacz FAQ).
 > wykrywanie cykli pętli, `explain`/`verify`, skan manifestów Blood
 > oraz siedem zabezpieczeń sesji opisanych poniżej.
 > `bloodwall version` zgłasza `0.3.5`.
-> Budowanie ze źródeł wymaga Blood 0.0.30 i Clang 16+.
+> Budowanie ze źródeł wymaga Blood 0.0.30 i Clang 16+ (Clang 18+ na Linux/macOS arm64 lub Apple Clang 17+ na macOS arm64).
 
 | Platforma | Weryfikacja |
 |---|---|

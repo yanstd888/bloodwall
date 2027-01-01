@@ -36,7 +36,7 @@ terhadap instalasi Cursor asli. Agent lain belum didukung.
 > atas v0.3.4. Dicakup 190 package tests; corpus verify
 > 58 kasus.
 > `bloodwall version` melaporkan `0.3.5`. Build dari source
-> membutuhkan Blood 0.0.30 dan Clang 16+.
+> membutuhkan Blood 0.0.30 dan Clang 16+ (Clang 18+ di Linux/macOS arm64 atau Apple Clang 17+ di macOS arm64).
 > Unreleased di main (belum di binary v0.3.5): toolchain
 > Blood 0.0.30, gate ask-first `blood update`/`blood
 > rewrite --apply`, audit launch-surface MCP (tag mutable,

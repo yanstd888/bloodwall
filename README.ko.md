@@ -14,7 +14,7 @@
 
 **Claude Code가 우선이며, OpenCode와 Codex는 어댑터를 통해 지원합니다.** 훅 계약은 Claude Code에서 입증되었습니다. OpenCode(`adapters/opencode/`)와 Codex(`adapters/codex/`)는 동일한 엔진을 실행하며, 각각 로컬 목(mock) 프로바이더로 실제 런타임에서 검증되었습니다. Cursor 어댑터 프로토타입(`adapters/cursor/`)은 목으로만 검증되었고 실제 Cursor 설치에서는 아직 검증되지 않았습니다. 다른 에이전트는 아직 지원되지 않습니다(FAQ 참조).
 
-> 상태: **v0.3.5** (2027-01-01). Codex 어댑터, 되돌릴 수 있는 중복 제거(옵트인, 기본 꺼짐), 셸/스캔 강화. 패키지 테스트 190개로 커버됩니다. `bloodwall version`은 `0.3.5`를 보고합니다. 소스에서 빌드하려면 Blood 0.0.30과 Clang 16+가 필요합니다. `verify` 코퍼스는 54개 케이스입니다.
+> 상태: **v0.3.5** (2027-01-01). Codex 어댑터, 되돌릴 수 있는 중복 제거(옵트인, 기본 꺼짐), 셸/스캔 강화. 패키지 테스트 190개로 커버됩니다. `bloodwall version`은 `0.3.5`를 보고합니다. 소스에서 빌드하려면 Blood 0.0.30과 Clang 16+ (Linux/macOS arm64에서는 Clang 18+, macOS arm64에서는 Apple Clang 17+도 가능)가 필요합니다. `verify` 코퍼스는 54개 케이스입니다.
 
 | 플랫폼 | 검증 |
 |---|---|

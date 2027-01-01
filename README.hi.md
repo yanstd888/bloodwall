@@ -31,7 +31,7 @@ Cursor install के विरुद्ध अभी नहीं। अन्�
 > dedup (opt-in, डिफ़ॉल्ट रूप से बंद) और shell/scan hardening,
 > v0.3.3 के ऊपर। 190 package tests से कवर। `bloodwall version`
 > `0.3.5` बताता है। Source से build करने के लिए Blood 0.0.30 और
-> Clang 16+ चाहिए।
+> Clang 16+ (Linux/macOS arm64 पर Clang 18+, या macOS arm64 पर Apple Clang 17+) चाहिए।
 
 | Platform | सत्यापन |
 |---|---|

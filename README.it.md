@@ -34,7 +34,7 @@ un'installazione Cursor reale. Altri agent non sono ancora supportati
 > (opt-in, disattivata per impostazione predefinita) e hardening di
 > shell/scan, sopra v0.3.3. Coperto da 190 test di pacchetto.
 > `bloodwall version` riporta `0.3.5`.
-> Compilare dai sorgenti richiede Blood 0.0.30 e Clang 16+.
+> Compilare dai sorgenti richiede Blood 0.0.30 e Clang 16+ (Clang 18+ su Linux/macOS arm64 o Apple Clang 17+ su macOS arm64).
 
 | Piattaforma | Verifica |
 |---|---|

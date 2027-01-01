@@ -32,7 +32,7 @@ desteklenmiyor (bkz. SSS).
 > Durum: **v0.3.5** (2027-01-01). Codex adaptörü, geri alınabilir dedup
 > (opt-in, varsayılan kapalı) ve shell/scan sertleştirmesi, v0.3.3'ün
 > üzerine. 190 paket testiyle kapsanır. `bloodwall version`, `0.3.5`
-> raporlar. Kaynaktan derlemek Blood 0.0.30 ve Clang 16+ gerektirir.
+> raporlar. Kaynaktan derlemek Blood 0.0.30 ve Clang 16+ (Linux/macOS arm64 için Clang 18+ veya macOS arm64 için Apple Clang 17+) gerektirir.
 
 | Platform | Doğrulama |
 |---|---|

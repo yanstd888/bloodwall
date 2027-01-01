@@ -14,7 +14,7 @@ Les secrets dans la sortie des outils sont rédigés avant que le modèle ne les
 
 **Claude Code d'abord, OpenCode et Codex via des adaptateurs.** Le contrat de hooks est prouvé sur Claude Code ; OpenCode (`adapters/opencode/`) et Codex (`adapters/codex/`) exécutent le même moteur, chacun vérifié contre son runtime réel avec un fournisseur mock local. L'adaptateur Cursor (`adapters/cursor/`) est un prototype vérifié en mock uniquement, pas encore contre une vraie installation de Cursor. Les autres agents ne sont pas encore pris en charge (voir la FAQ).
 
-> État : **v0.3.5** (2027-01-01). Adaptateur Codex, déduplication réversible (opt-in, désactivée par défaut) et durcissement shell/scan, par-dessus v0.3.3. Couvert par 190 tests de package. `bloodwall version` rapporte `0.3.5`. Compiler depuis les sources demande Blood 0.0.30 et Clang 16+.
+> État : **v0.3.5** (2027-01-01). Adaptateur Codex, déduplication réversible (opt-in, désactivée par défaut) et durcissement shell/scan, par-dessus v0.3.3. Couvert par 190 tests de package. `bloodwall version` rapporte `0.3.5`. Compiler depuis les sources demande Blood 0.0.30 et Clang 16+ (Clang 18+ sous Linux/macOS arm64 ou Apple Clang 17+ sous macOS arm64).
 
 | Plateforme | Vérification |
 |---|---|

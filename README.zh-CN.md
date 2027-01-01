@@ -27,7 +27,7 @@ mock 验证，尚未对真实 Cursor 安装验证。其他 agent 暂不支持。
 > 状态：**v0.3.5，2027-01-01 发布。** Codex adapter、可逆 dedup
 > （opt-in，默认关闭）以及 shell/scan 加固，基于 v0.3.3。由 190 个
 > package tests 覆盖。`bloodwall version` 报告 `0.3.5`。从源码构建
-> 需要 Blood 0.0.30 与 Clang 16+。
+> 需要 Blood 0.0.30 与 Clang 16+ (Linux/macOS arm64 需要 Clang 18+，macOS arm64 也可使用 Apple Clang 17+)。
 
 | 平台 | 验证 |
 |---|---|

@@ -14,7 +14,7 @@ Secrets in Tool-Ausgaben werden redigiert, bevor das Modell sie liest, Credentia
 
 **Claude Code zuerst, OpenCode und Codex über Adapter.** Der Hook-Vertrag ist auf Claude Code bewiesen; OpenCode (`adapters/opencode/`) und Codex (`adapters/codex/`) führen dieselbe Engine aus, jeweils gegen ihre echte Runtime mit einem lokalen Mock-Provider verifiziert. Der Cursor-Adapter (`adapters/cursor/`) ist ein Prototyp, nur per Mock verifiziert, noch nicht gegen eine echte Cursor-Installation. Andere Agenten werden noch nicht unterstützt (siehe FAQ).
 
-> Status: **v0.3.5** (2027-01-01). Codex-Adapter, reversible Deduplizierung (Opt-in, standardmäßig aus) und Shell-/Scan-Härtung, auf v0.3.3 aufbauend. Abgedeckt durch 190 Package-Tests. `bloodwall version` meldet `0.3.5`. Bauen aus dem Quellcode braucht Blood 0.0.30 und Clang 16+.
+> Status: **v0.3.5** (2027-01-01). Codex-Adapter, reversible Deduplizierung (Opt-in, standardmäßig aus) und Shell-/Scan-Härtung, auf v0.3.3 aufbauend. Abgedeckt durch 190 Package-Tests. `bloodwall version` meldet `0.3.5`. Bauen aus dem Quellcode braucht Blood 0.0.30 und Clang 16+ (Clang 18+ unter Linux/macOS arm64 oder Apple Clang 17+ unter macOS arm64).
 
 | Plattform | Verifikation |
 |---|---|
