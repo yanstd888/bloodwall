@@ -253,8 +253,42 @@ fn docker_command(command: str) -> bool {
     base == "docker" || base == "docker.exe"
 }
 
+// JSONC allows an optional comma before a closing brace or bracket.
+fn strip_json_trailing_commas(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_string = false
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if in_string && b == 92 && i + 1 < text.len() {
+            out.push_byte(b)
+            out.push_byte(text.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == 34 {
+            in_string = in_string == false
+        }
+        if in_string == false && b == 44 {
+            let next = skip_ws(text, i + 1)
+            if next < text.len() && (text.byte(next) == 125 || text.byte(next) == 93) {
+                i += 1
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
 fn mcp_docker_unpinned(text: str) -> bool {
-    let parsed = bloodwall.install.parse_json(bloodwall.guard2.strip_blood_comments(text))
+    let clean = bloodwall.guard2.strip_blood_comments(text)
+    let parsed = bloodwall.install.parse_json(strip_json_trailing_commas(clean))
     if parsed is .Some(root) {
         let maps: Vec<str> = ["mcpServers", "mcp"]
         let i: u64 = 0
@@ -701,6 +735,58 @@ fn flow_dangerous_event(list: str) -> bool {
     false
 }
 
+// Only keys at the first level of the flow mapping name events.
+fn flow_event_mapping(line: str, initial_depth: u64, initial_quote: u8,
+    initial_key: bool) -> (u64, u8, bool, bool) {
+    let depth = initial_depth
+    let quote = initial_quote
+    let at_key = initial_key
+    let found = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while (i < line.len() && depth > 0) {
+        let b = line.byte(i)
+        if quote != 0 {
+            if quote == 34 && b == 92 && i + 1 < line.len() {
+                i += 2
+                continue
+            }
+            if b == quote {
+                quote = 0
+            }
+        } else if b == 34 || b == 39 {
+            quote = b
+        } else if b == 35 && (i == 0 || line.byte(i - 1) == 32 || line.byte(i - 1) == 9) {
+            break
+        } else if b == 123 || b == 91 {
+            depth += 1
+        } else if b == 125 || b == 93 {
+            depth -= 1
+        } else if depth == 1 && b == 44 {
+            at_key = true
+            start = i + 1
+        } else if depth == 1 && b == 58 && at_key {
+            if dangerous_event(line[start..i].clone()) {
+                found = true
+            }
+            at_key = false
+        }
+        i += 1
+    }
+    (depth, quote, at_key, found)
+}
+
+fn ci_on_value(line: str) -> Option<str> {
+    let colon = try line.find(":")
+    if colon is .Ok(at) {
+        let key = line[0..at].trim()
+        if key == "on" || key == "'on'" || key == "\"on\"" {
+            return .Some(line[at + 1..line.len()].trim())
+        }
+    }
+    .None
+}
+
 pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
     let findings: Vec<Finding> = []
     let low = lower(text)
@@ -708,6 +794,9 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
     let dangerous_trigger = false
     let in_events = false
     let in_flow_events = false
+    let map_depth: u64 = 0
+    let map_quote: u8 = 0
+    let map_key = true
     let checkout_pr = false
     let checkout_line: u64 = 0
     let in_run = false
@@ -722,7 +811,16 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
             let line_no = i + 1
             if trimmed.len() > 0 && is_comment_line(trimmed) == false {
                 let indent = indent_of(line)
-                if in_flow_events {
+                let on: Option<str> = if indent == 0 { ci_on_value(trimmed) } else { .None }
+                if map_depth > 0 {
+                    let (depth, quote, key, found) = flow_event_mapping(trimmed, map_depth, map_quote, map_key)
+                    map_depth = depth
+                    map_quote = quote
+                    map_key = key
+                    if found {
+                        dangerous_trigger = true
+                    }
+                } else if in_flow_events {
                     let value = yaml_event_text(trimmed)
                     let closing = try value.find("]")
                     if closing is .Ok(end) {
@@ -733,12 +831,19 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
                     } else if flow_dangerous_event(value) {
                         dangerous_trigger = true
                     }
-                } else if indent == 0 && (trimmed.starts_with("on:") ||
-                    trimmed.starts_with("'on':") || trimmed.starts_with("\"on\":")) {
-                    let value_at: u64 = if trimmed.starts_with("on:") { 3 } else { 5 }
-                    let value = yaml_event_text(trimmed[value_at..trimmed.len()].clone())
+                } else if on is .Some(raw_value) {
+                    let value = yaml_event_text(raw_value)
                     in_events = value.len() == 0
-                    if value.starts_with("[") {
+                    if raw_value.starts_with("{") {
+                        let (depth, quote, key, found) = flow_event_mapping(
+                            raw_value[1..raw_value.len()].clone(), 1, 0, true)
+                        map_depth = depth
+                        map_quote = quote
+                        map_key = key
+                        if found {
+                            dangerous_trigger = true
+                        }
+                    } else if value.starts_with("[") {
                         let closing = try value.find("]")
                         if closing is .Ok(end) {
                             if flow_dangerous_event(value[1..end].clone()) {
@@ -962,6 +1067,15 @@ test "scan audit ci" {
     let checkout = "\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n        with:\n          ref: $${{ github.event.pull_request.head.sha }}\n"
     let scalar = assess_ci("x.yml", "on: pull_request_target${checkout}")
     assert scalar.get_view(0) is .Some(f) && f.severity == HIGH
+    let spaced = assess_ci("x.yml", "on : pull_request_target${checkout}")
+    assert spaced.get_view(0) is .Some(f) && f.severity == HIGH
+    let mapped = assess_ci("x.yml", "on: {pull_request_target: {}}${checkout}")
+    assert mapped.get_view(0) is .Some(f) && f.severity == HIGH
+    let multiline_map = assess_ci("x.yml",
+        "'on' : {\n  push: {branches: [main, dev]},\n  \"workflow_run\": {}, # comment\n}${checkout}")
+    assert multiline_map.get_view(0) is .Some(f) && f.severity == HIGH
+    assert assess_ci("x.yml",
+        "on: {push: {branches: ['workflow_run: {}', main]}}${checkout}env:\n  workflow_run: false\n").len() == 0
     let flow = assess_ci("x.yml", "on: [push, 'pull_request_target'] # event list${checkout}")
     assert flow.get_view(0) is .Some(f) && f.severity == HIGH
     let multiline = assess_ci("x.yml",
@@ -1026,6 +1140,10 @@ test "scan audit instruction integrity" {
     let jsonc = assess_instruction("opencode.jsonc",
         "{/* local server */\"mcp\":{\"u\":{\"type\":\"local\",\"command\":[\"docker\",\"run\",\"--rm\",\"u:v1\"]}}}")
     assert jsonc.get_view(0) is .Some(f) && f.kind == "instruction-mcp-docker-no-digest"
+    let trailing = assess_instruction("opencode.jsonc",
+        "{\"mcp\":{\"u\":{\"type\":\"local\",\"command\":[\"docker\",\"run\",\"u:v1\",\"\\\",]\", /* end */ ],},},}")
+    assert trailing.get_view(0) is .Some(f) && f.kind == "instruction-mcp-docker-no-digest"
+    assert strip_json_trailing_commas("[\"\\\",]\", \",}\",]") == "[\"\\\",]\", \",}\"]"
     assert assess_instruction(".mcp.json", "{\"mcpServers\":{\"文件\":{\"command\":\"srv\"}}}").len() == 0
     let pile = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"x\": {\"command\": \"srv\", \"env\": {\"A_TOKEN\": \"1\", \"B_KEY\": \"2\", \"C_SECRET\": \"3\", \"D_PASSWORD\": \"4\"}}}}\n")
