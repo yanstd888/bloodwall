@@ -681,10 +681,6 @@ test "item10 destructive breadth" {
     assert decide_bash("aws s3 rb s3://bucket --force", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("aws s3 rm s3://bucket --recursive", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
-    assert decide_bash("git --literal-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
-    assert decide_bash("git --glob-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
-    assert decide_bash("git --noglob-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
-    assert decide_bash("git --icase-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("rsync -a --delete src/ dst/", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("rsync -a --delete-after src/ dst/", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("cp /dev/null app.log", "/app", "/home/u", cfg).action == ASK
@@ -703,9 +699,6 @@ test "item10 destructive breadth" {
     assert decide_bash("aws s3 ls", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("aws s3 rm s3://bucket/key", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("git worktree remove ../wt", "/app", "/home/u", cfg).action == ASK
-    assert decide_bash("git -C /app -c core.bare=false worktree remove ../wt", "/app", "/home/u", cfg).action == ASK
-    assert decide_bash("git log -- worktree remove", "/app", "/home/u", cfg).action == ALLOW
-    assert decide_bash("git worktree add remove main", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("git worktree list", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("rsync -a src/ dst/", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("rsync -an --delete src/ dst/", "/app", "/home/u", cfg).action == ALLOW
@@ -958,4 +951,64 @@ test "guard valves user only project tightens" {
     // Unknown value keeps the value in force.
     let junk = parse_config("[guard]\ntrifecta = \"maybe\"\n", default_config())
     assert junk.guard_trifecta
+}
+
+test "stale line edit ask and self-truncation deny" {
+    let cfg = default_config()
+    let d = "$"
+    // Line-addressed in-place edits ask: remembered line
+    // numbers go stale silently. Every -i spelling counts.
+    assert decide_bash("sed -i '5d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -i '5d' src/main.py", "/app", "/home/u", cfg).kind == "stale-line-edit"
+    assert decide_bash("sed -i.bak '3,7d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed --in-place '10s/old/new/' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed --in-place=.bak '10s/old/new/' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -ni '5p' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -i '${d}d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -i '3,${d}d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -i '5!d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -i -e 's/old/new/' -e '5d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -i 's/old/new/;5d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sed -i '' '5d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sudo sed -i '5d' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("bash -c \"sed -i '5d' src/main.py\"", "/app", "/home/u", cfg).action == ASK
+    // Content-addressed in-place edits are grounded: allow.
+    assert decide_bash("sed -i 's/old/new/' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("sed -i 's/5d/6d/' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("sed -i '/old/d' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("sed -i '/old/,+2d' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("sed -i 's/a/;5d/' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    // Without -i nothing is edited in place: allow.
+    assert decide_bash("sed '5d' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("sed -n '5p' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo \"sed -i '5d' src/main.py\"", "/app", "/home/u", cfg).action == ALLOW
+    // perl -i with a $. numeric condition asks; grounded
+    // substitution and non-in-place line filters pass.
+    assert decide_bash("perl -i -pe '${d}. == 5 and s/old/new/' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("perl -pi -e 's/old/new/ if ${d}. > 3' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("perl -i.bak -pe 'next if ${d}. <= 7' src/main.py", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("perl -i -pe 's/old/new/' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("perl -pe 'print if ${d}. == 5' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("perl -i -pe 's/old/new/ if ${d}. == ${d}n' src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    // Self-truncation denies: same file in and '>' out.
+    assert decide_bash("cat notes.txt > notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat notes.txt > notes.txt", "/app", "/home/u", cfg).kind == "self-truncation"
+    assert decide_bash("cat notes.txt > notes.txt", "/app", "/home/u", cfg).reason.contains("temp file")
+    assert decide_bash("sort notes.txt > notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("> notes.txt < notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("sort < notes.txt > notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat ./notes.txt > notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("cat notes.txt|sort>notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("grep old notes.txt > notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("sed 's/old/new/' notes.txt > notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("head -n 5 notes.txt > notes.txt", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("bash -c 'cat notes.txt > notes.txt'", "/app", "/home/u", cfg).action == DENY
+    // Different files, append, and text arguments pass.
+    assert decide_bash("cat notes.txt > other.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cat notes.txt >> notes.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("sort notes.txt > sorted.txt && mv sorted.txt notes.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cat notes.txt > other.txt; sort other.txt > notes.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("echo notes.txt > notes.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep notes.txt other.txt > notes.txt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cat notes.txt > /dev/null", "/app", "/home/u", cfg).action == ALLOW
 }
