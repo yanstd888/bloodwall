@@ -959,9 +959,11 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
         (seg_has(seg, "delete-bucket") || seg_has(seg, "delete-objects")) {
         return ask("destructive", "bloodwall: this aws s3api call deletes a bucket or a batch of objects. Confirm before running.")
     }
-    if program == "git" && seg_has(seg, "worktree") && seg_has(seg, "remove") &&
-        (seg_has(seg, "--force") || seg_has(seg, "-f")) {
-        return ask("destructive", "bloodwall: git worktree remove --force deletes the worktree even with uncommitted changes. Confirm before running.")
+    if program == "git" && seg_has(seg, "worktree") && seg_has(seg, "remove") {
+        // Even without --force, removing a worktree deletes
+        // its ignored files (checkpoints, local data) that
+        // git status calls clean; that loss is silent.
+        return ask("destructive", "bloodwall: git worktree remove deletes the worktree including ignored files git status does not show. Inventory ignored/untracked files first, then confirm.")
     }
     // rsync --delete mirrors deletions into the destination;
     // a dry run (-n/--dry-run) deletes nothing and stays allowed.

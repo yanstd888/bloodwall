@@ -698,7 +698,7 @@ test "item10 destructive breadth" {
     assert decide_bash("truncate --help", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("aws s3 ls", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("aws s3 rm s3://bucket/key", "/app", "/home/u", cfg).action == ALLOW
-    assert decide_bash("git worktree remove ../wt", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git worktree remove ../wt", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git worktree list", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("rsync -a src/ dst/", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("rsync -an --delete src/ dst/", "/app", "/home/u", cfg).action == ALLOW
