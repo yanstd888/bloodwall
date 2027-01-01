@@ -19,7 +19,10 @@ bloodwall can refuse a read of `.env`, stop a destructive command
 for approval, or ask before the agent installs a package it just
 named. On the way out, it scrubs API keys and tokens from Bash,
 Read, and MCP output, replacing them in the exact JSON shape the
-runtime sent, so the model never sees the original. Everything
+runtime sent, so a matched key does not reach the model in
+its original form. Redaction is pattern-based, not a guarantee:
+failed tool output cannot be rewritten and some key shapes are
+not covered yet (see [Honest limitations](#honest-limitations-prompt-injection-budget-latency)). Everything
 runs on your machine: there is no account to create, nothing is
 phoned home, and this build contains no network code at all.
 
@@ -38,7 +41,7 @@ yet (see FAQ).
 > top of v0.3.4. Covered by 192 package tests; verify
 > corpus 64 cases.
 > `bloodwall version` reports `0.3.5`.
-> Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux/macOS arm64).
+> Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux arm64, or Apple Clang 17+ on macOS arm64).
 > Unreleased on main (not in the v0.3.5 binary): Blood
 > 0.0.30 toolchain, `blood update`/`blood rewrite --apply`
 > ask-first gate, MCP launch-surface audit (mutable tags,
@@ -644,10 +647,14 @@ You can preview any decision without running the command:
 **What is an MCP rug pull, and can bloodwall catch one?**
 A rug pull is when an MCP server quietly changes a tool
 description after you approved it, often to smuggle in new
-instructions. `bloodwall scan` hash-pins the descriptions and
-schemas you accepted; if a later scan sees different text under
-the same tool name, it reports the change and asks for re-approval
-instead of trusting the new wording silently.
+instructions. `bloodwall scan` reads local files only: it
+hash-pins the MCP configuration entries and skill/instruction
+text you accepted, and if a later scan sees different text in
+those files, it reports the change and asks for re-approval
+instead of trusting the new wording silently. It does not
+contact a live server, so a server that changes its advertised
+description without changing any scanned file is not detected
+by scan; that live check is not built.
 
 **Is bloodwall the Blood compiler, or made by Anomaly?**
 Neither. bloodwall is an independent project written *in* the
