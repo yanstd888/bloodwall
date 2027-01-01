@@ -34,9 +34,13 @@ yet (see FAQ).
 > Blood-manifest and skill-bundle audits, session guards,
 > persistence-write and new-dependency install guards, on
 > top of v0.3.4. Covered by 190 package tests; verify
-> corpus 54 cases.
+> corpus 58 cases.
 > `bloodwall version` reports `0.3.5`.
-> Building from source needs Blood 0.0.28 and Clang 16+.
+> Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux/macOS arm64 or Apple Clang 17+ on macOS arm64).
+> Unreleased on main (not in the v0.3.5 binary): Blood
+> 0.0.30 toolchain, `blood update`/`blood rewrite --apply`
+> ask-first gate, MCP launch-surface audit (mutable tags,
+> Docker digest, broad roots, secret-env piles).
 
 | Platform | Verification |
 |---|---|

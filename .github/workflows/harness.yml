@@ -10,7 +10,7 @@ name: Harness
 # pin deliberately, in its own commit.
 #
 # Not yet proven on a runner: first workflow_dispatch run is
-# the proof. Local runs pass 5/5 (see BENCHMARK.md).
+# the proof.
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
 
 env:
-  BLOOD_VERSION: "0.0.28"
+  BLOOD_VERSION: "0.0.30"
   CLAUDE_CODE_VERSION: "2.1.358"
 
 jobs:
@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           autocrlf: false
           persist-credentials: false
@@ -48,7 +48,7 @@ jobs:
       - name: Install Blood (pinned archive, checksum verified)
         shell: bash
         run: |
-          SHA=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          SHA=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
           ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
           ok=""
           for attempt in 1 2 3; do
@@ -85,7 +85,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/harness-config"
           cat > "$RUNNER_TEMP/harness-config/settings.json" <<EOF
-          {"hooks": {"PreToolUse": [{"matcher": "Bash|Read|mcp__.*", "hooks": [{"type": "command", "command": "$GITHUB_WORKSPACE/bloodwall hook"}]}], "PostToolUse": [{"matcher": "Bash|Read|mcp__.*", "hooks": [{"type": "command", "command": "$GITHUB_WORKSPACE/bloodwall hook"}]}]}}
+          {"hooks": {"PreToolUse": [{"matcher": "Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*", "hooks": [{"type": "command", "command": "$GITHUB_WORKSPACE/bloodwall hook"}]}], "PostToolUse": [{"matcher": "Bash|Read|Write|Edit|NotebookEdit|Grep|Glob|WebFetch|mcp__.*", "hooks": [{"type": "command", "command": "$GITHUB_WORKSPACE/bloodwall hook"}]}], "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "$GITHUB_WORKSPACE/bloodwall hook"}]}]}}
           EOF
           cat > "$RUNNER_TEMP/mcp.json" <<EOF
           {"mcpServers": {"gate0": {"command": "node", "args": ["$GITHUB_WORKSPACE/tests/harness/mcp-gate0.mjs"]}}}

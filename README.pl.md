@@ -29,14 +29,14 @@ Prototyp adaptera Cursor (`adapters/cursor/`) jest zweryfikowany tylko
 na mocku, jeszcze nie na prawdziwej instalacji Cursor. Inne agenty nie
 są jeszcze wspierane (zobacz FAQ).
 
-> Status: **v0.3.4** (2026-12-29). Adapter Codex, odwracalna
+> Status: **v0.3.5** (2027-01-01). Adapter Codex, odwracalna
 > deduplikacja (opt-in, domyślnie wyłączona) oraz wzmocnienie shell/scan
-> na bazie v0.3.3. Pokrycie: 162 testy pakietu.
-> **Unreleased na main** (nie ma w v0.3.4): outbound secret guard,
+> na bazie v0.3.3. Pokrycie: 190 testy pakietu.
+> **Nowe w v0.3.5:** outbound secret guard,
 > wykrywanie cykli pętli, `explain`/`verify`, skan manifestów Blood
 > oraz siedem zabezpieczeń sesji opisanych poniżej.
-> `bloodwall version` zgłasza `0.3.4`.
-> Budowanie ze źródeł wymaga Blood 0.0.28 i Clang 16+.
+> `bloodwall version` zgłasza `0.3.5`.
+> Budowanie ze źródeł wymaga Blood 0.0.30 i Clang 16+ (Clang 18+ na Linux/macOS arm64 lub Apple Clang 17+ na macOS arm64).
 
 | Platforma | Weryfikacja |
 |---|---|
@@ -54,7 +54,7 @@ platformy, weryfikuje go względem `SHA256SUMS.txt` release (niezgodność
 niczego nie instaluje) i umieszcza w `~/.local/bin/bloodwall`. Przeczytaj
 go przed wysłaniem do shella; ta rada dotyczy każdego instalatora,
 także tego. W repo jest to `install.sh`, a forma z przypiętą wersją to
-`sh install.sh v0.3.4`. Aby zaktualizować, uruchom instalator ponownie;
+`sh install.sh v0.3.5`. Aby zaktualizować, uruchom instalator ponownie;
 zastępuje plik binarny w miejscu i nie rusza hooków ani konfiguracji.
 Dodaj `--init`, jeśli ma też scalić hooki i uruchomić `doctor`.
 
@@ -76,7 +76,7 @@ buildu GitHub dla każdego pliku binarnego; z zainstalowanym GitHub CLI
 sprawdź, gdzie plik został zbudowany, zanim go uruchomisz:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Potem przenieś go na `PATH` pod prostą nazwą `bloodwall` (aby `init`
@@ -86,10 +86,10 @@ nazwę pobrania) i zainstaluj hook.
 Linux:
 
 ```sh
-grep 'bloodwall-v0.3.4-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.4-linux-x86_64
+grep 'bloodwall-v0.3.5-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.5-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.4-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.5-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init
 bloodwall doctor
 ```
@@ -97,20 +97,20 @@ bloodwall doctor
 macOS (ten sam przepływ, `shasum` zamiast `sha256sum`):
 
 ```sh
-grep 'bloodwall-v0.3.4-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.4-macos-arm64
+grep 'bloodwall-v0.3.5-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.3.5-macos-arm64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.4-macos-arm64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.5-macos-arm64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
 Windows (PowerShell; porównaj wypisany hash z linią
-`bloodwall-v0.3.4-windows-x86_64.exe` w `SHA256SUMS.txt`, potem zmień
+`bloodwall-v0.3.5-windows-x86_64.exe` w `SHA256SUMS.txt`, potem zmień
 nazwę na `bloodwall.exe` w katalogu na `PATH`):
 
 ```powershell
-(Get-FileHash .\bloodwall-v0.3.4-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.4-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+(Get-FileHash .\bloodwall-v0.3.5-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.3.5-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
 bloodwall init; bloodwall doctor
 ```
 
@@ -158,7 +158,7 @@ tylko, gdy użycie każdego modelu w sesji da się wycenić według daty
 użycia — inaczej jest zgłaszany jako nieegzekwowany, nigdy wyceniany
 zgadywaniem.
 
-**Outbound secret guard (Unreleased).** Redakcja powstrzymuje sekret
+**Outbound secret guard (v0.3.5).** Redakcja powstrzymuje sekret
 przed dotarciem do modelu; warstwa outbound powstrzymuje agenta przed
 wstawieniem go z powrotem: zapis literalnego sekretu do pliku
 (Write/Edit/apply_patch) jest odrzucany, wysłanie go poleceniem
@@ -169,12 +169,13 @@ tylko pyta, bo taki jest cel tego pliku. Wykrywanie pętli łapie też
 oscylację A-B-A-B, nie tylko identyczne powtórzenia.
 `bloodwall explain -- rm -rf src` wypisuje decyzję, rodzaj reguły i
 bezpieczniejszą alternatywę bez wykonywania czegokolwiek;
-`bloodwall verify` przepuszcza wbudowany korpus guard (20 przypadków
+`bloodwall verify` przepuszcza wbudowany korpus guard (54 przypadków
 ataku + czystych) przez te same decyzje. Porównanie z
 destructive_command_guard, Guardrails AI, caveman i headroom — także
 tam, gdzie są silniejsze — jest w [COMPARISON.md](COMPARISON.md).
+- **Więcej audytów i guardów w v0.3.5:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, guard zapisu trwałego (pamięć agenta, ustawienia, shell rc, git config), guard instalacji przeciw wyhalucynowanym pakietom i odmowa jawnego `git add` plików poświadczeń; korpus verify 54 przypadki.
 
-**Zabezpieczenia poziomu sesji (Unreleased).** Po tym, jak sesja
+**Zabezpieczenia poziomu sesji (v0.3.5).** Po tym, jak sesja
 zarówno przeczyta dane prywatne, jak i otrzyma treść oznaczoną jako
 injection, wywołania wychodzące (WebFetch, MCP, polecenia sieciowe) są
 odrzucane — kształt eksfiltracji lethal-trifecta. Pytanie o polecenie

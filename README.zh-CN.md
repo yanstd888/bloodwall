@@ -24,10 +24,10 @@ Claude Code 上验证；OpenCode（`adapters/opencode/`）与 Codex
 runtime 验证。Cursor adapter（`adapters/cursor/`）仍是原型，仅
 mock 验证，尚未对真实 Cursor 安装验证。其他 agent 暂不支持。
 
-> 状态：**v0.3.4，2026-12-29 发布。** Codex adapter、可逆 dedup
-> （opt-in，默认关闭）以及 shell/scan 加固，基于 v0.3.3。由 162 个
-> package tests 覆盖。`bloodwall version` 报告 `0.3.4`。从源码构建
-> 需要 Blood 0.0.28 与 Clang 16+。
+> 状态：**v0.3.5，2027-01-01 发布。** Codex adapter、可逆 dedup
+> （opt-in，默认关闭）以及 shell/scan 加固，基于 v0.3.3。由 190 个
+> package tests 覆盖。`bloodwall version` 报告 `0.3.5`。从源码构建
+> 需要 Blood 0.0.30 与 Clang 16+ (Linux/macOS arm64 需要 Clang 18+，macOS arm64 也可使用 Apple Clang 17+)。
 
 | 平台 | 验证 |
 |---|---|
@@ -44,7 +44,7 @@ Linux/macOS，一行命令。脚本下载你平台的发布 binary，用发布�
 `SHA256SUMS.txt` 验证（checksum 不符则什么都不安装），并放到
 `~/.local/bin/bloodwall`。把它 pipe 进 shell 前先读一遍；这条建议适
 用于所有 installer，包括这个。脚本在本仓库中为 `install.sh`，锁定版
-本形式为 `sh install.sh v0.3.4`。升级时重跑 installer；binary 原地
+本形式为 `sh install.sh v0.3.5`。升级时重跑 installer；binary 原地
 替换，hook 与 config 不受影响。
 
 ```sh
@@ -64,7 +64,7 @@ binary 附带 GitHub build-provenance attestation；装有 GitHub CLI
 时，可在运行前检查文件是在哪里构建的：
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 然后把它以普通名字 `bloodwall` 放到 `PATH` 上（这样 `init` 在 hook
@@ -118,8 +118,9 @@ recall 无法复活 secret；被标记为疑似 injection 的输出永不 dedup�
 稳定的重复型工作上，所以 dedup 默认关闭；不声称真实会话的节省百分
 比（合成 corpus 数字见 [BENCHMARK.md](BENCHMARK.md)）。
 
-**UNRELEASED——在 `main` 上，尚未进入 v0.3.4。** 以下内容不属于
-v0.3.4 发布，仅存在于 `main` 分支：
+**v0.3.5 新增。**
+
+以下内容都属于 v0.3.5 发布：
 
 - Outbound secret guard：把字面 secret 写进文件
   （Write/Edit/apply_patch）被拒绝，通过网络命令
@@ -129,7 +130,7 @@ v0.3.4 发布，仅存在于 `main` 分支：
 - 循环检测也捕捉 A-B-A-B 振荡，不只是相同重复。
 - `bloodwall explain -- rm -rf src` 打印决定、规则类型和更安全的
   替代方案，不执行任何东西。
-- `bloodwall verify` 用同样的决定运行内置 guard corpus（20 个攻
+- `bloodwall verify` 用同样的决定运行内置 guard corpus（54 个攻
   击 + 干净用例）。
 - Blood 包扫描审计（`package.blood` / `workspace.blood` /
   `.blood` 源码：缺失 `caps`、过宽的 Net/Process/Db caps 与
@@ -150,6 +151,7 @@ v0.3.4 发布，仅存在于 `main` 分支：
   8 MiB、跳过 credential 名字；是文件拷贝，不是 git stash）。
 - UserPromptSubmit hook 在粘贴的字面 secret 进入 transcript 前将其
   阻断（只报告 secret 类型，永不报告值）。
+- **v0.3.5 的更多审计与守卫：** `scan --skills`、`--false-green`、`--ci`、`--caps-json`、`--as-consumer`、持久化写入守卫（agent 记忆、设置、shell rc、git config）、防幻觉包的新依赖安装守卫，以及拒绝显式 `git add` 凭据文件。
 
 与 destructive_command_guard、Guardrails AI、caveman、headroom 的
 对比——包括它们更强之处——见 [COMPARISON.md](COMPARISON.md)。

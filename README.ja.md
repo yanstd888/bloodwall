@@ -28,11 +28,11 @@ Website: [yanstd.dev/bloodwall](https://yanstd.dev/bloodwall/)
 プロトタイプで、mock のみの検証であり、実際の Cursor インストールに
 対してはまだ検証されていません。他の agent はまだ未対応です。
 
-> ステータス：**v0.3.4、2026-12-29 リリース。** Codex adapter、
+> ステータス：**v0.3.5、2027-01-01 リリース。** Codex adapter、
 > 可逆 dedup（opt-in、デフォルト無効）、shell/scan の強化を v0.3.3
-> の上に重ねたものです。162 package tests でカバーされています。
-> `bloodwall version` は `0.3.4` を報告します。ソースからの build
-> には Blood 0.0.28 と Clang 16+ が必要です。
+> の上に重ねたものです。190 package tests でカバーされています。
+> `bloodwall version` は `0.3.5` を報告します。ソースからの build
+> には Blood 0.0.30 と Clang 16+ (Linux/macOS arm64 では Clang 18+、macOS arm64 では Apple Clang 17+ も可) が必要です。
 
 | プラットフォーム | 検証 |
 |---|---|
@@ -51,7 +51,7 @@ Linux/macOS では 1 行です。スクリプトはあなたのプラットフ�
 `~/.local/bin/bloodwall` に置きます。shell に pipe する前に読んで
 ください。その助言はこれを含むすべてのインストーラーに当てはまります。
 スクリプトはこの repo に `install.sh` としてあり、バージョン固定形は
-`sh install.sh v0.3.4` です。アップグレードするにはインストーラーを
+`sh install.sh v0.3.5` です。アップグレードするにはインストーラーを
 再実行してください。バイナリはその場で置き換わり、フックと config は
 そのままです。
 
@@ -74,7 +74,7 @@ attestation も付きます。GitHub CLI があれば、実行前にファイル
 どこで build されたか確認できます。
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 その後、素の名前 `bloodwall` で `PATH` に置き（`init` がフック
@@ -141,9 +141,9 @@ dedup されません。プロジェクトの `.bloodwall.toml` はこれを有�
 は主張しません（合成 corpus の数値は [BENCHMARK.md](BENCHMARK.md)
 にあります）。
 
-**UNRELEASED — `main` にあり、v0.3.4 にはまだ入っていません。**
-以下は v0.3.4 リリースの一部ではなく、`main` ブランチにのみ存在
-します。
+**v0.3.5 の新機能。**
+
+以下はすべて v0.3.5 バイナリに含まれます：
 
 - Outbound secret guard：ファイルへの literal secret の書き込み
   （Write/Edit/apply_patch）は拒否され、ネットワークコマンド
@@ -154,7 +154,7 @@ dedup されません。プロジェクトの `.bloodwall.toml` はこれを有�
 - ループ検出は同一の繰り返しだけでなく A-B-A-B の振動も捕捉します。
 - `bloodwall explain -- rm -rf src` は何も実行せずに、判断、ルール
   の種類、より安全な代替案を表示します。
-- `bloodwall verify` は組み込み guard corpus（20 件の攻撃 + クリーン
+- `bloodwall verify` は組み込み guard corpus（54 件の攻撃 + クリーン
   ケース）を同じ判断で実行します。
 - Blood パッケージのスキャン監査（`package.blood` /
   `workspace.blood` / `.blood` ソース：`caps` の欠落、広い
@@ -180,6 +180,7 @@ dedup されません。プロジェクトの `.bloodwall.toml` はこれを有�
 - UserPromptSubmit フックは、貼り付けられた literal secret が
   transcript に入る前にブロックします（報告されるのは secret の種類
   のみで、値は決して出しません）。
+- **v0.3.5 の追加 audit/guard：** `scan --skills`、`--false-green`、`--ci`、`--caps-json`、`--as-consumer`、永続化書き込み guard（agent memory、settings、shell rc、git config）、幻覚パッケージ対策の新規依存 install guard、credential ファイルの明示的 `git add` の拒否。
 
 destructive_command_guard、Guardrails AI、caveman、headroom との
 比較（それらが優れている点を含みます）は

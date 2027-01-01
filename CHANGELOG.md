@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- Toolchain: Blood 0.0.28 -> 0.0.30 in CI, release, and
+  harness workflows, with the four official v0.0.30 archive
+  SHA-256 checksums pinned; the Linux x86_64 archive was
+  downloaded and checksum-verified locally. Breaking changes
+  in 0.0.29 (@sealed/impl visibility, per-package store
+  scoping) and 0.0.30 (lent-local rebinding/view-escape
+  rejection, pkg/grammar limits, Clang 18+ floor on
+  non-Windows AArch64) needed no source change: gate on
+  0.0.30 is 190/190 tests, check ok, lint 0. README
+  translations aligned to v0.3.5 / 190 tests / verify 54.
+- Toolchain/lock-move gate: `blood update` and
+  `blood rewrite --apply/--allow-dirty` ask first (preview
+  passes); MCP launch-surface audit in instruction scan:
+  mutable @latest/:latest tags, Docker without digest,
+  filesystem-root/home server arguments, and piles of
+  secret-looking env vars. Verify corpus 54 -> 58 cases.
+  `git worktree remove` now asks even without --force:
+  ignored files inside vanish silently otherwise.
+  Unreleased, not in the v0.3.5 binary.
+
 ## v0.3.5 — 2027-01-01
 
 Guard release: everything built on main since v0.3.4 ships

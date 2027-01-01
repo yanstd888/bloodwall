@@ -30,14 +30,14 @@ Cursor-adapterprototype (`adapters/cursor/`) is alleen mock-geverifieerd,
 nog niet tegen een echte Cursor-installatie. Andere agents worden nog
 niet ondersteund (zie FAQ).
 
-> Status: **v0.3.4** (2026-12-29). Codex-adapter, omkeerbare dedup
+> Status: **v0.3.5** (2027-01-01). Codex-adapter, omkeerbare dedup
 > (opt-in, standaard uit) en shell/scan-verharding, bovenop v0.3.3.
-> Gedekt door 162 package-tests.
-> **Unreleased op main** (niet in v0.3.4): outbound secret guard,
+> Gedekt door 190 package-tests.
+> **Nieuw in v0.3.5:** outbound secret guard,
 > loop-cyclusdetectie, `explain`/`verify`, Blood-manifestscan en de
 > zeven sessieguards hieronder.
-> `bloodwall version` meldt `0.3.4`.
-> Vanuit bron bouwen vereist Blood 0.0.28 en Clang 16+.
+> `bloodwall version` meldt `0.3.5`.
+> Vanuit bron bouwen vereist Blood 0.0.30 en Clang 16+ (Clang 18+ op Linux/macOS arm64 of Apple Clang 17+ op macOS arm64).
 
 | Platform | Verificatie |
 |---|---|
@@ -55,7 +55,7 @@ platform, verifieert die tegen de `SHA256SUMS.txt` van de release (een
 mismatch installeert niets) en zet hem in `~/.local/bin/bloodwall`. Lees
 het voordat je het naar een shell stuurt; dat advies geldt voor elke
 installer, ook deze. Het staat in deze repo als `install.sh`, en de vorm
-met vastgepinde versie is `sh install.sh v0.3.4`. Voer de installer
+met vastgepinde versie is `sh install.sh v0.3.5`. Voer de installer
 opnieuw uit om te upgraden; hij vervangt de binary ter plaatse en laat
 je hooks en configuratie met rust. Voeg `--init` toe als hij ook de
 hooks moet samenvoegen en `doctor` moet draaien.
@@ -78,7 +78,7 @@ build-provenance-attestatie voor elke binary; controleer met de GitHub
 CLI geïnstalleerd waar het bestand is gebouwd voordat je het draait:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Verplaats hem daarna naar je `PATH` onder de gewone naam `bloodwall`
@@ -88,10 +88,10 @@ versienaam van de download) en installeer dan de hook.
 Linux:
 
 ```sh
-grep 'bloodwall-v0.3.4-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.4-linux-x86_64
+grep 'bloodwall-v0.3.5-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.5-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.4-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.5-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init
 bloodwall doctor
 ```
@@ -99,20 +99,20 @@ bloodwall doctor
 macOS (zelfde stroom, `shasum` in plaats van `sha256sum`):
 
 ```sh
-grep 'bloodwall-v0.3.4-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.4-macos-arm64
+grep 'bloodwall-v0.3.5-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.3.5-macos-arm64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.4-macos-arm64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.5-macos-arm64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
 Windows (PowerShell; vergelijk de afgedrukte hash met de regel
-`bloodwall-v0.3.4-windows-x86_64.exe` in `SHA256SUMS.txt`, hernoem het
+`bloodwall-v0.3.5-windows-x86_64.exe` in `SHA256SUMS.txt`, hernoem het
 bestand dan naar `bloodwall.exe` in een map op je `PATH`):
 
 ```powershell
-(Get-FileHash .\bloodwall-v0.3.4-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.4-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+(Get-FileHash .\bloodwall-v0.3.5-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.3.5-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
 bloodwall init; bloodwall doctor
 ```
 
@@ -161,7 +161,7 @@ alleen gehandhaafd wanneer het gebruik van elk model in de sessie op
 gebruiksdatum kan worden geprijsd — anders wordt het gemeld als niet
 gehandhaafd, nooit geprijsd op giswerk.
 
-**Outbound secret guard (Unreleased).** Redactie stopt een secret dat
+**Outbound secret guard (v0.3.5).** Redactie stopt een secret dat
 het model bereikt; de outbound-laag stopt de agent die er een
 terugplaatst: een letterlijke secret in een bestand schrijven
 (Write/Edit/apply_patch) wordt geweigerd, er een via een
@@ -172,13 +172,14 @@ credential-bestand zoals `.env` vraagt nog steeds alleen, omdat dat het
 doel van dat bestand is. Loopdetectie vangt ook A-B-A-B-oscillatie, niet
 alleen identieke herhalingen. `bloodwall explain -- rm -rf src` drukt de
 beslissing, regelsoort en een veiliger alternatief af zonder iets uit te
-voeren; `bloodwall verify` draait het ingebouwde guard-corpus (20
+voeren; `bloodwall verify` draait het ingebouwde guard-corpus (54
 aanval- + schone gevallen) door dezelfde beslissingen. Hoe dit zich
 verhoudt tot destructive_command_guard, Guardrails AI, caveman en
 headroom — inclusief waar zij sterker zijn — staat in
 [COMPARISON.md](COMPARISON.md).
+- **Meer audits en guards in v0.3.5:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, persistence-write guard (agentgeheugen, instellingen, shell rc, git config), install-guard tegen gehallucineerde pakketten en weigering van expliciete `git add` van credential-bestanden; verify-corpus 54 cases.
 
-**Sessieguards (Unreleased).** Nadat een sessie zowel private data
+**Sessieguards (v0.3.5).** Nadat een sessie zowel private data
 leest als injection-gemarkeerde inhoud ontvangt, worden uitgaande
 aanroepen (WebFetch, MCP, netwerkcommando's) geweigerd — de
 lethal-trifecta-exfiltratievorm. Een vraag over een destructief commando

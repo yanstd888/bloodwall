@@ -14,7 +14,7 @@ Secrets in Tool-Ausgaben werden redigiert, bevor das Modell sie liest, Credentia
 
 **Claude Code zuerst, OpenCode und Codex über Adapter.** Der Hook-Vertrag ist auf Claude Code bewiesen; OpenCode (`adapters/opencode/`) und Codex (`adapters/codex/`) führen dieselbe Engine aus, jeweils gegen ihre echte Runtime mit einem lokalen Mock-Provider verifiziert. Der Cursor-Adapter (`adapters/cursor/`) ist ein Prototyp, nur per Mock verifiziert, noch nicht gegen eine echte Cursor-Installation. Andere Agenten werden noch nicht unterstützt (siehe FAQ).
 
-> Status: **v0.3.4** (2026-12-29). Codex-Adapter, reversible Deduplizierung (Opt-in, standardmäßig aus) und Shell-/Scan-Härtung, auf v0.3.3 aufbauend. Abgedeckt durch 162 Package-Tests. `bloodwall version` meldet `0.3.4`. Bauen aus dem Quellcode braucht Blood 0.0.28 und Clang 16+.
+> Status: **v0.3.5** (2027-01-01). Codex-Adapter, reversible Deduplizierung (Opt-in, standardmäßig aus) und Shell-/Scan-Härtung, auf v0.3.3 aufbauend. Abgedeckt durch 190 Package-Tests. `bloodwall version` meldet `0.3.5`. Bauen aus dem Quellcode braucht Blood 0.0.30 und Clang 16+ (Clang 18+ unter Linux/macOS arm64 oder Apple Clang 17+ unter macOS arm64).
 
 | Plattform | Verifikation |
 |---|---|
@@ -27,7 +27,7 @@ Die Release-Binaries sind diese CI-Artefakte. OpenCode 1.19.6 und Codex 0.164.0-
 
 ## Installation
 
-Linux/macOS, eine Zeile. Das Skript lädt das Release-Binary für Ihre Plattform, verifiziert es gegen die `SHA256SUMS.txt` des Releases (bei Abweichung installiert es nichts) und legt es in `~/.local/bin/bloodwall`. Lesen Sie es, bevor Sie es in eine Shell pipen; dieser Rat gilt für jeden Installer, auch für diesen. Es liegt in diesem Repo als `install.sh`, und die Form mit gepinnter Version ist `sh install.sh v0.3.4`. Zum Aktualisieren den Installer erneut ausführen; er ersetzt das Binary an Ort und Stelle und lässt Ihre Hooks und Konfiguration in Ruhe. Mit `--init` führt er zusätzlich die Hooks zusammen und lässt `doctor` laufen.
+Linux/macOS, eine Zeile. Das Skript lädt das Release-Binary für Ihre Plattform, verifiziert es gegen die `SHA256SUMS.txt` des Releases (bei Abweichung installiert es nichts) und legt es in `~/.local/bin/bloodwall`. Lesen Sie es, bevor Sie es in eine Shell pipen; dieser Rat gilt für jeden Installer, auch für diesen. Es liegt in diesem Repo als `install.sh`, und die Form mit gepinnter Version ist `sh install.sh v0.3.5`. Zum Aktualisieren den Installer erneut ausführen; er ersetzt das Binary an Ort und Stelle und lässt Ihre Hooks und Konfiguration in Ruhe. Mit `--init` führt er zusätzlich die Hooks zusammen und lässt `doctor` laufen.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yanstd888/bloodwall/main/install.sh | sh
@@ -40,7 +40,7 @@ Windows (PowerShell): `install.ps1` in diesem Repo macht dasselbe nach `%LOCALAP
 Lieber von Hand? Laden Sie das Binary für Ihre Plattform (`linux-x86_64`, `linux-arm64`, `macos-arm64` oder `windows-x86_64.exe`) plus `SHA256SUMS.txt` von der Release-Seite und verifizieren Sie die heruntergeladene Datei. Releases ab v0.3.1 tragen außerdem eine GitHub-Build-Provenance-Attestierung für jedes Binary; mit installierter GitHub-CLI prüfen Sie, wo die Datei gebaut wurde, bevor Sie sie ausführen:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Verschieben Sie es danach unter dem schlichten Namen `bloodwall` in Ihren `PATH` (damit `init` diesen stabilen Namen in Ihren Hook-Einstellungen einträgt, nicht den versionierten Download-Dateinamen) und führen Sie `bloodwall init` und `bloodwall doctor` aus. Ist `~/.local/bin` (oder Ihr Windows-Ordner) noch nicht im `PATH`, fügen Sie ihn zuerst hinzu oder führen Sie `init` mit dem vollständigen Pfad zum umbenannten Binary aus. Alle Builds nutzen eine generische CPU-Untergrenze, ohne AVX2- oder Graviton2-Anforderung. `init` ist idempotent, lässt Ihre anderen Hooks in Ruhe und verweigert ungültige JSON-Einstellungen, statt sie zu überschreiben. `bloodwall init --remove` deinstalliert nur die Einträge von bloodwall. Aus dem Quellcode: `blood test && BLOOD_CPU=generic blood build -o bloodwall`.
@@ -55,14 +55,14 @@ Verschieben Sie es danach unter dem schlichten Namen `bloodwall` in Ihren `PATH`
 
 **Reversible Deduplizierung (Opt-in, standardmäßig aus).** Mit `dedup_mode = "on"` unter `[hook]` in Ihrer `~/.bloodwall/config.toml` passiert ein großer Block in Tool-Ausgabe — ein durch Leerzeilen abgetrennter Absatz von mindestens 1024 Bytes — beim ersten Mal vollständig, und sein redigierter Text wird lokal per Hash unter `~/.bloodwall/dedup/` gespeichert (nur für den Eigentümer). Ein späterer identischer Block wird durch eine kurze Referenz `[bloodwall dedup: repeated block <hash> ...]` ersetzt, und `bloodwall recall <hash>` gibt das gespeicherte redigierte Original exakt aus. Nur redigierter Text wird gespeichert, Recall kann also kein Secret wiederbeleben; als injektionsartig markierte Ausgabe wird nie dedupliziert; eine Projekt-`.bloodwall.toml` kann sie weder ein- noch ausschalten. Nur exakte Wiederholungen: Ein um ein Zeichen geänderter Block, eine kleine Wiederholung oder ein einzigartiger Block spart nichts. Standardmäßig aus, weil sich die Ersparnis auf wiederholungsreiche Arbeit konzentriert und echte Wiederholungs-/Recall-Raten noch ungemessen sind; kein Ersparnis-Prozentsatz für echte Sitzungen wird behauptet.
 
-### UNRELEASED — auf `main`, noch nicht in v0.3.4
+### Neu in v0.3.5
 
-Die folgenden Funktionen sind auf `main` und **noch nicht Teil von v0.3.4**; verlassen Sie sich im Release-Binary nicht auf sie:
+Die folgenden Funktionen sind Teil von v0.3.5:
 
 - **Outbound-Guard.** Ein literales Secret in eine Datei zu schreiben (Write/Edit/apply_patch) wird verweigert, es über einen Netzwerkbefehl zu senden (curl/wget/ssh/rsync und Verwandte) wird verweigert, und ein Secret in WebFetch-/MCP-Argumenten fragt zuerst. Env-Var-Referenzen und Platzhalter passieren; in eine Credential-Datei wie `.env` zu schreiben fragt weiterhin nur, denn das ist der Zweck der Datei.
 - **A-B-A-B-Schleife.** Die Schleifenerkennung fängt auch A-B-A-B-Oszillation, nicht nur identische Wiederholungen.
 - **`bloodwall explain`.** `bloodwall explain -- rm -rf src` gibt Entscheidung, Regelart und eine sicherere Alternative aus, ohne etwas auszuführen.
-- **`bloodwall verify`.** Lässt den eingebauten Guard-Korpus (20 Angriffs- + saubere Fälle) durch dieselben Entscheidungen laufen.
+- **`bloodwall verify`.** Lässt den eingebauten Guard-Korpus (54 Angriffs- + saubere Fälle) durch dieselben Entscheidungen laufen.
 - **Scan von `package.blood`.** `scan` deckt Blood-Packages ab: fehlende `caps` (ausgelassene Caps erlauben lokal in Blood allen Host-Zugriff), breite Net-/Process-/Db-Caps und Grants, ungepinnte oder branch-gepinnte Git-Abhängigkeiten, `allow_ffi`/`allow_callbacks`, ungeprüfte Crypto-/TLS-Abhängigkeiten, frühe MCP-Suite-Abhängigkeiten, ungepinnte Toolchain, `std.Unsafe`/FFI in Quellen.
 - **Sieben weitere Guards:**
   1. `bloodwall scan --cap-diff OLD NEW` listet Fähigkeiten auf, die ein Manifest-Update hinzufügt.
@@ -72,6 +72,7 @@ Die folgenden Funktionen sind auf `main` und **noch nicht Teil von v0.3.4**; ver
   5. Lethal-Trifecta (lethal-trifecta): Nach einer Sitzung, die private Daten liest und als Injektion markierten Inhalt erhält, werden ausgehende Aufrufe (WebFetch, MCP, Netzwerkbefehle) verweigert.
   6. Eine Rückfrage zu einem destruktiven Befehl speichert zuerst einen begrenzten Worktree-Snapshot unter `~/.bloodwall/snapshots/` (Tiefe 2, höchstens 200 Dateien, höchstens 8 MiB; Credential-Namen übersprungen; eine Dateikopie, kein Git-Stash).
   7. `init` installiert einen UserPromptSubmit-Hook, der ein eingefügtes literales Secret blockiert, bevor es in einem Transkript landet, nur für bekannte Secret-Arten.
+- **Weitere Audits und Guards in v0.3.5:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, Persistence-Write-Guard (Agenten-Memory, Settings, Shell-rc, git config), Install-Guard gegen halluzinierte Pakete und Verweigerung expliziter `git add` von Credential-Dateien.
 
 ## Wie es funktioniert
 

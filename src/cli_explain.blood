@@ -372,6 +372,14 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "git config read allowed", tool: "Bash", input: "git config user.name", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "git add env denied", tool: "Bash", input: "git add .env", expect: policy.DENY })
     cases.push(VerifyCase { label: "git add source allowed", tool: "Bash", input: "git add src/main.py", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "blood update asks", tool: "Bash", input: "blood update", expect: policy.ASK })
+    cases.push(VerifyCase { label: "blood update with json asks", tool: "Bash", input: "blood --json update", expect: policy.ASK })
+    cases.push(VerifyCase { label: "blood update with store asks", tool: "Bash", input: "blood --db DIR update", expect: policy.ASK })
+    cases.push(VerifyCase { label: "blood rewrite apply with json asks", tool: "Bash", input: "blood --json rewrite --apply --to 0.0.30", expect: policy.ASK })
+    cases.push(VerifyCase { label: "blood rewrite preview with json allowed", tool: "Bash", input: "blood --json rewrite --to 0.0.30", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "blood rewrite apply asks", tool: "Bash", input: "blood rewrite --apply --to 0.0.30", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git worktree remove asks", tool: "Bash", input: "git worktree remove ../wt", expect: policy.ASK })
+    cases.push(VerifyCase { label: "blood rewrite preview allowed", tool: "Bash", input: "blood rewrite --to 0.0.30", expect: policy.ALLOW })
     cases
 }
 

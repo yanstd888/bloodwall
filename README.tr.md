@@ -29,10 +29,10 @@ adaptör prototipi (`adapters/cursor/`) yalnızca mock ile doğrulanmıştır,
 henüz gerçek bir Cursor kurulumuna karşı değil. Diğer agent'lar henüz
 desteklenmiyor (bkz. SSS).
 
-> Durum: **v0.3.4** (2026-12-29). Codex adaptörü, geri alınabilir dedup
+> Durum: **v0.3.5** (2027-01-01). Codex adaptörü, geri alınabilir dedup
 > (opt-in, varsayılan kapalı) ve shell/scan sertleştirmesi, v0.3.3'ün
-> üzerine. 162 paket testiyle kapsanır. `bloodwall version`, `0.3.4`
-> raporlar. Kaynaktan derlemek Blood 0.0.28 ve Clang 16+ gerektirir.
+> üzerine. 190 paket testiyle kapsanır. `bloodwall version`, `0.3.5`
+> raporlar. Kaynaktan derlemek Blood 0.0.30 ve Clang 16+ (Linux/macOS arm64 için Clang 18+ veya macOS arm64 için Apple Clang 17+) gerektirir.
 
 | Platform | Doğrulama |
 |---|---|
@@ -52,7 +52,7 @@ indirir, sürümün `SHA256SUMS.txt` dosyasına karşı checksum doğrular
 (uyumsuzluk hiçbir şey kurmaz) ve `~/.local/bin/bloodwall` konumuna
 koyar. Bir shell'e pipe etmeden önce okuyun; bu tavsiye her installer
 için geçerlidir, bu dahil. Bu repo'da `install.sh` olarak bulunur;
-sabitlenmiş sürüm biçimi `sh install.sh v0.3.4`. Yükseltmek için
+sabitlenmiş sürüm biçimi `sh install.sh v0.3.5`. Yükseltmek için
 installer'ı yeniden çalıştırın; binary'yi yerinde değiştirir, hook ve
 config'inize dokunmaz. Hook'ları birleştirip `doctor` da çalıştırmasını
 isterseniz `--init` ekleyin.
@@ -76,7 +76,7 @@ attestation'ı da taşır; GitHub CLI kuruluysa, çalıştırmadan önce dosyan�
 nerede derlendiğini kontrol edin:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Sonra onu `PATH` üzerinde sade `bloodwall` adıyla taşıyın (böylece
@@ -126,8 +126,9 @@ bir secret'ı geri getiremez; injection benzeri işaretlenmiş çıktı asla
 dedup edilmez; bir proje `.bloodwall.toml` dosyası bunu ne etkinleştirebilir
 ne devre dışı bırakabilir. Yalnızca tam tekrarlar tasarruf sağlar.
 
-**UNRELEASED (v0.3.4 sonrası, henüz sürümde yok).** Aşağıdakiler
-yayınlanmamış değişikliklerdir, v0.3.4 binary'sinin parçası değildir:
+**v0.3.5'te yeni.**
+
+Aşağıdakilerin tümü v0.3.5 binary'sinin parçasıdır:
 
 - **Outbound secret guard.** Bir literal secret'ı dosyaya yazmak
   (Write/Edit/apply_patch) reddedilir, ağ komutuyla göndermek
@@ -137,7 +138,7 @@ yayınlanmamış değişikliklerdir, v0.3.4 binary'sinin parçası değildir:
   Döngü algılama, özdeş tekrarların yanı sıra A-B-A-B salınımını da yakalar.
 - `bloodwall explain -- rm -rf src`, hiçbir şey çalıştırmadan kararı,
   kural türünü ve daha güvenli bir alternatifi yazdırır;
-  `bloodwall verify`, yerleşik guard corpus'unu (20 saldırı + temiz vaka)
+  `bloodwall verify`, yerleşik guard corpus'unu (54 saldırı + temiz vaka)
   aynı kararlardan geçirir.
 - **Scan**, Blood paketlerini de kontrol eder (`package.blood` /
   `workspace.blood` / `.blood` kaynakları: eksik `caps` — atlanan caps,
@@ -160,6 +161,7 @@ yayınlanmamış değişikliklerdir, v0.3.4 binary'sinin parçası değildir:
   bir dosya kopyasıdır, git stash değildir); `init`, yapıştırılmış bir
   literal secret'ı transcript'e girmeden engelleyen bir UserPromptSubmit
   hook'u kurar (yalnızca türler kaydedilir, değer asla).
+- **v0.3.5'te başka audit/guard'lar:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, kalıcılık-yazma guard'ı (ajan belleği, ayarlar, shell rc, git config), halüsinasyon paketlere karşı yeni bağımlılık kurulum guard'ı ve kimlik dosyalarının açık `git add`'inin reddi.
 
 **Tarama ve rapor.** `bloodwall scan`; MCP config'lerini, `SKILL.md`,
 `AGENTS.md`, agent ayarlarını ve Blood paketlerini kurmadan önce kontrol

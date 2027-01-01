@@ -30,11 +30,11 @@ Cursor (`adapters/cursor/`) è verificato solo con mock, non ancora contro
 un'installazione Cursor reale. Altri agent non sono ancora supportati
 (vedi FAQ).
 
-> Stato: **v0.3.4** (2026-12-29). Adapter Codex, dedup reversibile
+> Stato: **v0.3.5** (2027-01-01). Adapter Codex, dedup reversibile
 > (opt-in, disattivata per impostazione predefinita) e hardening di
-> shell/scan, sopra v0.3.3. Coperto da 162 test di pacchetto.
-> `bloodwall version` riporta `0.3.4`.
-> Compilare dai sorgenti richiede Blood 0.0.28 e Clang 16+.
+> shell/scan, sopra v0.3.3. Coperto da 190 test di pacchetto.
+> `bloodwall version` riporta `0.3.5`.
+> Compilare dai sorgenti richiede Blood 0.0.30 e Clang 16+ (Clang 18+ su Linux/macOS arm64 o Apple Clang 17+ su macOS arm64).
 
 | Piattaforma | Verifica |
 |---|---|
@@ -55,7 +55,7 @@ release (una mancata corrispondenza non installa nulla) e lo mette in
 `~/.local/bin/bloodwall`. Leggilo prima di passarlo a una shell; quel
 consiglio vale per ogni installer, questo incluso. Vive in questo repo
 come `install.sh`, e la forma con versione pinnata è
-`sh install.sh v0.3.4`. Per aggiornare, riesegui l'installer; sostituisce
+`sh install.sh v0.3.5`. Per aggiornare, riesegui l'installer; sostituisce
 il binario sul posto e lascia stare hook e config. Aggiungi `--init` se
 vuoi anche che unisca gli hook ed esegua `doctor`.
 
@@ -78,7 +78,7 @@ di GitHub installata, controlla dove il file è stato compilato prima di
 eseguirlo:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Poi spostalo sul `PATH` con il nome semplice `bloodwall` (così `init`
@@ -130,8 +130,9 @@ resuscitare un secret; l'output segnalato come simile a injection non
 viene mai deduplicato; un `.bloodwall.toml` di progetto non può né
 abilitarla né disabilitarla. Solo ripetizioni esatte fanno risparmiare.
 
-**UNRELEASED (dopo v0.3.4, non ancora in una release).** Quanto segue
-sono modifiche non rilasciate, non parte del binario v0.3.4:
+**Novità in v0.3.5.**
+
+Quanto segue fa parte del binario v0.3.5:
 
 - **Guard dei secret in uscita (outbound).** Scrivere un secret letterale
   in un file (Write/Edit/apply_patch) viene negato, inviarlo tramite un
@@ -143,7 +144,7 @@ sono modifiche non rilasciate, non parte del binario v0.3.4:
   identiche.
 - `bloodwall explain -- rm -rf src` stampa la decisione, il tipo di
   regola e un'alternativa più sicura senza eseguire nulla;
-  `bloodwall verify` esegue il corpus guard integrato (20 casi di attacco
+  `bloodwall verify` esegue il corpus guard integrato (54 casi di attacco
   + puliti) attraverso le stesse decisioni.
 - **Scan** controlla anche i pacchetti Blood (`package.blood` /
   `workspace.blood` / sorgenti `.blood`: `caps` mancanti — caps omesse
@@ -167,6 +168,7 @@ sono modifiche non rilasciate, non parte del binario v0.3.4:
   stash); `init` installa un hook UserPromptSubmit che blocca un secret
   letterale incollato prima che finisca in una trascrizione (solo i
   tipi, mai il valore).
+- **Altri audit e guard in v0.3.5:** `scan --skills`, `--false-green`, `--ci`, `--caps-json`, `--as-consumer`, guard di scrittura persistente (memoria dell'agente, impostazioni, shell rc, git config), guard di installazione contro pacchetti allucinati e rifiuto del `git add` esplicito di file di credenziali.
 
 **Scansione e report.** `bloodwall scan` controlla config MCP,
 `SKILL.md`, `AGENTS.md`, impostazioni dell'agent e pacchetti Blood prima

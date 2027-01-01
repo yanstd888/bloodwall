@@ -1780,7 +1780,7 @@ pub fn consumer_report(manifest_path: str, manifest_text: str,
         g += 1
     }
     let manifest_code = lower(
-        bloodwall.guard2.blood_code_view(manifest_text))
+        bloodwall.guard2.blood_manifest_view(manifest_text))
     let nested_ffi = manifest_code.contains("allow_ffi: true") ||
         manifest_code.contains("allow_ffi:true") ||
         manifest_code.contains("allow_callbacks: true") ||
