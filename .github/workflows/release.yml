@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: "0.0.28"
+  BLOOD_VERSION: "0.0.30"
 
 jobs:
   build:
@@ -44,7 +44,7 @@ jobs:
           - os: windows-2025
             label: windows-x86_64
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           autocrlf: false
           persist-credentials: false
@@ -65,12 +65,12 @@ jobs:
           LABEL: ${{ matrix.label }}
         run: |
           # Pinned release archive + official SHA-256 from the
-          # anomalyco/blood v0.0.28 release notes:
+          # anomalyco/blood v0.0.30 release notes:
           # no installer script is fetched or executed.
           case "$LABEL" in
-            linux-x86_64) SHA=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
-            linux-arm64) SHA=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
-            macos-arm64) SHA=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+            linux-x86_64) SHA=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
+            linux-arm64) SHA=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
+            macos-arm64) SHA=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed ;;
             *) echo "no pinned Blood archive for $LABEL" >&2; exit 1 ;;
           esac
           ASSET="blood-${BLOOD_VERSION}-${LABEL}.tar.gz"
@@ -98,13 +98,13 @@ jobs:
         shell: pwsh
         run: |
           # Pinned release archive + official SHA-256 from the
-          # anomalyco/blood v0.0.28 release notes:
+          # anomalyco/blood v0.0.30 release notes:
           # no installer script is fetched or executed.
           $asset = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
           $zip = Join-Path $env:RUNNER_TEMP $asset
           Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$asset" -OutFile $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') {
+          if ($hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') {
             throw "Blood archive checksum mismatch: $hash"
           }
           $dest = Join-Path $env:USERPROFILE '.blood-dist'
