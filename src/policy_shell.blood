@@ -211,7 +211,8 @@ fn seg_has(seg: Segment, needle: str) -> bool {
 fn is_redirect_token(token: str) -> bool {
     token == ">" || token == ">>" || token == ">|" ||
         token == ">&" || token == "<" || token == "<&" ||
-        token == "<>" || token == "<<<"
+        token == "<>" || token == "<<<" || token == "&>" ||
+        token == "&>>"
 }
 
 // Redirects and their targets are not arguments: `env > /tmp/e`
@@ -219,11 +220,15 @@ fn is_redirect_token(token: str) -> bool {
 // gain a second target (re-audit 3).
 fn strip_redirects(seg: Segment) -> Segment {
     let tokens: Vec<str> = []
+    let quoted_ops: Vec<u64> = []
     let i: u64 = 0
     while (i < seg.tokens.len()) {
         let t = seg.tokens.get_cloned(i)
         if t is .Some(token) {
-            if is_redirect_token(token) {
+            // A quoted operator spelling (grep '>' f) is a
+            // word argument, never a redirect.
+            if is_redirect_token(token) &&
+                u64_list_contains(seg.quoted_ops, i) == false {
                 i += 2
                 continue
             }
@@ -234,16 +239,21 @@ fn strip_redirects(seg: Segment) -> Segment {
             // fd number before a redirect: rm -rf x 2>/dev/null
             let next_opt = seg.tokens.get_view(i + 1)
             if next_opt is .Some(next_token) {
-                if is_redirect_token(next_token) && token.len() > 0 && token.len() <= 2 && bloodwall.redact.is_digit(token.byte(0)) {
+                if is_redirect_token(next_token) &&
+                    u64_list_contains(seg.quoted_ops, i + 1) == false &&
+                    token.len() > 0 && token.len() <= 2 && bloodwall.redact.is_digit(token.byte(0)) {
                     i += 1
                     continue
                 }
+            }
+            if u64_list_contains(seg.quoted_ops, i) {
+                quoted_ops.push(tokens.len())
             }
             tokens.push(token)
         }
         i += 1
     }
-    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
+    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
 }
 
 // Any token equal to needle or needle=value with a truthy value:
@@ -560,40 +570,1049 @@ fn cp_no_clobber(seg: Segment) -> bool {
     no_clobber
 }
 
-fn git_worktree_remove(seg: Segment) -> bool {
-    let (idx, found) = program_index(seg)
-    if found == false {
-        return false
+// ---- stale line-addressed in-place edits + self-truncation ----
+//
+// Claude Code's native Edit/Write stale-checks the file it
+// edits; Bash writes do not. A line-addressed in-place edit
+// (sed -i '5d', perl -i -pe with a $. == N condition) trusts
+// line numbers remembered from an earlier read: if the file
+// changed since, the wrong line is edited silently. That
+// shape asks first. Content-addressed in-place edits stay
+// allowed: sed -i 's/old/new/', sed -i '/old/d', and any sed
+// without -i (printing cannot stale-edit). Narrow by design:
+// awk -i inplace, ed/ex, editor -c, interpreter code that
+// opens files itself, and sed -f script files (contents not
+// judged here) are not covered.
+//
+// Self-truncation is the deny tier of the same gap: the same
+// file as input and as a truncating '>' output in one command
+// (cat f > f, sort f > f, > f < f, cat f | sort > f) is
+// emptied by the shell before it is read. Different files and
+// '>>' append stay allowed.
+
+fn u64_list_contains(list: Vec<u64>, needle: u64) -> bool {
+    let i: u64 = 0
+    while (i < list.len()) {
+        let item = list.get_view(i)
+        if item is .Some(value) && value == needle {
+            return true
+        }
+        i += 1
     }
-    let i = idx + 1
-    while (i < seg.tokens.len()) {
-        let t = seg.tokens.get_view(i)
-        if t is .Some(flag) {
-            if flag == "-C" || flag == "-c" {
-                i += 2
-                continue
+    false
+}
+
+fn str_list_contains(list: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0
+    while (i < list.len()) {
+        let item = list.get_view(i)
+        if item is .Some(value) {
+            if value == needle {
+                return true
             }
-            if flag == "-p" || flag == "--paginate" || flag == "-P" ||
-                flag == "--no-pager" || flag == "--bare" ||
-                flag == "--no-replace-objects" || flag == "--no-lazy-fetch" ||
-                flag == "--no-optional-locks" || flag == "--no-advice" ||
-                flag == "--literal-pathspecs" || flag == "--glob-pathspecs" ||
-                flag == "--noglob-pathspecs" || flag == "--icase-pathspecs" ||
-                flag.starts_with("--git-dir=") || flag.starts_with("--work-tree=") ||
-                flag.starts_with("--namespace=") || flag.starts_with("--config-env=") ||
-                flag.starts_with("--exec-path=") || flag.starts_with("--attr-source=") {
+        }
+        i += 1
+    }
+    false
+}
+
+// Skip a delimited span (regex address or s/// part) starting
+// at the delimiter byte; returns the index just past the
+// closing delimiter, or the end of the script.
+fn skip_delimited(script: str, start: u64) -> u64 {
+    if start >= script.len() {
+        return script.len()
+    }
+    let delim = script.byte(start)
+    let i = start + 1
+    while (i < script.len()) {
+        let b = script.byte(i)
+        if b == 92 && i + 1 < script.len() {
+            i += 2
+        } else if b == delim {
+            return i + 1
+        } else if b == 10 {
+            return i
+        } else {
+            i += 1
+        }
+    }
+    script.len()
+}
+
+// One sed address at i: (next index, parsed, line-addressed).
+// Digits and $ are line addresses (remembered positions);
+// /regex/ and \%regex% are content addresses (grounded).
+fn sed_address_at(script: str, start: u64) -> (u64, bool, bool) {
+    if start >= script.len() {
+        return (start, false, false)
+    }
+    let b = script.byte(start)
+    if bloodwall.redact.is_digit(b) {
+        let i = start
+        while (i < script.len() && bloodwall.redact.is_digit(script.byte(i))) {
+            i += 1
+        }
+        return (i, true, true)
+    }
+    if b == 36 {
+        return (start + 1, true, true)
+    }
+    if b == 47 {
+        return (skip_delimited(script, start), true, false)
+    }
+    if b == 92 && start + 1 < script.len() &&
+        bloodwall.redact.is_alnum(script.byte(start + 1)) == false {
+        // \%regex% / \#regex# alternate-delimiter address.
+        return (skip_delimited(script, start + 1), true, false)
+    }
+    (start, false, false)
+}
+
+fn skip_sed_blanks(script: str, start: u64) -> u64 {
+    let i = start
+    while (i < script.len() &&
+        (script.byte(i) == 32 || script.byte(i) == 9)) {
+        i += 1
+    }
+    i
+}
+
+// True when any command in the script carries a numeric or $
+// address, alone or as either end of a range. A regex address
+// with a relative end (/re/,+2) is grounded and passes, as
+// does a bare s/// whose pattern merely mentions digits.
+fn sed_script_line_addressed(script: str) -> bool {
+    let i: u64 = 0
+    while (i < script.len()) {
+        // Command separators and brace closers between commands.
+        while (i < script.len() &&
+            (script.byte(i) == 32 || script.byte(i) == 9 ||
+             script.byte(i) == 59 || script.byte(i) == 10 ||
+             script.byte(i) == 13 || script.byte(i) == 125)) {
+            i += 1
+        }
+        if i >= script.len() {
+            break
+        }
+        if script.byte(i) == 35 {
+            // A # comment runs to the newline; a ; inside it
+            // is comment text, not a command separator.
+            while (i < script.len() && script.byte(i) != 10) {
+                i += 1
+            }
+            continue
+        }
+        if script.byte(i) == 58 {
+            // :label runs to the separator.
+            while (i < script.len() && script.byte(i) != 59 &&
+                script.byte(i) != 10) {
+                i += 1
+            }
+            continue
+        }
+        let (after1, parsed1, line1) = sed_address_at(script, i)
+        let line_addressed = line1
+        if parsed1 {
+            i = skip_sed_blanks(script, after1)
+            if i < script.len() && script.byte(i) == 44 {
+                i = skip_sed_blanks(script, i + 1)
+                if i < script.len() &&
+                    (script.byte(i) == 43 || script.byte(i) == 126) {
+                    // addr,+N and addr,~N: relative end; only
+                    // the start can be a stale line number.
+                    i += 1
+                    while (i < script.len() &&
+                        bloodwall.redact.is_digit(script.byte(i))) {
+                        i += 1
+                    }
+                } else {
+                    let (after2, parsed2, line2) =
+                        sed_address_at(script, i)
+                    if parsed2 {
+                        i = after2
+                        if line2 {
+                            line_addressed = true
+                        }
+                    }
+                }
+            }
+            i = skip_sed_blanks(script, i)
+            if i < script.len() && script.byte(i) == 33 {
+                i = skip_sed_blanks(script, i + 1)
+            }
+        }
+        if line_addressed {
+            return true
+        }
+        if i < script.len() && script.byte(i) == 123 {
+            // { opens a group; its commands are judged next.
+            i += 1
+            continue
+        }
+        if script.byte(i) == 97 || script.byte(i) == 105 ||
+            script.byte(i) == 99 {
+            // a/i/c text runs to the newline (one-line GNU
+            // form and the backslash form alike), and lines
+            // ending in a backslash continue the text; digits
+            // inside it are inserted text, not addresses.
+            i += 1
+            i = skip_sed_blanks(script, i)
+            if i < script.len() && script.byte(i) == 92 {
+                i += 1
+                if i < script.len() && script.byte(i) == 10 {
+                    i += 1
+                }
+            }
+            while (i < script.len()) {
+                let line_start = i
+                while (i < script.len() && script.byte(i) != 10) {
+                    i += 1
+                }
+                if i > line_start && script.byte(i - 1) == 92 &&
+                    i < script.len() {
+                    i += 1
+                    continue
+                }
+                break
+            }
+            continue
+        }
+        if i + 1 < script.len() &&
+            (script.byte(i) == 115 || script.byte(i) == 121) {
+            // s<delim>...<delim>...<delim>flags and y///: skip
+            // both delimited parts so a ';' or digit inside the
+            // replacement is never read as a new command.
+            i = skip_delimited(script, i + 1)
+            if i < script.len() && script.byte(i) != 10 {
+                // Second part starts right at the delimiter
+                // that closed the first only for s/// spelling
+                // s/a/b/: skip_delimited consumed /a/, the
+                // replacement runs to the next delimiter.
+                let delim_at = i
+                let j = i
+                while (j < script.len() && script.byte(j) != 10) {
+                    if script.byte(j) == 92 && j + 1 < script.len() {
+                        j += 2
+                    } else if script.byte(j) ==
+                        script.byte(delim_at - 1) {
+                        j += 1
+                        break
+                    } else {
+                        j += 1
+                    }
+                }
+                i = j
+            }
+        }
+        // Skip the rest of this command (flags, a/i/c text,
+        // r/w filename) to its separator.
+        while (i < script.len() && script.byte(i) != 59 &&
+            script.byte(i) != 10 && script.byte(i) != 125) {
+            i += 1
+        }
+    }
+    false
+}
+
+// perl $. compared against a numeric literal, either side:
+// $. == 5, $.>3, 5 != $. . A variable bound ($. == $n) is
+// not judged; it may be computed from the current file.
+fn perl_line_condition(code: str) -> bool {
+    let i: u64 = 0
+    while (i + 1 < code.len()) {
+        if code.byte(i) == 36 && code.byte(i + 1) == 46 {
+            let j = skip_sed_blanks(code, i + 2)
+            let op_len: u64 = 0
+            if j + 1 < code.len() && code.byte(j + 1) == 61 &&
+                (code.byte(j) == 61 || code.byte(j) == 33 ||
+                 code.byte(j) == 60 || code.byte(j) == 62) {
+                op_len = 2
+            } else if j < code.len() &&
+                (code.byte(j) == 60 || code.byte(j) == 62) {
+                op_len = 1
+            }
+            if op_len > 0 {
+                let k = skip_sed_blanks(code, j + op_len)
+                if k < code.len() &&
+                    bloodwall.redact.is_digit(code.byte(k)) {
+                    return true
+                }
+            }
+        }
+        if bloodwall.redact.is_digit(code.byte(i)) &&
+            (i == 0 || bloodwall.redact.is_alnum(code.byte(i - 1)) == false) {
+            let j = i
+            while (j < code.len() &&
+                bloodwall.redact.is_digit(code.byte(j))) {
+                j += 1
+            }
+            let k = skip_sed_blanks(code, j)
+            let op_len: u64 = 0
+            if k + 1 < code.len() && code.byte(k + 1) == 61 &&
+                (code.byte(k) == 61 || code.byte(k) == 33 ||
+                 code.byte(k) == 60 || code.byte(k) == 62) {
+                op_len = 2
+            } else if k < code.len() &&
+                (code.byte(k) == 60 || code.byte(k) == 62) {
+                op_len = 1
+            }
+            if op_len > 0 {
+                let m = skip_sed_blanks(code, k + op_len)
+                if m + 1 < code.len() && code.byte(m) == 36 &&
+                    code.byte(m + 1) == 46 {
+                    return true
+                }
+            }
+            i = j
+            continue
+        }
+        i += 1
+    }
+    false
+}
+
+fn stale_line_edit_decision(raw_seg: Segment) -> Decision {
+    let seg = strip_redirects(raw_seg)
+    let program = program_name(seg)
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return allow()
+    }
+    if program == "sed" || program == "gsed" {
+        let in_place = false
+        let script_supplied = false
+        let after_dashdash = false
+        let prev_bare_i = false
+        let scripts: Vec<str> = []
+        let i = pidx + 1
+        while (i < seg.tokens.len()) {
+            let token_opt = seg.tokens.get_cloned(i)
+            if token_opt is .Some(token) {
+                if after_dashdash {
+                    // -- ends option parsing; the next
+                    // positional is still the script.
+                    if script_supplied == false && scripts.len() == 0 {
+                        scripts.push(token)
+                    }
+                    i += 1
+                    continue
+                }
+                if token == "--" {
+                    after_dashdash = true
+                    i += 1
+                    continue
+                }
+                let was_bare_i = prev_bare_i
+                prev_bare_i = token == "-i"
+                if token == "--in-place" ||
+                    token.starts_with("--in-place=") {
+                    in_place = true
+                    i += 1
+                } else if token == "-e" || token == "--expression" {
+                    script_supplied = true
+                    let next_opt = seg.tokens.get_cloned(i + 1)
+                    if next_opt is .Some(script) {
+                        scripts.push(script)
+                    }
+                    i += 2
+                } else if token.starts_with("--expression=") {
+                    script_supplied = true
+                    scripts.push(token[13..token.len()].clone())
+                    i += 1
+                } else if token == "-f" || token == "--file" {
+                    // Script file contents are not judged.
+                    script_supplied = true
+                    i += 2
+                } else if token.starts_with("--file=") {
+                    script_supplied = true
+                    i += 1
+                } else if token.len() > 1 && token.byte(0) == 45 &&
+                    token.byte(1) != 45 {
+                    // Short cluster: -i, -i.bak, -ni, -Ei.bak,
+                    // -eSCRIPT, -neSCRIPT, -fSCRIPT. The first
+                    // e/f/i letter decides; e/f consume the
+                    // rest of the token (or the next token).
+                    let consumed_next = false
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 101 {
+                            script_supplied = true
+                            if j + 1 < token.len() {
+                                scripts.push(
+                                    token[j + 1..token.len()].clone())
+                            } else {
+                                let next_opt =
+                                    seg.tokens.get_cloned(i + 1)
+                                if next_opt is .Some(script) {
+                                    scripts.push(script)
+                                }
+                                consumed_next = true
+                            }
+                            break
+                        }
+                        if c == 102 {
+                            script_supplied = true
+                            if j + 1 == token.len() {
+                                consumed_next = true
+                            }
+                            break
+                        }
+                        if c == 105 {
+                            in_place = true
+                            break
+                        }
+                        if bloodwall.redact.is_alpha(c) {
+                            j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    i += if consumed_next { 2 } else { 1 }
+                } else if token.starts_with("-") && token.len() > 1 {
+                    i += 1
+                } else if token.len() == 0 && was_bare_i {
+                    // BSD sed -i '' 'script': the empty token
+                    // is the backup suffix, not the script.
+                    i += 1
+                } else {
+                    if script_supplied == false && scripts.len() == 0 {
+                        scripts.push(token)
+                    }
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        }
+        if in_place {
+            let s: u64 = 0
+            while (s < scripts.len()) {
+                let script_opt = scripts.get_view(s)
+                if script_opt is .Some(script) {
+                    if sed_script_line_addressed(script.to_owned()) {
+                        return ask("stale-line-edit",
+                            "bloodwall: this sed -i edit is addressed by line number, which trusts an earlier read; if the file changed since, the wrong line is edited silently. Re-read the file and confirm the numbers are current, or use a content-addressed edit (the Edit tool, or sed -i 's/old/new/').")
+                    }
+                }
+                s += 1
+            }
+        }
+        return allow()
+    }
+    if program == "perl" {
+        let in_place = false
+        let codes: Vec<str> = []
+        let i = pidx + 1
+        while (i < seg.tokens.len()) {
+            let token_opt = seg.tokens.get_cloned(i)
+            if token_opt is .Some(token) {
+                if token == "--" {
+                    break
+                }
+                if token.len() > 1 && token.byte(0) == 45 &&
+                    token.byte(1) != 45 {
+                    // Short cluster: -i, -i.bak, -pi, -pe CODE,
+                    // -i -pe CODE. e/E consume the rest (or the
+                    // next token) as code; i is in-place with
+                    // any rest as backup suffix; M/m/I/x take
+                    // an argument and end the cluster.
+                    let consumed_next = false
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 101 || c == 69 {
+                            if j + 1 < token.len() {
+                                codes.push(
+                                    token[j + 1..token.len()].clone())
+                            } else {
+                                let next_opt =
+                                    seg.tokens.get_cloned(i + 1)
+                                if next_opt is .Some(code) {
+                                    codes.push(code)
+                                }
+                                consumed_next = true
+                            }
+                            break
+                        }
+                        if c == 105 {
+                            in_place = true
+                            break
+                        }
+                        if c == 77 || c == 109 || c == 73 || c == 120 {
+                            if j + 1 == token.len() {
+                                consumed_next = true
+                            }
+                            break
+                        }
+                        if bloodwall.redact.is_alpha(c) {
+                            j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    i += if consumed_next { 2 } else { 1 }
+                } else {
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        }
+        if in_place {
+            let s: u64 = 0
+            while (s < codes.len()) {
+                let code_opt = codes.get_view(s)
+                if code_opt is .Some(code) {
+                    if perl_line_condition(code.to_owned()) {
+                        return ask("stale-line-edit",
+                            "bloodwall: this perl -i edit is conditioned on a line number ($.), which trusts an earlier read; if the file changed since, the wrong line is edited silently. Re-read the file and confirm the numbers are current, or use a content-addressed edit (the Edit tool, or a substitution on the old text).")
+                    }
+                }
+                s += 1
+            }
+        }
+    }
+    allow()
+}
+
+// Same-file comparison spelling only: ./f == f, a//b == a/b,
+// $NAME == ${NAME}. Absolute vs relative and symlink/hardlink
+// identity are not resolved (no filesystem access in policy).
+fn normalize_file_token(token: str) -> str {
+    // No trim and no backslash folding: 'f ' and 'a\b' are
+    // different files from f and a/b on Unix, and merging
+    // them would deny commands that touch two files.
+    let out = token.clone()
+    while (out.starts_with("./")) {
+        out = out[2..out.len()].clone()
+    }
+    while (out.contains("//")) {
+        out = out.replace("//", "/")
+    }
+    if out.len() > 1 && out.byte(0) == 36 && out.byte(1) != 123 {
+        let name_ok = true
+        let i: u64 = 1
+        while (i < out.len()) {
+            let c = out.byte(i)
+            if bloodwall.redact.is_alnum(c) == false && c != 95 {
+                name_ok = false
+            }
+            i += 1
+        }
+        if name_ok {
+            let dollar = "$"
+            out = "${dollar}{${out[1..out.len()].clone()}}"
+        }
+    }
+    out
+}
+
+// plain_arg: a bare "-" plain argument is stdin, while a
+// redirect target "-" (and ./- anywhere) names a real file.
+fn self_truncation_name(token: str, plain_arg: bool) -> str {
+    if plain_arg && token == "-" {
+        return ""
+    }
+    let name = normalize_file_token(token)
+    if name.len() == 0 || name.starts_with("&") {
+        return ""
+    }
+    // Known non-file devices only: /dev/shm/f is a regular
+    // file and must stay comparable.
+    if name == "/dev/null" || name == "/dev/stdin" ||
+        name == "/dev/stdout" || name == "/dev/stderr" ||
+        name == "/dev/zero" || name == "/dev/full" ||
+        name == "/dev/random" || name == "/dev/urandom" ||
+        name == "/dev/tty" || name == "/dev/ptmx" ||
+        name.starts_with("/dev/fd/") || name.starts_with("/dev/pts/") ||
+        name.starts_with("/dev/tty") {
+        return ""
+    }
+    // A bare number after >& is a descriptor, never a file;
+    // after plain > it is a filename, but excluding it here
+    // only ever misses the rare numeric-named file.
+    name
+}
+
+fn trunc_output_targets(raw_seg: Segment) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i + 1 < raw_seg.tokens.len()) {
+        let op_opt = raw_seg.tokens.get_view(i)
+        if op_opt is .Some(op) {
+            if (op == ">" || op == ">|" || op == ">&" || op == "&>") &&
+                u64_list_contains(raw_seg.quoted_ops, i) == false {
+                let target_opt = raw_seg.tokens.get_cloned(i + 1)
+                if target_opt is .Some(target) {
+                    let fd_target = target == "-"
+                    if fd_target == false && target.len() > 0 {
+                        fd_target = true
+                        let ti: u64 = 0
+                        while (ti < target.len()) {
+                            if bloodwall.redact.is_digit(
+                                target.byte(ti)) == false {
+                                fd_target = false
+                            }
+                            ti += 1
+                        }
+                    }
+                    if (op != ">&" && op != "&>") || fd_target == false {
+                        let name = self_truncation_name(target, false)
+                        if name.len() > 0 {
+                            out.push(name)
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+fn input_redirect_targets(raw_seg: Segment) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i + 1 < raw_seg.tokens.len()) {
+        let op_opt = raw_seg.tokens.get_view(i)
+        if op_opt is .Some(op) {
+            if (op == "<" || op == "<>") &&
+                u64_list_contains(raw_seg.quoted_ops, i) == false {
+                let target_opt = raw_seg.tokens.get_cloned(i + 1)
+                if target_opt is .Some(target) {
+                    let name = self_truncation_name(target, false)
+                    if name.len() > 0 {
+                        out.push(name)
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Flags whose separate argument is not a file input, per
+// program (head -n 5 f, sort -k 2 f, grep -A 2 pat f).
+fn input_flag_takes_arg(program: str, token: str) -> bool {
+    if token.starts_with("--") {
+        return token == "--lines" || token == "--bytes" ||
+            token == "--key" || token == "--output" ||
+            token == "--delimiter" || token == "--fields" ||
+            token == "--characters" || token == "--width" ||
+            token == "--separator" || token == "--max-count" ||
+            token == "--after-context" ||
+            token == "--before-context" || token == "--context" ||
+            token == "--regexp" || token == "--file" ||
+            token == "--expression" || token == "--label" ||
+            token == "--indent" || token == "--glob" ||
+            token == "--type" || token == "--type-not" ||
+            token == "--exclude" || token == "--include"
+    }
+    if program == "head" || program == "tail" {
+        return token == "-n" || token == "-c"
+    }
+    if program == "sort" {
+        return token == "-k" || token == "-t" || token == "-o" ||
+            token == "-S" || token == "-T"
+    }
+    if program == "cut" {
+        return token == "-d" || token == "-f" || token == "-c" ||
+            token == "-b"
+    }
+    if program == "uniq" {
+        return token == "-f" || token == "-s" || token == "-w"
+    }
+    if program == "grep" || program == "egrep" ||
+        program == "fgrep" || program == "rg" {
+        return token == "-e" || token == "-f" || token == "-A" ||
+            token == "-B" || token == "-C" || token == "-m" ||
+            token == "-g" || token == "-t" || token == "-T" ||
+            token == "-d"
+    }
+    if program == "awk" || program == "gawk" || program == "mawk" ||
+        program == "nawk" {
+        return token == "-v" || token == "-F" || token == "-f"
+    }
+    if program == "sed" || program == "gsed" {
+        return token == "-e" || token == "-f" || token == "-l"
+    }
+    if program == "jq" || program == "yq" {
+        return token == "-f" || token == "--arg" ||
+            token == "--argjson" || token == "--slurpfile" ||
+            token == "--rawfile"
+    }
+    if program == "join" {
+        return token == "-t" || token == "-o" || token == "-e" ||
+            token == "-a" || token == "-v"
+    }
+    if program == "paste" {
+        return token == "-d"
+    }
+    if program == "fmt" || program == "fold" || program == "base64" ||
+        program == "base32" {
+        return token == "-w"
+    }
+    if program == "nl" {
+        return token == "-s" || token == "-w" || token == "-v" ||
+            token == "-i" || token == "-l" || token == "-b" ||
+            token == "-n" || token == "-d"
+    }
+    if program == "xxd" {
+        return token == "-l" || token == "-c" || token == "-g" ||
+            token == "-s" || token == "-o"
+    }
+    if program == "od" {
+        return token == "-A" || token == "-j" || token == "-N" ||
+            token == "-t" || token == "-w"
+    }
+    if program == "hexdump" {
+        return token == "-n" || token == "-s" || token == "-e" ||
+            token == "-f"
+    }
+    if program == "strings" {
+        return token == "-n" || token == "-t" || token == "-e"
+    }
+    if program == "expand" || program == "unexpand" {
+        return token == "-t"
+    }
+    if program == "pr" {
+        return token == "-l" || token == "-w" || token == "-h" ||
+            token == "-o" || token == "-s"
+    }
+    if program == "diff" {
+        return token == "-I" || token == "--label"
+    }
+    false
+}
+
+// Plain-argument file inputs for a curated reader list only.
+// Programs whose plain arguments are text, patterns, sources
+// or destinations (echo, cp, mv, tee, tr, interpreters) are
+// deliberately absent: echo f > f writes the word f, and
+// cp src dst > dst still copies. Script-first programs
+// (sed/awk/grep/jq) count plain arguments after the
+// script/pattern/filter, or all of them when -e/-f supplied
+// it; a -f script/pattern file is itself an input.
+fn plain_input_files(raw_seg: Segment) -> Vec<str> {
+    let out: Vec<str> = []
+    let seg = strip_redirects(raw_seg)
+    let program = program_name(seg)
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return out
+    }
+    let all_plain = program == "cat" || program == "sort" ||
+        program == "head" || program == "tail" || program == "tac" ||
+        program == "nl" || program == "rev" || program == "fold" ||
+        program == "expand" || program == "unexpand" ||
+        program == "fmt" || program == "pr" || program == "wc" ||
+        program == "cut" || program == "diff" || program == "comm" ||
+        program == "cmp" || program == "join" || program == "paste" ||
+        program == "base64" || program == "base32" ||
+        program == "od" || program == "hexdump" ||
+        program == "strings" || program == "zcat" ||
+        program == "gzcat" || program == "bzcat" ||
+        program == "xzcat" || program == "cksum" ||
+        program == "md5sum" || program == "sha1sum" ||
+        program == "sha224sum" || program == "sha256sum" ||
+        program == "sha384sum" || program == "sha512sum"
+    let first_plain_only = program == "uniq" || program == "xxd"
+    let script_first = program == "sed" || program == "gsed" ||
+        program == "awk" || program == "gawk" || program == "mawk" ||
+        program == "nawk" || program == "grep" || program == "egrep" ||
+        program == "fgrep" || program == "rg" || program == "jq" ||
+        program == "yq"
+    if all_plain == false && first_plain_only == false &&
+        script_first == false {
+        return out
+    }
+    let script_supplied = false
+    let plain_seen: u64 = 0
+    let after_dashdash = false
+    let i = pidx + 1
+    while (i < seg.tokens.len()) {
+        let token_opt = seg.tokens.get_cloned(i)
+        if token_opt is .Some(token) {
+            if after_dashdash == false && token == "--" {
+                after_dashdash = true
                 i += 1
                 continue
             }
-            if flag == "--git-dir" || flag == "--work-tree" ||
-                flag == "--namespace" || flag == "--config-env" || flag == "--attr-source" {
-                i += 2
+            if after_dashdash == false && program == "sed" &&
+                token == "-i" {
+                // BSD -i '' suffix is not a plain argument.
+                let next_opt = seg.tokens.get_view(i + 1)
+                if next_opt is .Some(next_token) {
+                    if next_token.len() == 0 {
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            if after_dashdash == false && (program == "jq" ||
+                program == "yq") && (token == "--arg" ||
+                token == "--argjson" || token == "--slurpfile" ||
+                token == "--rawfile") {
+                // --arg NAME VALUE: both operands are data,
+                // neither is the filter or an input file.
+                i += 3
                 continue
             }
-            let subcommand = seg.tokens.get_view(i + 1)
-            return flag == "worktree" && subcommand is .Some(sub) && sub == "remove"
+            if after_dashdash == false && (program == "jq" ||
+                program == "yq") && (token == "--args" ||
+                token == "--jsonargs") {
+                // Everything after is program arguments.
+                break
+            }
+            if after_dashdash == false && token.len() > 1 &&
+                token.byte(0) == 45 && token != "-" {
+                if script_first &&
+                    (token == "-e" || token == "--expression") {
+                    script_supplied = true
+                    i += 2
+                    continue
+                }
+                if script_first &&
+                    (token == "-f" || token == "--file" ||
+                     token == "--from-file") {
+                    script_supplied = true
+                    let next_opt = seg.tokens.get_cloned(i + 1)
+                    if next_opt is .Some(script_file) {
+                        let name = self_truncation_name(script_file, true)
+                        if name.len() > 0 {
+                            out.push(name)
+                        }
+                    }
+                    i += 2
+                    continue
+                }
+                if script_first && token.starts_with("--expression=") {
+                    script_supplied = true
+                    i += 1
+                    continue
+                }
+                if script_first && token.starts_with("--file=") {
+                    script_supplied = true
+                    let name = self_truncation_name(
+                        token[7..token.len()].clone(), true)
+                    if name.len() > 0 {
+                        out.push(name)
+                    }
+                    i += 1
+                    continue
+                }
+                if script_first && token.len() > 2 &&
+                    token.byte(1) == 101 {
+                    // -eSCRIPT attached.
+                    script_supplied = true
+                    i += 1
+                    continue
+                }
+                if script_first && token.len() > 2 &&
+                    token.byte(1) == 102 {
+                    // -fSCRIPT attached; the script file is an
+                    // input too.
+                    script_supplied = true
+                    let name = self_truncation_name(
+                        token[2..token.len()].clone(), true)
+                    if name.len() > 0 {
+                        out.push(name)
+                    }
+                    i += 1
+                    continue
+                }
+                if script_first && token.len() > 2 &&
+                    token.byte(1) != 45 {
+                    // Short cluster carrying the script:
+                    // grep -nex PATTERN, sed -ne SCRIPT,
+                    // grep -nf PATFILE. Boolean letters may
+                    // precede e/f; an arg-taking letter first
+                    // (grep -A2, awk -v, sed -l) means the
+                    // rest is that flag's argument instead.
+                    let cluster_script = false
+                    let cluster_file = ""
+                    let cluster_next = false
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 101 || c == 102 {
+                            cluster_script = true
+                            if j + 1 < token.len() {
+                                if c == 102 {
+                                    cluster_file =
+                                        token[j + 1..token.len()].clone()
+                                }
+                            } else {
+                                cluster_next = true
+                                if c == 102 {
+                                    let next_opt =
+                                        seg.tokens.get_cloned(i + 1)
+                                    if next_opt is .Some(script_file) {
+                                        cluster_file = script_file
+                                    }
+                                }
+                            }
+                            break
+                        }
+                        if c == 65 || c == 66 || c == 67 ||
+                            c == 68 || c == 100 || c == 109 ||
+                            c == 118 || c == 70 || c == 76 ||
+                            c == 108 {
+                            break
+                        }
+                        j += 1
+                    }
+                    if cluster_script {
+                        script_supplied = true
+                        if cluster_file.len() > 0 {
+                            let name = self_truncation_name(
+                                cluster_file, true)
+                            if name.len() > 0 {
+                                out.push(name)
+                            }
+                        }
+                        i += if cluster_next { 2 } else { 1 }
+                        continue
+                    }
+                }
+                if input_flag_takes_arg(program, token) {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            plain_seen += 1
+            let is_input = all_plain ||
+                (first_plain_only && plain_seen == 1) ||
+                (script_first && (script_supplied || plain_seen > 1))
+            if is_input {
+                let name = self_truncation_name(token, true)
+                if name.len() > 0 {
+                    out.push(name)
+                }
+            }
+            i += 1
+        } else {
+            i += 1
         }
-        break
+    }
+    out
+}
+
+// Deny when one pipeline chain both reads a file and
+// truncates it with '>': the shell sets up every redirect in
+// the pipeline before any stage reads, so cat f | sort > f
+// empties f exactly like cat f > f. Separate commands
+// (; / && / newline) start a new chain: cat f > g; sort g > f
+// is sequential and allowed. Append (>>) never truncates.
+fn self_truncation_decision(segments: Vec<Segment>) -> Decision {
+    let inputs: Vec<str> = []
+    let outputs: Vec<str> = []
+    let i: u64 = 0
+    while (i < segments.len()) {
+        let seg_opt = segments.get_cloned(i)
+        if seg_opt is .Some(seg) {
+            if seg.pipe_from_prev == false {
+                inputs = []
+                outputs = []
+            }
+            let seg_inputs = input_redirect_targets(seg)
+            let plain = plain_input_files(seg)
+            let p: u64 = 0
+            while (p < plain.len()) {
+                let item = plain.get_cloned(p)
+                if item is .Some(name) {
+                    seg_inputs.push(name)
+                }
+                p += 1
+            }
+            let seg_outputs = trunc_output_targets(seg)
+            let s: u64 = 0
+            while (s < seg_inputs.len()) {
+                let item = seg_inputs.get_view(s)
+                if item is .Some(name) {
+                    if str_list_contains(outputs, name.to_owned()) ||
+                        str_list_contains(seg_outputs, name.to_owned()) {
+                        return deny("self-truncation",
+                            "bloodwall blocked a self-truncating redirect: ${name} is both input and '>' output in the same command, so the shell truncates it before it is read and the file is emptied. Write to a temp file and mv it over ${name} instead.")
+                    }
+                }
+                s += 1
+            }
+            let t: u64 = 0
+            while (t < seg_outputs.len()) {
+                let item = seg_outputs.get_view(t)
+                if item is .Some(name) {
+                    if str_list_contains(inputs, name.to_owned()) {
+                        return deny("self-truncation",
+                            "bloodwall blocked a self-truncating redirect: ${name} is both input and '>' output in the same command, so the shell truncates it before it is read and the file is emptied. Write to a temp file and mv it over ${name} instead.")
+                    }
+                }
+                t += 1
+            }
+            let a: u64 = 0
+            while (a < seg_inputs.len()) {
+                let item = seg_inputs.get_cloned(a)
+                if item is .Some(name) {
+                    inputs.push(name)
+                }
+                a += 1
+            }
+            let b: u64 = 0
+            while (b < seg_outputs.len()) {
+                let item = seg_outputs.get_cloned(b)
+                if item is .Some(name) {
+                    outputs.push(name)
+                }
+                b += 1
+            }
+        }
+        i += 1
+    }
+    allow()
+}
+
+// git worktree remove, matched on the subcommand position:
+// global options (-C dir, -c k=v, --git-dir=...) are skipped,
+// so git log -- worktree remove and git worktree add remove
+// main do not ask, while git -C repo worktree remove wt does.
+fn git_worktree_remove(seg: Segment) -> bool {
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return false
+    }
+    let i = pidx + 1
+    let stage: u64 = 0
+    while (i < seg.tokens.len()) {
+        let token_opt = seg.tokens.get_view(i)
+        if token_opt is .Some(token) {
+            if stage == 0 && token.len() > 1 &&
+                token.byte(0) == 45 {
+                if token == "-C" || token == "-c" ||
+                    token == "--git-dir" || token == "--work-tree" ||
+                    token == "--namespace" || token == "--exec-path" ||
+                    token == "--config-env" {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            if stage == 0 {
+                if token != "worktree" {
+                    return false
+                }
+                stage = 1
+                i += 1
+                continue
+            }
+            return token == "remove"
+        }
+        i += 1
     }
     false
 }
@@ -601,6 +1620,13 @@ fn git_worktree_remove(seg: Segment) -> bool {
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
     let seg = strip_redirects(raw_seg)
     let program = program_name(seg)
+    // Stale line-addressed in-place edit (sed -i '5d',
+    // perl -i with $. == N): ask before the generic
+    // destructive shapes so the reason names the stale read.
+    let stale = stale_line_edit_decision(raw_seg)
+    if stale.action == ASK {
+        return stale
+    }
     // Environment and secret-store dumps (re-audit 1, BW4-03):
     // PostToolUse redaction cannot catch values whose names carry
     // no keyword, so the dump itself asks first.
@@ -985,7 +2011,7 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     }
     // Cloud/object and worktree deletion (item 10). A single
     // object rm stays allowed, like a single local rm; removing
-    // the bucket, a recursive prefix, or a worktree asks.
+    // the bucket, a recursive prefix, or a forced worktree asks.
     if program == "aws" && seg_has(seg, "s3") && seg_has(seg, "rb") {
         return ask("destructive", "bloodwall: aws s3 rb deletes a bucket. Confirm before running.")
     }

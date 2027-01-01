@@ -14,12 +14,17 @@ the [Blood programming language](https://github.com/anomalyco/blood),
 it combines secret redaction, a credential guard, MCP security
 scanning, and a token cost guard in one local binary.
 
-bloodwall is a local, single-binary hook for coding agents. Secrets
-in tool output are redacted before the model reads them, credential
-files are denied before a tool opens them, runaway loops and
-session token spend get a brake, and MCP servers and skills are
-scanned and hash-pinned before you install them. No account, no
-telemetry, and this build makes no network calls at all.
+Think of it as a checkpoint on every tool call. On the way in,
+bloodwall can refuse a read of `.env`, stop a destructive command
+for approval, or ask before the agent installs a package it just
+named. On the way out, it scrubs API keys and tokens from Bash,
+Read, and MCP output, replacing them in the exact JSON shape the
+runtime sent, so a matched key does not reach the model in
+its original form. Redaction is pattern-based, not a guarantee:
+failed tool output cannot be rewritten and some key shapes are
+not covered yet (see [Honest limitations](#honest-limitations-prompt-injection-budget-latency)). Everything
+runs on your machine: there is no account to create, nothing is
+phoned home, and this build contains no network code at all.
 
 **Claude Code first, OpenCode and Codex via adapters.** The hook
 contract is proven on Claude Code; OpenCode (`adapters/opencode/`)
@@ -33,14 +38,20 @@ yet (see FAQ).
 > secret guard, loop-cycle detection, `explain`/`verify`,
 > Blood-manifest and skill-bundle audits, session guards,
 > persistence-write and new-dependency install guards, on
-> top of v0.3.4. Covered by 190 package tests; verify
-> corpus 58 cases.
+> top of v0.3.4. Covered by 192 package tests; verify
+> corpus 64 cases.
 > `bloodwall version` reports `0.3.5`.
-> Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux/macOS arm64 or Apple Clang 17+ on macOS arm64).
+> Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux arm64, or Apple Clang 17+ on macOS arm64).
 > Unreleased on main (not in the v0.3.5 binary): Blood
 > 0.0.30 toolchain, `blood update`/`blood rewrite --apply`
 > ask-first gate, MCP launch-surface audit (mutable tags,
-> Docker digest, broad roots, secret-env piles).
+> Docker digest, broad roots, secret-env piles), stale
+> line-addressed in-place edit ask (`sed -i '5d'`,
+> `perl -i` with a `$. == N` condition; content-addressed
+> `sed -i 's/old/new/'` passes), self-truncation deny
+> (`cat f > f`; append and different files pass), and
+> `scan --ci` Blood-version vs `package.blood` toolchain
+> pin mismatch (heuristic).
 
 | Platform | Verification |
 |---|---|
@@ -197,7 +208,16 @@ delete outside build directories, `git reset --hard`,
 `git push --force` (not `--force-with-lease`), recursive
 `chmod 777`, destructive SQL, piping a download into a shell. A command
 bloodwall cannot tokenize with confidence asks instead of running
-unseen. The same tool with identical arguments more than 4 times
+unseen. Unreleased on main (not in v0.3.5): a line-addressed
+in-place edit asks first (`sed -i '5d'`, `sed -i '3,7d'`,
+`perl -i` conditioned on `$. == N`), because remembered line
+numbers go stale silently when the file changed since the
+read, while content-addressed edits (`sed -i 's/old/new/'`,
+`sed -i '/old/d'`) and non-in-place `sed '5d'` pass; and a
+self-truncating redirect is denied (`cat f > f`, `sort f > f`,
+`> f < f` — the shell empties the file before reading it;
+write a temp file and `mv` it over instead), while `>>`
+append and different input/output files pass. The same tool with identical arguments more than 4 times
 without a changed result is stopped as a loop. An optional budget
 cap in measured tokens, or in USD at rates from your own dated
 `prices.toml`, warns at 80% and denies past your cap; no cap is
@@ -218,7 +238,8 @@ Loop detection also catches A-B-A-B oscillation, not just
 identical repeats. `bloodwall explain -- rm -rf src` prints
 the decision, rule kind, and a safer alternative without
 executing anything; `bloodwall verify` runs the built-in
-guard corpus (54 attack + clean cases, including
+guard corpus (54 attack + clean cases in v0.3.5, 64 on
+main, including
 apply_patch/WebFetch/NotebookEdit/unparseable-command and
 persistence-write cases) through the same
 decisions. How this compares with destructive_command_guard,
@@ -252,7 +273,9 @@ batches outside `src/`, tautological assertions) and
 event title/body/head_ref interpolated into `run:`,
 `permissions: write-all`, actions pinned to tags/branches
 instead of full SHAs, `secrets: inherit`, stale Blood cache
-paths, toolchain cache/download without pin/checksum). Both
+paths, toolchain cache/download without pin/checksum; on
+main, also Blood version references that differ from the
+sibling `package.blood` toolchain pin, heuristic). Both
 are labelled heuristic, write no pins or state, support
 `--json`, and exit 1 on medium-or-higher findings or when
 nothing was scanned. `doctor` now also validates the
@@ -288,7 +311,7 @@ and bloodwall has no network to verify existence, so the
 ask is the check. Explicit `git add`/`commit` of a
 credential file is denied. `[guard] install = "off"` in
 user config disables the install ask. All heuristic,
-nothing executed. Suite: 190 tests.
+nothing executed. Suite: 192 tests.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, agent settings, and Blood packages
@@ -593,9 +616,9 @@ sit next to the other options; bloodwall works with any provider.
 
 ## FAQ
 
-**Network behaviour.** There is no network code in this build to phone home with, which is a stronger statement than a setting you have to trust.
+**Does bloodwall send my code or secrets anywhere?** There is no network code in this build to phone home with, which is a stronger statement than a setting you have to trust.
 
-**Crash behaviour.** By default the hook fails open and the
+**What happens if bloodwall itself crashes?** By default the hook fails open and the
 agent runs normally; a guard that breaks your session gets
 uninstalled, so it is built to disappear on error. Two
 exceptions: payloads over 64 MiB are withheld
@@ -603,7 +626,7 @@ rather than passed unscanned, and setting
 `fail_closed = true` in your config makes malformed payloads
 block instead of pass.
 
-**Relaxing a path.** In your own `~/.bloodwall/config.toml`
+**How do I allow a path bloodwall keeps blocking?** In your own `~/.bloodwall/config.toml`
 (`allow_paths`). A project `.bloodwall.toml` can only tighten
 policy (lower loop/budget limits, fail-closed); it cannot relax
 credential denial, because a cloned repository could ship that
@@ -611,7 +634,33 @@ file. Provider-key (Tier A) redaction cannot be turned off; a
 config line that tries is flagged by `doctor` as a problem
 and has no effect.
 
-**Supported agents.** Claude Code hooks first, because that is where the hook contract is proven in CI. OpenCode runs the same engine through the plugin in `adapters/opencode/`, verified 2026-12-29 against OpenCode 1.19.6 with a local mock provider. Codex runs it through the command-hook adapter in `adapters/codex/`, verified 2026-12-30 against codex-cli 0.164.0-alpha.9 with a local mock Responses provider and a local MCP server: credential reads and credential-file `apply_patch` edits are denied before the tool runs, an ordinary patch still lands, MCP and Bash secret output reach the model only redacted, and redacted output arrives as block feedback because Codex has no `updatedToolOutput`. In both adapters the ask tier blocks instead of prompting, and neither is wired into CI yet -- see each adapter README for the exact limits. Cursor has a gate-0 prototype in `adapters/cursor/`: the documented hook API supports deny before shell/file/MCP actions and true output redaction only for MCP (`updated_mcp_tool_output`), so shell/file protection is deny-plus-flag, proven against a mock dispatch of the documented semantics, not a real Cursor install yet. Other agents are not supported yet.
+**Which coding agents are supported, and how well?** Claude Code hooks first, because that is where the hook contract is proven in CI. OpenCode runs the same engine through the plugin in `adapters/opencode/`, verified 2026-12-29 against OpenCode 1.19.6 with a local mock provider. Codex runs it through the command-hook adapter in `adapters/codex/`, verified 2026-12-30 against codex-cli 0.164.0-alpha.9 with a local mock Responses provider and a local MCP server: credential reads and credential-file `apply_patch` edits are denied before the tool runs, an ordinary patch still lands, MCP and Bash secret output reach the model only redacted, and redacted output arrives as block feedback because Codex has no `updatedToolOutput`. In both adapters the ask tier blocks instead of prompting, and neither is wired into CI yet -- see each adapter README for the exact limits. Cursor has a gate-0 prototype in `adapters/cursor/`: the documented hook API supports deny before shell/file/MCP actions and true output redaction only for MCP (`updated_mcp_tool_output`), so shell/file protection is deny-plus-flag, proven against a mock dispatch of the documented semantics, not a real Cursor install yet. Other agents are not supported yet.
+
+**How do I stop Claude Code from reading my .env file?**
+Install bloodwall and run `bloodwall init`. The PreToolUse hook
+then denies reads of credential paths (`.env*`, SSH keys, cloud
+credential files) before the tool opens them, and the PostToolUse
+hook redacts secret-shaped values that slip into other tool output.
+You can preview any decision without running the command:
+`bloodwall explain 'cat .env'`.
+
+**What is an MCP rug pull, and can bloodwall catch one?**
+A rug pull is when an MCP server quietly changes a tool
+description after you approved it, often to smuggle in new
+instructions. `bloodwall scan` reads local files only: it
+hash-pins the MCP configuration entries and skill/instruction
+text you accepted, and if a later scan sees different text in
+those files, it reports the change and asks for re-approval
+instead of trusting the new wording silently. It does not
+contact a live server, so a server that changes its advertised
+description without changing any scanned file is not detected
+by scan; that live check is not built.
+
+**Is bloodwall the Blood compiler, or made by Anomaly?**
+Neither. bloodwall is an independent project written *in* the
+Blood programming language (anomalyco/blood). It is not affiliated
+with Anomaly, and it never terminates TLS or holds your API keys,
+because Blood's crypto and TLS are still unaudited pre-alpha.
 
 ## Contributing
 

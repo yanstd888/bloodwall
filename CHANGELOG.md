@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Stale-edit Bash guard + CI toolchain grounding (192 tests,
+  verify corpus 58 -> 64 cases): a line-addressed in-place
+  edit asks first (`sed -i`/`-i.bak`/`--in-place` with a
+  numeric or `$` address such as `'5d'`, `'3,7d'`,
+  `'10s/old/new/'`, and `perl -i` whose code compares `$.`
+  against a numeric literal), because remembered line
+  numbers edit the wrong line silently when the file changed
+  since the read; content-addressed edits pass
+  (`sed -i 's/old/new/'`, `sed -i '/old/d'`, regex address
+  with a relative end), as does any `sed` without `-i`.
+  Self-truncation denies: the same file as input and as a
+  truncating `>` output in one command or pipeline
+  (`cat f > f`, `sort f > f`, `> f < f`, `cat f | sort > f`)
+  is emptied before it is read, so the reason names the
+  temp-file-plus-`mv` fix; `>>` append, different files, and
+  text arguments (`echo f > f`) pass. `explain` carries both
+  kinds (`stale-line-edit`, `self-truncation`) with safer
+  alternatives. `scan --ci` also compares workflow Blood
+  version references (`BLOOD_VERSION`, release-download URL,
+  `blood toolchain install`, `blood-<version>-` asset names;
+  comments ignored) against the sibling `package.blood`
+  toolchain pin when one is present and reports a heuristic
+  medium `ci-blood-toolchain-mismatch` per distinct wrong
+  version; matching references and a missing pin stay
+  silent. Not covered: `awk -i inplace`, `ed`/`ex`, editor
+  `-c`, interpreter code opening files itself, `sed -f`
+  script files, group/subshell redirects (`{ cat f; } > f`),
+  and symlink/hardlink or absolute-vs-relative same-file
+  identity. Unreleased, not in the v0.3.5 binary.
 - Toolchain: Blood 0.0.28 -> 0.0.30 in CI, release, and
   harness workflows, with the four official v0.0.30 archive
   SHA-256 checksums pinned; the Linux x86_64 archive was

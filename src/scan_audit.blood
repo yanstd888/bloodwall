@@ -1018,6 +1018,231 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
     findings
 }
 
+// ---- CI Blood toolchain vs package.blood pin ----
+//
+// Grounding check for scan --ci: when the sibling
+// package.blood pins a toolchain, a workflow that references
+// a different Blood version builds/tests with a compiler the
+// package was not pinned to, and Blood breaks compatibility
+// between pre-1.0 releases. Heuristic text match only, narrow
+// shapes: a BLOOD_VERSION / blood-version assignment, an
+// anomalyco/blood release-download URL, a blood toolchain
+// install version, or a blood-<version>-<platform> asset
+// name. Comment lines are ignored (a stale comment is not a
+// build input), a matching reference is silent, and each
+// distinct wrong version is reported once per file at its
+// first line. No pin means no finding here; the unpinned
+// manifest itself is the normal scan's low finding.
+
+fn normalize_blood_version(version: str) -> str {
+    let out = version.trim()
+    if out.len() > 1 && out.byte(0) == 118 &&
+        bloodwall.redact.is_digit(out.byte(1)) {
+        return out[1..out.len()].clone()
+    }
+    out.clone()
+}
+
+// x.y.z at start (optional v prefix); "" when the text there
+// is not a three-part numeric version.
+fn blood_version_at(text: str, start: u64) -> str {
+    let i = start
+    if i + 1 < text.len() && text.byte(i) == 118 &&
+        bloodwall.redact.is_digit(text.byte(i + 1)) {
+        i += 1
+    }
+    let parts: u64 = 0
+    while (parts < 3) {
+        let digits: u64 = 0
+        while (i < text.len() &&
+            bloodwall.redact.is_digit(text.byte(i))) {
+            i += 1
+            digits += 1
+        }
+        if digits == 0 {
+            return ""
+        }
+        parts += 1
+        if parts < 3 {
+            if i >= text.len() || text.byte(i) != 46 {
+                return ""
+            }
+            i += 1
+        }
+    }
+    if i < text.len() && bloodwall.redact.is_digit(text.byte(i)) {
+        return ""
+    }
+    let version_start = start
+    if text.byte(version_start) == 118 {
+        version_start += 1
+    }
+    text[version_start..i].clone()
+}
+
+// Every x.y.z within a window after needle on the line, so
+// BLOOD_VERSION: "0.0.29" and blood toolchain install 0.0.29
+// resolve, and a matrix list ["0.0.30", "0.0.29"] reports the
+// later mismatch too instead of hiding behind the first match.
+fn blood_versions_after(line_low: str, needle: str,
+    window: u64) -> Vec<str> {
+    let versions: Vec<str> = []
+    let at = try line_low.find(needle)
+    if at is .Ok(pos) {
+        let limit = pos + needle.len() + window
+        if limit > line_low.len() {
+            limit = line_low.len()
+        }
+        let i = pos + needle.len()
+        while (i < limit) {
+            let b = line_low.byte(i)
+            if bloodwall.redact.is_digit(b) ||
+                (b == 118 && i + 1 < line_low.len() &&
+                 bloodwall.redact.is_digit(line_low.byte(i + 1))) {
+                let version = blood_version_at(line_low, i)
+                if version.len() > 0 {
+                    let version_len = version.len()
+                    versions.push(version)
+                    i += version_len
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+    versions
+}
+
+// Drop an unquoted YAML inline comment (a # at line start or
+// after blank space, outside quotes) so a stale comment naming
+// an old asset is not read as a build input. A # inside a
+// quoted value is data and stays.
+fn strip_yaml_inline_comment(line: str) -> str {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while (i < line.len()) {
+        let b = line.byte(i)
+        if quote != 0 {
+            if quote == 34 && b == 92 && i + 1 < line.len() {
+                i += 2
+                continue
+            }
+            if b == quote {
+                quote = 0
+            }
+        } else if b == 34 || b == 39 {
+            quote = b
+        } else if b == 35 &&
+            (i == 0 || line.byte(i - 1) == 32 ||
+             line.byte(i - 1) == 9) {
+            return line[0..i].clone()
+        }
+        i += 1
+    }
+    line.clone()
+}
+
+pub fn assess_ci_toolchain(source: str, text: str,
+    pin: str) -> Vec<Finding> {
+    let findings: Vec<Finding> = []
+    let wanted = normalize_blood_version(pin)
+    if wanted.len() == 0 {
+        return findings
+    }
+    let seen_wrong: Vec<str> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while (i < lines.len()) {
+        let raw = lines.get_view(i)
+        if raw is .Some(line_raw) {
+            let line_low = strip_yaml_inline_comment(lower(line_raw.to_owned()))
+            let trimmed = line_low.trim()
+            if trimmed.len() > 0 && is_comment_line(trimmed) == false {
+                let versions: Vec<str> = []
+                // Assignment values run to end of line: a
+                // matrix list carries several versions.
+                let assigned = blood_versions_after(line_low,
+                    "blood_version", line_low.len())
+                let assigned_dash = blood_versions_after(line_low,
+                    "blood-version", line_low.len())
+                let download = blood_versions_after(line_low,
+                    "blood/releases/download/", 32)
+                let installed = blood_versions_after(line_low,
+                    "blood toolchain install", 32)
+                let groups: Vec<Vec<str>> = [assigned, assigned_dash,
+                    download, installed]
+                let g: u64 = 0
+                while (g < groups.len()) {
+                    let group_opt = groups.get_cloned(g)
+                    if group_opt is .Some(group) {
+                        let gi: u64 = 0
+                        while (gi < group.len()) {
+                            let item = group.get_cloned(gi)
+                            if item is .Some(version) {
+                                versions.push(version)
+                            }
+                            gi += 1
+                        }
+                    }
+                    g += 1
+                }
+                // blood-<version>-<platform> asset names,
+                // every occurrence on the line.
+                let search_from: u64 = 0
+                while (search_from < line_low.len()) {
+                    let rest = line_low[search_from..line_low.len()].clone()
+                    let at = try rest.find("blood-")
+                    if at is .Ok(pos) {
+                        let version_start = search_from + pos + 6
+                        let version = blood_version_at(line_low,
+                            version_start)
+                        if version.len() > 0 {
+                            let after = version_start + version.len()
+                            if after < line_low.len() &&
+                                line_low.byte(after) == 45 {
+                                versions.push(version)
+                            }
+                        }
+                        search_from = search_from + pos + 6
+                    } else {
+                        break
+                    }
+                }
+                let v: u64 = 0
+                while (v < versions.len()) {
+                    let version_opt = versions.get_view(v)
+                    if version_opt is .Some(version) {
+                        let found = version.to_owned()
+                        if found != wanted {
+                            let already = false
+                            let s: u64 = 0
+                            while (s < seen_wrong.len()) {
+                                let seen_opt = seen_wrong.get_view(s)
+                                if seen_opt is .Some(seen) {
+                                    if seen == found {
+                                        already = true
+                                    }
+                                }
+                                s += 1
+                            }
+                            if already == false {
+                                seen_wrong.push(found.clone())
+                                findings.push(finding(MEDIUM,
+                                    "ci-blood-toolchain-mismatch",
+                                    source,
+                                    "heuristic: line ${i + 1}: workflow references Blood ${found} but package.blood pins toolchain ${wanted}; align the workflow version with the pin (or move the pin and re-test), since Blood breaks compatibility between pre-1.0 releases"))
+                            }
+                        }
+                    }
+                    v += 1
+                }
+            }
+        }
+        i += 1
+    }
+    findings
+}
+
 test "scan audit false-green" {
     let skipped = assess_false_green("tests/test_x.py",
         "import pytest\n@pytest.mark.skip(reason='later')\ndef test_a():\n    assert f() == 1\n")
@@ -1148,4 +1373,55 @@ test "scan audit instruction integrity" {
     let pile = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"x\": {\"command\": \"srv\", \"env\": {\"A_TOKEN\": \"1\", \"B_KEY\": \"2\", \"C_SECRET\": \"3\", \"D_PASSWORD\": \"4\"}}}}\n")
     assert pile.len() == 1
+}
+
+test "scan audit ci toolchain mismatch" {
+    // Matching pin: silent in every reference shape.
+    let matching = assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.30\"\njobs:\n  b:\n    steps:\n      - run: curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz | sha256sum -c -\n      - run: blood toolchain install 0.0.30\n",
+        "0.0.30")
+    assert matching.len() == 0
+    // v-prefixed pin matches the bare workflow version.
+    let v_pin = assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.30\"\n", "v0.0.30")
+    assert v_pin.len() == 0
+    // Mismatch: one finding per distinct wrong version, at
+    // its first line, medium, heuristic-labelled.
+    let mismatch = assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.29\"\njobs:\n  b:\n    steps:\n      - run: curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.29/blood-0.0.29-linux-x86_64.tar.gz\n",
+        "0.0.30")
+    assert mismatch.len() == 1
+    assert mismatch.get_view(0) is .Some(f) &&
+        f.kind == "ci-blood-toolchain-mismatch" &&
+        f.severity == MEDIUM && f.detail.contains("heuristic") &&
+        f.detail.contains("0.0.29") && f.detail.contains("0.0.30")
+    let install_mismatch = assess_ci_toolchain(
+        ".github/workflows/ci.yml",
+        "jobs:\n  b:\n    steps:\n      - run: blood toolchain install 0.0.28\n",
+        "0.0.30")
+    assert install_mismatch.len() == 1
+    // No pin, comment-only reference, and unrelated versions
+    // (other tools, bloodwall's own version) stay silent.
+    assert assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.29\"\n", "").len() == 0
+    assert assess_ci_toolchain(".github/workflows/ci.yml",
+        "# anomalyco/blood v0.0.29 release notes\nenv:\n  BLOOD_VERSION: \"0.0.30\"\n",
+        "0.0.30").len() == 0
+    assert assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  NODE_VERSION: \"22.1.0\"\n  BLOODWALL_VERSION: \"0.3.5\"\n",
+        "0.0.30").len() == 0
+    // A later matrix entry must not hide behind a matching
+    // first entry.
+    let matrix = assess_ci_toolchain(".github/workflows/ci.yml",
+        "jobs:\n  b:\n    strategy:\n      matrix:\n        blood-version: [\"0.0.30\", \"0.0.29\"]\n    steps:\n      - run: blood toolchain install $${{ matrix.blood-version }}\n",
+        "0.0.30")
+    assert matrix.len() == 1
+    // A stale inline comment is not a build input; a quoted #
+    // is data, not a comment start.
+    assert assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.30\" # previously blood-0.0.29-linux-x86_64.tar.gz\n",
+        "0.0.30").len() == 0
+    assert assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.29 # pinned\"\n",
+        "0.0.30").len() == 1
 }

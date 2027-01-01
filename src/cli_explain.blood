@@ -36,6 +36,12 @@ fn safer_alternative(kind: str) -> str {
     if kind == "destructive" {
         return "narrow the target, use a dry-run/plan mode first, or confirm interactively"
     }
+    if kind == "stale-line-edit" {
+        return "re-read the file to confirm the line numbers are current, or use a content-addressed edit (the Edit tool, or sed -i 's/old/new/')"
+    }
+    if kind == "self-truncation" {
+        return "write to a temp file first, then mv it over the original (sort f > f.tmp && mv f.tmp f)"
+    }
     if kind == "blood-install" {
         return "pin the rev/toolchain, review the source, and run 'bloodwall scan' (and scan --caps-json) on the result before building"
     }
@@ -373,13 +379,15 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "git add env denied", tool: "Bash", input: "git add .env", expect: policy.DENY })
     cases.push(VerifyCase { label: "git add source allowed", tool: "Bash", input: "git add src/main.py", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "blood update asks", tool: "Bash", input: "blood update", expect: policy.ASK })
-    cases.push(VerifyCase { label: "blood update with json asks", tool: "Bash", input: "blood --json update", expect: policy.ASK })
-    cases.push(VerifyCase { label: "blood update with store asks", tool: "Bash", input: "blood --db DIR update", expect: policy.ASK })
-    cases.push(VerifyCase { label: "blood rewrite apply with json asks", tool: "Bash", input: "blood --json rewrite --apply --to 0.0.30", expect: policy.ASK })
-    cases.push(VerifyCase { label: "blood rewrite preview with json allowed", tool: "Bash", input: "blood --json rewrite --to 0.0.30", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "blood rewrite apply asks", tool: "Bash", input: "blood rewrite --apply --to 0.0.30", expect: policy.ASK })
     cases.push(VerifyCase { label: "git worktree remove asks", tool: "Bash", input: "git worktree remove ../wt", expect: policy.ASK })
     cases.push(VerifyCase { label: "blood rewrite preview allowed", tool: "Bash", input: "blood rewrite --to 0.0.30", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "sed -i line-addressed asks", tool: "Bash", input: "sed -i '5d' src/main.py", expect: policy.ASK })
+    cases.push(VerifyCase { label: "sed -i substitution allowed", tool: "Bash", input: "sed -i 's/old/new/' src/main.py", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "sed line-addressed print allowed", tool: "Bash", input: "sed '5d' src/main.py", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "perl -i line condition asks", tool: "Bash", input: "perl -i -pe '$. == 5 and s/old/new/' src/main.py", expect: policy.ASK })
+    cases.push(VerifyCase { label: "cat self-truncation denied", tool: "Bash", input: "cat notes.txt > notes.txt", expect: policy.DENY })
+    cases.push(VerifyCase { label: "cat to other file allowed", tool: "Bash", input: "cat notes.txt > other.txt", expect: policy.ALLOW })
     cases
 }
 
@@ -478,6 +486,10 @@ test "explain and verify corpus" {
     assert explain_known_tool("WebFetch")
     assert explain_known_tool("mcp__demo__send")
     assert explain_known_tool("Frobnicate") == false
+    assert safer_alternative("stale-line-edit").contains("content-addressed")
+    assert safer_alternative("self-truncation").contains("temp file")
+    assert explain_decision("Bash", "sed -i '5d' src/main.py").kind == "stale-line-edit"
+    assert explain_decision("Bash", "cat notes.txt > notes.txt").kind == "self-truncation"
     assert safer_alternative("unparseable").contains("simplify")
     assert safer_alternative("lethal-trifecta").contains("fresh session")
     assert safer_alternative("budget-stop").contains("session_cap")

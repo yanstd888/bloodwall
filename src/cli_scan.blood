@@ -933,6 +933,42 @@ fn run_scan_inner(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, st
 }
 
 
+// Toolchain pin from the package.blood sibling to a workflow
+// file, for the scan --ci mismatch check: the repo root above
+// .github/workflows first, then a package.blood beside the
+// workflow, then the root above a bare workflows directory.
+// The first readable manifest wins (nearest package scopes
+// the check); no manifest or no pin returns "" and the check
+// stays silent.
+fn ci_toolchain_pin(path: str) -> str needs { std.sys.Fs } {
+    let candidates: Vec<str> = []
+    let normalized = path.replace("\\", "/")
+    let at = try normalized.find("/.github/workflows/")
+    if at is .Ok(pos) {
+        candidates.push("${normalized[0..pos].clone()}/package.blood")
+    } else if normalized.starts_with(".github/workflows/") {
+        candidates.push("package.blood")
+    }
+    let parent = parent_dir_of(path)
+    candidates.push("${parent}/package.blood")
+    if parent == "workflows" || parent.ends_with("/workflows") ||
+        parent.ends_with("\\workflows") {
+        candidates.push("${parent}/../../package.blood")
+    }
+    let i: u64 = 0
+    while (i < candidates.len()) {
+        let candidate_opt = candidates.get_cloned(i)
+        if candidate_opt is .Some(candidate) {
+            let read = state.read_opt(candidate)
+            if read is .Some(text) {
+                return guard2.toolchain_pin(text)
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
 // scan --false-green / --ci: heuristic static audits. No state,
 // no pins, nothing written (same contract as --caps-json).
 // Exit 1 on medium+ findings or when nothing was scanned (an
@@ -1014,6 +1050,23 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
                         } else {
                             scan.assess_false_green(path.to_owned(), lossy.text)
                         }
+                        if mode == "ci" {
+                            let pin = ci_toolchain_pin(path.to_owned())
+                            if pin.len() > 0 {
+                                let mismatch =
+                                    scan.assess_ci_toolchain(
+                                        path.to_owned(), lossy.text,
+                                        pin)
+                                let m: u64 = 0
+                                while (m < mismatch.len()) {
+                                    let item = mismatch.get_cloned(m)
+                                    if item is .Some(finding) {
+                                        file_findings.push(finding)
+                                    }
+                                    m += 1
+                                }
+                            }
+                        }
                         let k: u64 = 0
                         while (k < file_findings.len()) {
                             let item = file_findings.get_view(k)
@@ -1069,7 +1122,7 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
             notes.push("batch: ${unclaimed} .blood files carry test blocks outside src/ (unclaimed batch); verify the package entry claims them or blood test never runs them")
         }
     } else {
-        notes.push("coverage: .yml/.yaml under the given path (a repo root means .github/workflows), depth 2")
+        notes.push("coverage: .yml/.yaml under the given path (a repo root means .github/workflows), depth 2; Blood version references are also compared with the sibling package.blood toolchain pin when one is present")
     }
     if skipped > 0 {
         notes.push("warning: ${skipped} directorie(s) not descended (depth limit, symlinked, or excluded name); scan them explicitly to cover them")
