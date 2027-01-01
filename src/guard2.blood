@@ -303,6 +303,13 @@ fn blood_lex_view(text: str, source: bool) -> str {
             if top is .Some(value) { value } else { 0 }
         }
         if frame == 34 {
+            // A doubled dollar is literal in Blood strings.
+            if source && b == 36 && i + 1 < text.len() && text.byte(i + 1) == 36 {
+                out.push_byte(32)
+                out.push_byte(32)
+                i += 2
+                continue
+            }
             if source && b == 36 && i + 1 < text.len() && text.byte(i + 1) == 123 {
                 out.push_byte(36)
                 out.push_byte(123)
@@ -1157,6 +1164,8 @@ test "guard2 source and manifest code views" {
     assert code.contains("std.fs") == false
     assert code.contains("std.net") == false
     assert code.contains("std.env") == false
+    let escaped = "let x = \"$$$${std.unsafe.call()}\""
+    assert blood_code_view(escaped).contains("std.unsafe") == false
     assert blood_manifest_view("Package { description: \"$${caps: [.Net]}\" }").contains("caps:") == false
 }
 

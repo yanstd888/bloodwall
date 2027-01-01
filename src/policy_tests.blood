@@ -681,6 +681,10 @@ test "item10 destructive breadth" {
     assert decide_bash("aws s3 rb s3://bucket --force", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("aws s3 rm s3://bucket --recursive", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git --literal-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git --glob-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git --noglob-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git --icase-pathspecs worktree remove --force ../wt", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("rsync -a --delete src/ dst/", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("rsync -a --delete-after src/ dst/", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("cp /dev/null app.log", "/app", "/home/u", cfg).action == ASK

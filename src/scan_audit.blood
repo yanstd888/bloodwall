@@ -180,6 +180,119 @@ fn url_host(url: str) -> str {
     rest[0..end].clone()
 }
 
+// Docker run consumes options before IMAGE; tokens after IMAGE
+// belong to the container and cannot pin the image.
+fn docker_run_unpinned(args: Vec<bloodwall.install.Value>, start: u64) -> bool {
+    let i = start
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(v) && v.kind == "string" && v.text.starts_with("-") {
+            let flag = " ${v.text} "
+            let valued = " -c -H -l --config --context --host --log-level --tlscacert --tlscert --tlskey "
+            i += if valued.contains(flag) { 2 } else { 1 }
+        } else {
+            break
+        }
+    }
+    let command = args.get_view(i)
+    if command is .Some(v) && v.kind == "string" && v.text == "container" {
+        i += 1
+    }
+    let verb = args.get_view(i)
+    if verb is .Some(arg) && arg.kind == "string" && arg.text == "run" {
+        i += 1
+        while (i < args.len()) {
+            let item = args.get_view(i)
+            if item is .Some(value) && value.kind == "string" {
+                let token = value.text
+                if token == "--" {
+                    let image = args.get_view(i + 1)
+                    return image is .Some(v) && v.kind == "string" && v.text.contains("@sha256:") == false
+                }
+                if token.starts_with("-") == false {
+                    return token.contains("@sha256:") == false
+                }
+                // Options with separate values. Attached values,
+                // boolean flags and combined short flags use one token.
+                let opts0 = " -a -c -e -h -l -m -p -u -v -w --add-host --annotation --attach --blkio-weight --blkio-weight-device "
+                let opts1 = " --cap-add --cap-drop --cgroup-parent --cgroupns --cidfile --cpu-count --cpu-percent --cpu-period "
+                let opts2 = " --cpu-quota --cpu-rt-period --cpu-rt-runtime --cpu-shares --cpus --cpuset-cpus --cpuset-mems "
+                let opts3 = " --detach-keys --device --device-cgroup-rule --device-read-bps --device-read-iops --device-write-bps "
+                let opts4 = " --device-write-iops --dns --dns-option --dns-search --domainname --entrypoint --env --env-file "
+                let opts5 = " --expose --gpus --group-add --health-cmd --health-interval --health-retries --health-start-interval "
+                let opts6 = " --health-start-period --health-timeout --hostname --ip --ip6 --ipc --isolation --label --label-file "
+                let opts7 = " --link --link-local-ip --log-driver --log-opt --mac-address --memory --memory-reservation "
+                let opts8 = " --memory-swap --memory-swappiness --mount --name --net --net-alias --network --network-alias "
+                let opts9 = " --oom-score-adj --pid --pids-limit --platform --publish --pull --restart --runtime --security-opt "
+                let opts10 = " --shm-size --stop-signal --stop-timeout --storage-opt --sysctl --tmpfs --ulimit --user --userns "
+                let opts11 = " --uts --volume --volume-driver --volumes-from --workdir "
+                let flag = " ${token} "
+                let takes_value = opts0.contains(flag) ||
+                    opts1.contains(flag) ||
+                    opts2.contains(flag) ||
+                    opts3.contains(flag) ||
+                    opts4.contains(flag) ||
+                    opts5.contains(flag) ||
+                    opts6.contains(flag) ||
+                    opts7.contains(flag) ||
+                    opts8.contains(flag) ||
+                    opts9.contains(flag) ||
+                    opts10.contains(flag) ||
+                    opts11.contains(flag)
+                i += if takes_value { 2 } else { 1 }
+            } else {
+                break
+            }
+        }
+    }
+    false
+}
+
+fn docker_command(command: str) -> bool {
+    let base = blood_base(command)
+    base == "docker" || base == "docker.exe"
+}
+
+fn mcp_docker_unpinned(text: str) -> bool {
+    let parsed = bloodwall.install.parse_json(bloodwall.guard2.strip_blood_comments(text))
+    if parsed is .Some(root) {
+        let maps: Vec<str> = ["mcpServers", "mcp"]
+        let i: u64 = 0
+        while (i < maps.len()) {
+            let key = maps.get_view(i)
+            if key is .Some(name) {
+                let group = bloodwall.install.obj_get(root, name.to_owned())
+                if group is .Some(servers) {
+                    let j: u64 = 0
+                    while (j < servers.pairs.len()) {
+                        let pair = servers.pairs.get_view(j)
+                        if pair is .Some(server) {
+                            let command = bloodwall.install.obj_get(server.value, "command")
+                            if command is .Some(cmd) {
+                                if cmd.kind == "string" && docker_command(cmd.text) {
+                                    let args = bloodwall.install.obj_get(server.value, "args")
+                                    if args is .Some(a) && docker_run_unpinned(a.items, 0) {
+                                        return true
+                                    }
+                                } else if cmd.kind == "array" {
+                                    let first = cmd.items.get_view(0)
+                                    if first is .Some(v) && v.kind == "string" &&
+                                        docker_command(v.text) && docker_run_unpinned(cmd.items, 1) {
+                                        return true
+                                    }
+                                }
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    false
+}
+
 pub fn assess_instruction(source: str, raw_text: str) -> Vec<Finding> {
     let findings: Vec<Finding> = []
     if is_instruction_file(source) == false {
@@ -258,8 +371,7 @@ pub fn assess_instruction(source: str, raw_text: str) -> Vec<Finding> {
             findings.push(finding(MEDIUM, "instruction-mcp-mutable-tag", source,
                 "heuristic: MCP launch uses a mutable @latest/:latest tag; the pinned config can run different code tomorrow, pin an exact version or image digest"))
         }
-        if has(nospace, "\"docker\"") && has(low, "run") &&
-            has(low, "@sha256:") == false {
+        if mcp_docker_unpinned(raw_text) {
             findings.push(finding(LOW, "instruction-mcp-docker-no-digest", source,
                 "heuristic: MCP server runs a Docker image without an @sha256: digest; pin the digest so the reviewed image is the one that runs"))
         }
@@ -312,7 +424,7 @@ pub fn false_green_relevant(source: str, text: str) -> bool {
     }
     if path.contains("/tests/") || path.starts_with("tests/") ||
         path.contains("/test/") || path.contains("/__tests__/") ||
-        path.contains("/spec/") || path.contains("/testdata/") {
+        path.contains("/spec/") || path.starts_with("testdata/") || path.contains("/testdata/") {
         return true
     }
     base.starts_with("test_") || base.starts_with("test-") ||
@@ -394,7 +506,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
     let base = blood_base(source)
     let low = lower(text)
     let helper = base.starts_with("conftest.") ||
-        path.contains("/testdata/") || path.contains("fixture") ||
+        path.starts_with("testdata/") || path.contains("/testdata/") || path.contains("fixture") ||
         path.contains("/harness/") ||
         base.contains("helper") || base.starts_with("setup")
     let markers = has_test_marker(low)
@@ -568,27 +680,25 @@ fn dangerous_event(name: str) -> bool {
         token == "\"pull_request_target\"" || token == "\"workflow_run\""
 }
 
-fn inline_dangerous_event(value: str) -> bool {
-    let code = value.clone()
-    let comment = try code.find("#")
+fn yaml_event_text(value: str) -> str {
+    let comment = try value.find("#")
     if comment is .Ok(at) {
-        code = code[0..at].clone()
+        return value[0..at].trim()
     }
-    let spec = code.trim()
-    if spec.starts_with("[") && spec.ends_with("]") {
-        let list = spec[1..spec.len() - 1].clone()
-        let events = list.split(",")
-        let i: u64 = 0
-        while (i < events.len()) {
-            let event = events.get_view(i)
-            if event is .Some(name) && dangerous_event(name.to_owned()) {
-                return true
-            }
-            i += 1
+    value.trim()
+}
+
+fn flow_dangerous_event(list: str) -> bool {
+    let events = list.split(",")
+    let i: u64 = 0
+    while (i < events.len()) {
+        let event = events.get_view(i)
+        if event is .Some(name) && dangerous_event(name.to_owned()) {
+            return true
         }
-        return false
+        i += 1
     }
-    dangerous_event(spec)
+    false
 }
 
 pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
@@ -597,6 +707,7 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
     let lines = text.lines()
     let dangerous_trigger = false
     let in_events = false
+    let in_flow_events = false
     let checkout_pr = false
     let checkout_line: u64 = 0
     let in_run = false
@@ -611,16 +722,39 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
             let line_no = i + 1
             if trimmed.len() > 0 && is_comment_line(trimmed) == false {
                 let indent = indent_of(line)
-                if indent == 0 && (trimmed.starts_with("on:") ||
+                if in_flow_events {
+                    let value = yaml_event_text(trimmed)
+                    let closing = try value.find("]")
+                    if closing is .Ok(end) {
+                        in_flow_events = false
+                        if flow_dangerous_event(value[0..end].clone()) {
+                            dangerous_trigger = true
+                        }
+                    } else if flow_dangerous_event(value) {
+                        dangerous_trigger = true
+                    }
+                } else if indent == 0 && (trimmed.starts_with("on:") ||
                     trimmed.starts_with("'on':") || trimmed.starts_with("\"on\":")) {
                     let value_at: u64 = if trimmed.starts_with("on:") { 3 } else { 5 }
-                    let value = trimmed[value_at..trimmed.len()].trim()
-                    in_events = value.len() == 0 || value.starts_with("#")
-                    if inline_dangerous_event(value) {
+                    let value = yaml_event_text(trimmed[value_at..trimmed.len()].clone())
+                    in_events = value.len() == 0
+                    if value.starts_with("[") {
+                        let closing = try value.find("]")
+                        if closing is .Ok(end) {
+                            if flow_dangerous_event(value[1..end].clone()) {
+                                dangerous_trigger = true
+                            }
+                        } else {
+                            in_flow_events = true
+                            if flow_dangerous_event(value[1..value.len()].clone()) {
+                                dangerous_trigger = true
+                            }
+                        }
+                    } else if dangerous_event(value) {
                         dangerous_trigger = true
                     }
                 } else if in_events && trimmed.starts_with("- ") {
-                    if inline_dangerous_event(trimmed[2..trimmed.len()].clone()) {
+                    if dangerous_event(yaml_event_text(trimmed[2..trimmed.len()].clone())) {
                         dangerous_trigger = true
                     }
                 } else if indent == 0 {
@@ -804,6 +938,8 @@ test "scan audit false-green" {
     assert claimed.len() == 0
     let todo = assess_false_green("tests/a.test.js",
         "test.todo('later')\ntest('b', () => { expect(f()).toBe(1) })\n")
+    assert false_green_relevant("testdata/plain.js", "")
+    assert assess_false_green("testdata/plain.js", "test.skip('fixture')\n").len() == 0
     assert todo.len() == 1
     assert todo.get_view(0) is .Some(f) && f.severity == LOW
     assert assess_false_green("tests/test_balance.py", "def test_balance():\n    assert balance >= 0\n").len() == 0
@@ -814,7 +950,8 @@ test "scan audit false-green" {
         crowded = "${crowded}test.todo('later')\n"
         i += 1
     }
-    let incomplete = assess_false_green("tests/x.test.js", "${crowded}process.exit(0)\n")
+    let incomplete = assess_false_green("tests/x.test.js",
+        "${crowded}process.exit(0)\n")
     assert incomplete.get_view(20) is .Some(f) && f.severity == MEDIUM
 }
 
@@ -827,6 +964,11 @@ test "scan audit ci" {
     assert scalar.get_view(0) is .Some(f) && f.severity == HIGH
     let flow = assess_ci("x.yml", "on: [push, 'pull_request_target'] # event list${checkout}")
     assert flow.get_view(0) is .Some(f) && f.severity == HIGH
+    let multiline = assess_ci("x.yml",
+        "on: [push, # list continues\n  workflow_run\n]${checkout}")
+    assert multiline.get_view(0) is .Some(f) && f.severity == HIGH
+    assert assess_ci("x.yml",
+        "on: [\n  push # workflow_run\n]${checkout}env:\n  NOTE: pull_request_target\n").len() == 0
     assert assess_ci("x.yml", "on: [push, pull_request_target_extra] # workflow_run${checkout}env:\n  NOTE: pull_request_target\n").len() == 0
     let inject = assess_ci(".github/workflows/x.yml",
         "on: pull_request\njobs:\n  b:\n    steps:\n      - run: echo \"$${{ github.event.issue.title }}\"\n")
@@ -875,6 +1017,15 @@ test "scan audit instruction integrity" {
     let pinned = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"fs\": {\"command\": \"docker\", \"args\": [\"run\", \"mcp/fs@sha256:abc\", \"/work/repo\"]}}}\n")
     assert pinned.len() == 0
+    let mixed = assess_instruction(".mcp.json",
+        "{\"mcpServers\":{\"p\":{\"command\":\"docker\",\"args\":[\"run\",\"p@sha256:abc\"]},\"u\":{\"command\":\"/usr/bin/docker\",\"args\":[\"--context\",\"local\",\"container\",\"run\",\"--env\",\"KEY=other@sha256:abc\",\"u:v1\",\"other@sha256:abc\"]}}}")
+    assert mixed.get_view(0) is .Some(f) && f.kind == "instruction-mcp-docker-no-digest"
+    let unrelated = assess_instruction(".mcp.json",
+        "{\"mcpServers\":{\"docker\":{\"command\":\"node\",\"args\":[\"run\"]}}}")
+    assert unrelated.len() == 0
+    let jsonc = assess_instruction("opencode.jsonc",
+        "{/* local server */\"mcp\":{\"u\":{\"type\":\"local\",\"command\":[\"docker\",\"run\",\"--rm\",\"u:v1\"]}}}")
+    assert jsonc.get_view(0) is .Some(f) && f.kind == "instruction-mcp-docker-no-digest"
     assert assess_instruction(".mcp.json", "{\"mcpServers\":{\"文件\":{\"command\":\"srv\"}}}").len() == 0
     let pile = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"x\": {\"command\": \"srv\", \"env\": {\"A_TOKEN\": \"1\", \"B_KEY\": \"2\", \"C_SECRET\": \"3\", \"D_PASSWORD\": \"4\"}}}}\n")

@@ -577,6 +577,8 @@ fn git_worktree_remove(seg: Segment) -> bool {
                 flag == "--no-pager" || flag == "--bare" ||
                 flag == "--no-replace-objects" || flag == "--no-lazy-fetch" ||
                 flag == "--no-optional-locks" || flag == "--no-advice" ||
+                flag == "--literal-pathspecs" || flag == "--glob-pathspecs" ||
+                flag == "--noglob-pathspecs" || flag == "--icase-pathspecs" ||
                 flag.starts_with("--git-dir=") || flag.starts_with("--work-tree=") ||
                 flag.starts_with("--namespace=") || flag.starts_with("--config-env=") ||
                 flag.starts_with("--exec-path=") || flag.starts_with("--attr-source=") {
