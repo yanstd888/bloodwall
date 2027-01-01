@@ -29,10 +29,13 @@ aslinya dengan mock provider lokal. Adapter Cursor
 (`adapters/cursor/`) masih prototipe mock-only, belum terverifikasi
 terhadap instalasi Cursor asli. Agent lain belum didukung.
 
-> Status: **v0.3.4, rilis 2026-12-29.** Adapter Codex, dedup
-> reversible (opt-in, mati secara default), dan pengerasan
-> shell/scan, di atas v0.3.3. Dicakup 162 package tests.
-> `bloodwall version` melaporkan `0.3.4`. Build dari source
+> Status: **v0.3.5, rilis 2027-01-01.** Rilis guard: outbound
+> secret guard, deteksi loop-cycle, `explain`/`verify`,
+> audit manifest Blood dan bundle skill, session guard,
+> persistence-write dan install guard dependensi baru, di
+> atas v0.3.4. Dicakup 190 package tests; corpus verify
+> 54 kasus.
+> `bloodwall version` melaporkan `0.3.5`. Build dari source
 > membutuhkan Blood 0.0.28 dan Clang 16+.
 
 | Platform | Verifikasi |
@@ -52,7 +55,7 @@ platform Anda, memverifikasinya terhadap `SHA256SUMS.txt` rilis
 di `~/.local/bin/bloodwall`. Baca skripnya sebelum mem-pipe ke
 shell; saran itu berlaku untuk semua installer, termasuk yang ini.
 Skripnya ada di repo ini sebagai `install.sh`, dan bentuk versi
-terpin adalah `sh install.sh v0.3.4`. Untuk upgrade, jalankan lagi
+terpin adalah `sh install.sh v0.3.5`. Untuk upgrade, jalankan lagi
 installernya; binary diganti di tempat dan hook serta config Anda
 tidak disentuh.
 
@@ -74,7 +77,7 @@ setiap binary; dengan GitHub CLI, periksa asal build file sebelum
 menjalankannya:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Lalu pindahkan ke `PATH` dengan nama polos `bloodwall` (agar
@@ -144,8 +147,7 @@ sebabnya dedup mati secara default; tidak ada persentase
 penghematan sesi asli yang diklaim (angka corpus sintetis di
 [BENCHMARK.md](BENCHMARK.md)).
 
-**UNRELEASED — di `main`, belum di v0.3.4.** Berikut ini belum
-termasuk rilis v0.3.4 dan hanya ada di branch `main`:
+**Baru di v0.3.5.** Berikut ini masuk rilis v0.3.5:
 
 - Outbound secret guard: menulis secret literal ke file
   (Write/Edit/apply_patch) ditolak, mengirimnya lewat perintah
@@ -208,7 +210,7 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   deny-nya, state pin bundle skill, snapshot) dan config
   tidak dievaluasi, serta memperingatkan tool tak dikenal.
   Completion shell (bash/zsh/fish/powershell) mencakup flag
-  yang sama. Suite Unreleased: 190 test.
+  yang sama. Suite: 190 test.
 - `scan --skills [PATH...]`: audit heuristik bundle skill
   utuh (SKILL.md plus semua script, `node_modules` dibaca,
   symlink dinilai dari target resolusinya, ringkasan
@@ -227,9 +229,7 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   `needs` pub fn terhadap caps manifest per cap (needs
   melebihi caps, needs luas, caps tak terpakai) dan
   menyebutkan edge `allow_ffi`/`allow_callbacks`; tanpa
-  pin/state. Scan ini berlabel heuristik, tidak mengeksekusi
-  apa pun, dan keluar dengan status 1 pada temuan medium ke
-  atas atau bila tidak ada yang terpindai.
+  pin/state.
 - Guard install dependency baru: install paket registry/
   URL yang disebut agen (npm/pip/cargo/go/gem/composer dll)
   dan edit deklarasi dependency di manifest bertanya dulu,
@@ -239,8 +239,9 @@ termasuk rilis v0.3.4 dan hanya ada di branch `main`:
   tanpa network, jadi tidak mengklaim paket ada/aman.
   `[guard] install = "off"` (config user) menonaktifkan.
   `git add`/`commit` eksplisit file kredensial ditolak.
-  Hook menulis keputusan dalam JSON dan biasanya keluar
-  dengan status 0.
+  Semuanya berlabel heuristik, tidak
+  mengeksekusi apa pun, exit 1 pada temuan medium ke atas
+  atau bila tidak ada yang terpindai.
 
 Perbandingan dengan destructive_command_guard, Guardrails AI,
 caveman, dan headroom — termasuk di mana mereka lebih kuat — ada

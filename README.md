@@ -29,15 +29,13 @@ adapter prototype (`adapters/cursor/`) is mock-verified only, not
 yet against a real Cursor install. Other agents are not supported
 yet (see FAQ).
 
-> Status: **v0.3.4** (2026-12-29). Codex adapter, reversible dedup
-> (opt-in, off by default), and shell/scan hardening, on
-> top of v0.3.3. Covered by 162 package tests.
-> **Unreleased on main** (not in v0.3.4): outbound secret guard,
-> loop-cycle detection, `explain`/`verify`, Blood-manifest scan,
-> the seven session guards below, skill-bundle pinning,
-> persistence-write guard, `scan --as-consumer`, and
-> the new-dependency install guard.
-> `bloodwall version` reports `0.3.4`.
+> Status: **v0.3.5** (2027-01-01). Guard release: outbound
+> secret guard, loop-cycle detection, `explain`/`verify`,
+> Blood-manifest and skill-bundle audits, session guards,
+> persistence-write and new-dependency install guards, on
+> top of v0.3.4. Covered by 190 package tests; verify
+> corpus 54 cases.
+> `bloodwall version` reports `0.3.5`.
 > Building from source needs Blood 0.0.28 and Clang 16+.
 
 | Platform | Verification |
@@ -91,7 +89,7 @@ binary for your platform, verifies it against the release
 in `~/.local/bin/bloodwall`. Read it before piping it into a
 shell; that advice applies to every installer, this one
 included. It lives in this repo as `install.sh`, and the
-pinned-version form is `sh install.sh v0.3.4`. To upgrade,
+pinned-version form is `sh install.sh v0.3.5`. To upgrade,
 re-run the installer; it replaces the binary in place and
 leaves your hooks and config alone. Add `--init`
 if you also want it to merge the hooks and run `doctor`.
@@ -116,7 +114,7 @@ CLI installed, check where the file was built before running
 it:
 
 ```sh
-gh attestation verify bloodwall-v0.3.4-linux-x86_64 --repo yanstd888/bloodwall
+gh attestation verify bloodwall-v0.3.5-linux-x86_64 --repo yanstd888/bloodwall
 ```
 
 Then move it onto your `PATH` under the plain name
@@ -127,10 +125,10 @@ the hook.
 Linux:
 
 ```sh
-grep 'bloodwall-v0.3.4-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
-chmod +x bloodwall-v0.3.4-linux-x86_64
+grep 'bloodwall-v0.3.5-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x bloodwall-v0.3.5-linux-x86_64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.4-linux-x86_64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.5-linux-x86_64 ~/.local/bin/bloodwall
 bloodwall init    # merges hooks into Claude Code settings, with backup
 bloodwall doctor  # check everything is wired up (also prunes expired state)
 ```
@@ -138,21 +136,21 @@ bloodwall doctor  # check everything is wired up (also prunes expired state)
 macOS (same flow, `shasum` instead of `sha256sum`):
 
 ```sh
-grep 'bloodwall-v0.3.4-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x bloodwall-v0.3.4-macos-arm64
+grep 'bloodwall-v0.3.5-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x bloodwall-v0.3.5-macos-arm64
 mkdir -p ~/.local/bin
-mv bloodwall-v0.3.4-macos-arm64 ~/.local/bin/bloodwall
+mv bloodwall-v0.3.5-macos-arm64 ~/.local/bin/bloodwall
 bloodwall init && bloodwall doctor
 ```
 
 Windows (PowerShell; compare the printed hash with the
-`bloodwall-v0.3.4-windows-x86_64.exe` line in `SHA256SUMS.txt`,
+`bloodwall-v0.3.5-windows-x86_64.exe` line in `SHA256SUMS.txt`,
 then rename the file to `bloodwall.exe` in a folder on your
 `PATH`):
 
 ```powershell
-(Get-FileHash .\bloodwall-v0.3.4-windows-x86_64.exe -Algorithm SHA256).Hash
-Move-Item .\bloodwall-v0.3.4-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
+(Get-FileHash .\bloodwall-v0.3.5-windows-x86_64.exe -Algorithm SHA256).Hash
+Move-Item .\bloodwall-v0.3.5-windows-x86_64.exe $env:USERPROFILE\bin\bloodwall.exe
 bloodwall init; bloodwall doctor
 ```
 
@@ -204,7 +202,7 @@ usage in the session can be priced by usage date (below) —
 otherwise it is reported as not enforced, never priced by
 guesswork.
 
-**Outbound secret guard (Unreleased).** Redaction stops a secret reaching
+**Outbound secret guard.** Redaction stops a secret reaching
 the model; the outbound layer stops the agent putting one
 back: writing a literal secret into a file (Write/Edit/
 apply_patch) is denied, sending one through a network command
@@ -223,7 +221,7 @@ decisions. How this compares with destructive_command_guard,
 Guardrails AI, caveman, and headroom — including where they
 are stronger — is in [COMPARISON.md](COMPARISON.md).
 
-**Session-level guards (Unreleased).** After a session both reads private
+**Session-level guards.** After a session both reads private
 data and receives injection-flagged content, outbound calls
 (WebFetch, MCP, network commands) are denied — the
 lethal-trifecta exfiltration shape. A destructive-command ask
@@ -286,7 +284,7 @@ and bloodwall has no network to verify existence, so the
 ask is the check. Explicit `git add`/`commit` of a
 credential file is denied. `[guard] install = "off"` in
 user config disables the install ask. All heuristic,
-nothing executed. Unreleased suite: 190 tests.
+nothing executed. Suite: 190 tests.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, agent settings, and Blood packages
@@ -537,7 +535,7 @@ What success looks like:
 
 ```text
 $ bloodwall doctor
-bloodwall 0.3.4 (ruleset 1)
+bloodwall 0.3.5 (ruleset 1)
 [ok] global hooks installed once each in ~/.claude/settings.json
 [ok] hook binary exists and is executable: ~/.local/bin/bloodwall
 [ok] state dir ~/.bloodwall

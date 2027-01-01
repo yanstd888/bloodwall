@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.3.5 — 2027-01-01
+
+Guard release: everything built on main since v0.3.4 ships
+in the binary — outbound and session guards, Blood manifest
+and skill-bundle audits, false-green/CI scans, persistence
+and install guards. Tests grew 162 to 190, verify corpus
+54 cases, Blood 0.0.28.
 
 - New-dependency install guard + PR42 minor fixes (190
   tests, verify corpus 54 cases): installing a registry or
