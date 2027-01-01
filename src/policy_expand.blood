@@ -2262,6 +2262,13 @@ fn glob_program_matches(token: str) -> Vec<str> {
     out
 }
 
+pub fn shell_command_args(seg: Segment, program: str) -> Vec<str> {
+    if is_shell(program) {
+        return inline_codes(seg, program)
+    }
+    []
+}
+
 // Inline code carried by a segment (A5-4): shell -c in separate,
 // clustered and attached spellings (bash -c'cat .env'), and
 // interpreter code flags attached or separate (python3 -c'...',
