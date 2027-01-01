@@ -33,14 +33,20 @@ terhadap instalasi Cursor asli. Agent lain belum didukung.
 > secret guard, deteksi loop-cycle, `explain`/`verify`,
 > audit manifest Blood dan bundle skill, session guard,
 > persistence-write dan install guard dependensi baru, di
-> atas v0.3.4. Dicakup 190 package tests; corpus verify
-> 58 kasus.
+> atas v0.3.4. Dicakup 192 package tests; corpus verify
+> 64 kasus.
 > `bloodwall version` melaporkan `0.3.5`. Build dari source
-> membutuhkan Blood 0.0.30 dan Clang 16+ (Clang 18+ di Linux/macOS arm64 atau Apple Clang 17+ di macOS arm64).
+> membutuhkan Blood 0.0.30 dan Clang 16+.
 > Unreleased di main (belum di binary v0.3.5): toolchain
 > Blood 0.0.30, gate ask-first `blood update`/`blood
 > rewrite --apply`, audit launch-surface MCP (tag mutable,
-> digest Docker, root terlalu luas, tumpukan secret-env).
+> digest Docker, root terlalu luas, tumpukan secret-env),
+> ask edit in-place beralamat baris yang bisa basi
+> (`sed -i '5d'`, `perl -i` dengan kondisi `$. == N`; edit
+> beralamat konten `sed -i 's/old/new/'` lewat), deny
+> self-truncation (`cat f > f`; append dan file berbeda
+> lewat), dan mismatch versi Blood vs pin toolchain
+> `package.blood` di `scan --ci` (heuristik).
 
 | Platform | Verifikasi |
 |---|---|
@@ -163,7 +169,7 @@ penghematan sesi asli yang diklaim (angka corpus sintetis di
   pengulangan identik.
 - `bloodwall explain -- rm -rf src` mencetak keputusan, jenis
   rule, dan alternatif yang lebih aman tanpa mengeksekusi apa pun.
-- `bloodwall verify` menjalankan corpus guard bawaan (58 kasus, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable dan persistence-write;
+- `bloodwall verify` menjalankan corpus guard bawaan (54 kasus di v0.3.5, 64 di main, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable dan persistence-write;
   serangan + bersih) lewat keputusan yang sama.
 - Audit scan paket Blood (`package.blood` / `workspace.blood` /
   source `.blood`: `caps` hilang, caps Net/Process/Db dan Grants
@@ -214,7 +220,7 @@ penghematan sesi asli yang diklaim (angka corpus sintetis di
   deny-nya, state pin bundle skill, snapshot) dan config
   tidak dievaluasi, serta memperingatkan tool tak dikenal.
   Completion shell (bash/zsh/fish/powershell) mencakup flag
-  yang sama. Suite: 190 test.
+  yang sama. Suite: 192 test.
 - `scan --skills [PATH...]`: audit heuristik bundle skill
   utuh (SKILL.md plus semua script, `node_modules` dibaca,
   symlink dinilai dari target resolusinya, ringkasan
