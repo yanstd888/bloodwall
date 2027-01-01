@@ -5,6 +5,9 @@ namespace bloodwall.policy
 
 pub struct Segment {
     pub tokens: Vec<str>
+    // Indices of tokens that were quoted/escaped and spell a
+    // redirect operator (grep '>' f): words, not redirects.
+    pub quoted_ops: Vec<u64>
     pub pipe_from_prev: bool
     pub heredoc: str
     pub heredoc_quoted: bool
@@ -53,6 +56,8 @@ fn pending_closed_stamp(tokens: Vec<str>, index_matches: bool, pending: u64) -> 
 pub fn tokenize(command: str) -> Parsed {
     let segments: Vec<Segment> = []
     let tokens: Vec<str> = []
+    let quoted_ops: Vec<u64> = []
+    let cur_quoted = false
     let cur = std.bytes.Bytes.new()
     let has_cur = false
     let pipe_next = false
@@ -92,15 +97,18 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             if tokens.len() > 0 {
-                segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                 tokens = []
+                quoted_ops = []
                 pipe_next = false
             }
             if b == 13 && i + 1 < command.len() && command.byte(i + 1) == 10 {
@@ -124,7 +132,7 @@ pub fn tokenize(command: str) -> Parsed {
                     if owner_opt is .Some(o) { owner = o }
                     if flags_opt is .Some(f) { flags = f }
                     if owner >= segments.len() {
-                        segments.push(Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                        segments.push(Segment { quoted_ops: [], tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                     }
                     let body = ""
@@ -226,6 +234,7 @@ pub fn tokenize(command: str) -> Parsed {
             i += 1
         } else if b == 39 {
             cont_next = false
+            cur_quoted = true
             let j = i + 1
             while (j < command.len() && command.byte(j) != 39) {
                 cur.push_byte(command.byte(j))
@@ -240,6 +249,7 @@ pub fn tokenize(command: str) -> Parsed {
             }
         } else if b == 34 {
             cont_next = false
+            cur_quoted = true
             let j = i + 1
             let closed = false
             while (j < command.len() && closed == false) {
@@ -269,6 +279,7 @@ pub fn tokenize(command: str) -> Parsed {
                 }
             } else if i + 1 < command.len() {
                 cont_next = false
+                cur_quoted = true
                 cur.push_byte(command.byte(i + 1))
                 has_cur = true
                 i += 2
@@ -280,25 +291,52 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             i += 1
+        } else if b == 38 && i + 1 < command.len() && command.byte(i + 1) == 62 {
+            // &> / &>> redirect both streams to a file; it is
+            // one redirect operator on this command, not a
+            // background separator (cat f &> f truncates f).
+            cont_next = false
+            if has_cur {
+                let text = try cur.to_str()
+                if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
+                    tokens.push(t)
+                }
+                cur.clear()
+                has_cur = false
+                cur_quoted = false
+            }
+            if i + 2 < command.len() && command.byte(i + 2) == 62 {
+                tokens.push("&>>")
+                i += 3
+            } else {
+                tokens.push("&>")
+                i += 2
+            }
         } else if b == 124 || b == 59 || b == 38 {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             if tokens.len() > 0 {
-                segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                 tokens = []
+                quoted_ops = []
             }
             pipe_next = b == 124 && (i + 1 >= command.len() || command.byte(i + 1) != 124)
             cont_next = b != 59
@@ -313,10 +351,12 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             tokens.push("<<<")
             i += 3
@@ -368,10 +408,12 @@ pub fn tokenize(command: str) -> Parsed {
                 if has_cur {
                     let text = try cur.to_str()
                     if text is .Ok(t) {
+                        if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                         tokens.push(t)
                     }
                     cur.clear()
                     has_cur = false
+                    cur_quoted = false
                 }
                 tokens.push("<")
                 i += 1
@@ -379,10 +421,12 @@ pub fn tokenize(command: str) -> Parsed {
                 if has_cur {
                     let text = try cur.to_str()
                     if text is .Ok(t) {
+                        if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                         tokens.push(t)
                     }
                     cur.clear()
                     has_cur = false
+                    cur_quoted = false
                 }
                 if quoted {
                     flags += 2
@@ -399,16 +443,19 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             tokens.push(if b == 60 { "<(" } else { ">(" })
             sub_paren_depth += 1
-            segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+            segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
             tokens = []
+            quoted_ops = []
             pipe_next = false
             i += 2
         } else if b == 62 || b == 60 {
@@ -416,10 +463,12 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             // Keep the redirect spelling: >> appends and >&/<&
             // duplicate a descriptor, while > and >| truncate.
@@ -446,15 +495,18 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             if tokens.len() > 0 {
-                segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                 tokens = []
+                quoted_ops = []
                 pipe_next = false
             }
             i += 2
@@ -492,15 +544,18 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             if tokens.len() > 0 {
-                segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                 tokens = []
+                quoted_ops = []
                 pipe_next = false
             }
             scope_stack.push(scope_id_now)
@@ -514,15 +569,18 @@ pub fn tokenize(command: str) -> Parsed {
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
+                    if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
                     tokens.push(t)
                 }
                 cur.clear()
                 has_cur = false
+                cur_quoted = false
             }
             if tokens.len() > 0 {
-                segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                 tokens = []
+                quoted_ops = []
                 pipe_next = false
             }
             i += 1
@@ -554,9 +612,10 @@ pub fn tokenize(command: str) -> Parsed {
             // The new scope is stamped on following segments.
             cont_next = false
             if tokens.len() > 0 {
-                segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                 tokens = []
+                quoted_ops = []
                 pipe_next = false
             }
             scope_stack.push(scope_id_now)
@@ -568,9 +627,10 @@ pub fn tokenize(command: str) -> Parsed {
         } else if b == 125 && has_cur == false && (i + 1 >= command.len() || command.byte(i + 1) == 32 || command.byte(i + 1) == 9 || command.byte(i + 1) == 10 || command.byte(i + 1) == 13 || command.byte(i + 1) == 59 || command.byte(i + 1) == 124 || command.byte(i + 1) == 38 || command.byte(i + 1) == 62) {
             cont_next = false
             if tokens.len() > 0 {
-                segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+                segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
                 tokens = []
+                quoted_ops = []
                 pipe_next = false
             }
             if scope_stack.len() > 0 {
@@ -596,11 +656,12 @@ pub fn tokenize(command: str) -> Parsed {
     if has_cur {
         let text = try cur.to_str()
         if text is .Ok(t) {
+            if cur_quoted && (t == ">" || t == ">>" || t == "<" || t == "<<" || t == ">&" || t == "<&" || t == ">|" || t == "<>" || t == "&>" || t == "&>>") { quoted_ops.push(tokens.len()) }
             tokens.push(t)
         }
     }
     if tokens.len() > 0 {
-        segments.push(Segment { tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
+        segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed) })
                 cur_sub = false
     }
     if hd_head < hd_delims.len() {

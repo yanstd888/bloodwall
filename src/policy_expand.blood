@@ -1324,7 +1324,7 @@ fn closing_stdin_source(segments: Vec<Segment>, index: u64, assigns: Vec<str>) -
     if seg_opt is .None {
         return (false, .None)
     }
-    let seg = Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
+    let seg = Segment { quoted_ops: [], tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
     if seg_opt is .Some(found) {
         seg = found
     }
@@ -2053,6 +2053,7 @@ fn resolve_segment(seg: Segment, assigns: Vec<str>) -> Segment {
         }
     }
     let tokens: Vec<str> = []
+    let quoted_ops: Vec<u64> = []
     let changed = replacement.len() > 0
     let i: u64 = 0
     while (i < seg.tokens.len()) {
@@ -2083,6 +2084,9 @@ fn resolve_segment(seg: Segment, assigns: Vec<str>) -> Segment {
                         ai += 1
                     }
                 } else {
+                    if u64_list_contains(seg.quoted_ops, i) {
+                        quoted_ops.push(tokens.len())
+                    }
                     tokens.push(word)
                 }
             }
@@ -2092,7 +2096,7 @@ fn resolve_segment(seg: Segment, assigns: Vec<str>) -> Segment {
     if changed == false {
         return seg.clone()
     }
-    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
+    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
 }
 
 // $(echo rm) -rf src: the substitution segment prints the
@@ -2159,7 +2163,16 @@ fn resolve_all(segments: Vec<Segment>, snapshots: Vec<Vec<str>>) -> Vec<Segment>
                             }
                             ti += 1
                         }
-                        resolved = Segment { tokens: tokens, pipe_from_prev: resolved.pipe_from_prev, heredoc: resolved.heredoc, heredoc_quoted: resolved.heredoc_quoted, from_substitution: resolved.from_substitution, scope_id: resolved.scope_id, scope_parent: resolved.scope_parent, closed_scope: resolved.closed_scope }
+                        let shifted_ops: Vec<u64> = []
+                        let qi: u64 = 0
+                        while (qi < resolved.quoted_ops.len()) {
+                            let q = resolved.quoted_ops.get_cloned(qi)
+                            if q is .Some(at) {
+                                shifted_ops.push(if at >= idx { at + 1 } else { at })
+                            }
+                            qi += 1
+                        }
+                        resolved = Segment { quoted_ops: shifted_ops, tokens: tokens, pipe_from_prev: resolved.pipe_from_prev, heredoc: resolved.heredoc, heredoc_quoted: resolved.heredoc_quoted, from_substitution: resolved.from_substitution, scope_id: resolved.scope_id, scope_parent: resolved.scope_parent, closed_scope: resolved.closed_scope }
                     }
                 }
             }
@@ -2255,13 +2268,6 @@ fn glob_program_matches(token: str) -> Vec<str> {
 // node --eval=..., ruby -e'...', perl -E ..., php -r, lua -e,
 // deno eval). Benign inline code stays allowed; the content
 // is what gets judged.
-pub fn shell_command_args(seg: Segment, program: str) -> Vec<str> {
-    if is_shell(program) {
-        return inline_codes(seg, program)
-    }
-    []
-}
-
 fn inline_codes(seg: Segment, program: str) -> Vec<str> {
     let codes: Vec<str> = []
     let (idx, found) = program_index(seg)

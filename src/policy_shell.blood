@@ -211,7 +211,8 @@ fn seg_has(seg: Segment, needle: str) -> bool {
 fn is_redirect_token(token: str) -> bool {
     token == ">" || token == ">>" || token == ">|" ||
         token == ">&" || token == "<" || token == "<&" ||
-        token == "<>" || token == "<<<"
+        token == "<>" || token == "<<<" || token == "&>" ||
+        token == "&>>"
 }
 
 // Redirects and their targets are not arguments: `env > /tmp/e`
@@ -219,11 +220,15 @@ fn is_redirect_token(token: str) -> bool {
 // gain a second target (re-audit 3).
 fn strip_redirects(seg: Segment) -> Segment {
     let tokens: Vec<str> = []
+    let quoted_ops: Vec<u64> = []
     let i: u64 = 0
     while (i < seg.tokens.len()) {
         let t = seg.tokens.get_cloned(i)
         if t is .Some(token) {
-            if is_redirect_token(token) {
+            // A quoted operator spelling (grep '>' f) is a
+            // word argument, never a redirect.
+            if is_redirect_token(token) &&
+                u64_list_contains(seg.quoted_ops, i) == false {
                 i += 2
                 continue
             }
@@ -234,16 +239,21 @@ fn strip_redirects(seg: Segment) -> Segment {
             // fd number before a redirect: rm -rf x 2>/dev/null
             let next_opt = seg.tokens.get_view(i + 1)
             if next_opt is .Some(next_token) {
-                if is_redirect_token(next_token) && token.len() > 0 && token.len() <= 2 && bloodwall.redact.is_digit(token.byte(0)) {
+                if is_redirect_token(next_token) &&
+                    u64_list_contains(seg.quoted_ops, i + 1) == false &&
+                    token.len() > 0 && token.len() <= 2 && bloodwall.redact.is_digit(token.byte(0)) {
                     i += 1
                     continue
                 }
+            }
+            if u64_list_contains(seg.quoted_ops, i) {
+                quoted_ops.push(tokens.len())
             }
             tokens.push(token)
         }
         i += 1
     }
-    Segment { tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
+    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
 }
 
 // Any token equal to needle or needle=value with a truthy value:
@@ -580,6 +590,18 @@ fn cp_no_clobber(seg: Segment) -> bool {
 // emptied by the shell before it is read. Different files and
 // '>>' append stay allowed.
 
+fn u64_list_contains(list: Vec<u64>, needle: u64) -> bool {
+    let i: u64 = 0
+    while (i < list.len()) {
+        let item = list.get_view(i)
+        if item is .Some(value) && value == needle {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 fn str_list_contains(list: Vec<str>, needle: str) -> bool {
     let i: u64 = 0
     while (i < list.len()) {
@@ -673,8 +695,16 @@ fn sed_script_line_addressed(script: str) -> bool {
         if i >= script.len() {
             break
         }
-        if script.byte(i) == 35 || script.byte(i) == 58 {
-            // Comment or :label runs to the separator.
+        if script.byte(i) == 35 {
+            // A # comment runs to the newline; a ; inside it
+            // is comment text, not a command separator.
+            while (i < script.len() && script.byte(i) != 10) {
+                i += 1
+            }
+            continue
+        }
+        if script.byte(i) == 58 {
+            // :label runs to the separator.
             while (i < script.len() && script.byte(i) != 59 &&
                 script.byte(i) != 10) {
                 i += 1
@@ -718,6 +748,34 @@ fn sed_script_line_addressed(script: str) -> bool {
         if i < script.len() && script.byte(i) == 123 {
             // { opens a group; its commands are judged next.
             i += 1
+            continue
+        }
+        if script.byte(i) == 97 || script.byte(i) == 105 ||
+            script.byte(i) == 99 {
+            // a/i/c text runs to the newline (one-line GNU
+            // form and the backslash form alike), and lines
+            // ending in a backslash continue the text; digits
+            // inside it are inserted text, not addresses.
+            i += 1
+            i = skip_sed_blanks(script, i)
+            if i < script.len() && script.byte(i) == 92 {
+                i += 1
+                if i < script.len() && script.byte(i) == 10 {
+                    i += 1
+                }
+            }
+            while (i < script.len()) {
+                let line_start = i
+                while (i < script.len() && script.byte(i) != 10) {
+                    i += 1
+                }
+                if i > line_start && script.byte(i - 1) == 92 &&
+                    i < script.len() {
+                    i += 1
+                    continue
+                }
+                break
+            }
             continue
         }
         if i + 1 < script.len() &&
@@ -824,14 +882,26 @@ fn stale_line_edit_decision(raw_seg: Segment) -> Decision {
     if program == "sed" || program == "gsed" {
         let in_place = false
         let script_supplied = false
+        let after_dashdash = false
         let prev_bare_i = false
         let scripts: Vec<str> = []
         let i = pidx + 1
         while (i < seg.tokens.len()) {
             let token_opt = seg.tokens.get_cloned(i)
             if token_opt is .Some(token) {
+                if after_dashdash {
+                    // -- ends option parsing; the next
+                    // positional is still the script.
+                    if script_supplied == false && scripts.len() == 0 {
+                        scripts.push(token)
+                    }
+                    i += 1
+                    continue
+                }
                 if token == "--" {
-                    break
+                    after_dashdash = true
+                    i += 1
+                    continue
                 }
                 let was_bare_i = prev_bare_i
                 prev_bare_i = token == "-i"
@@ -1011,7 +1081,10 @@ fn stale_line_edit_decision(raw_seg: Segment) -> Decision {
 // $NAME == ${NAME}. Absolute vs relative and symlink/hardlink
 // identity are not resolved (no filesystem access in policy).
 fn normalize_file_token(token: str) -> str {
-    let out = token.trim().replace("\\", "/")
+    // No trim and no backslash folding: 'f ' and 'a\b' are
+    // different files from f and a/b on Unix, and merging
+    // them would deny commands that touch two files.
+    let out = token.clone()
     while (out.starts_with("./")) {
         out = out[2..out.len()].clone()
     }
@@ -1036,10 +1109,25 @@ fn normalize_file_token(token: str) -> str {
     out
 }
 
-fn self_truncation_name(token: str) -> str {
+// plain_arg: a bare "-" plain argument is stdin, while a
+// redirect target "-" (and ./- anywhere) names a real file.
+fn self_truncation_name(token: str, plain_arg: bool) -> str {
+    if plain_arg && token == "-" {
+        return ""
+    }
     let name = normalize_file_token(token)
-    if name.len() == 0 || name == "-" || name.starts_with("/dev/") ||
-        name.starts_with("&") {
+    if name.len() == 0 || name.starts_with("&") {
+        return ""
+    }
+    // Known non-file devices only: /dev/shm/f is a regular
+    // file and must stay comparable.
+    if name == "/dev/null" || name == "/dev/stdin" ||
+        name == "/dev/stdout" || name == "/dev/stderr" ||
+        name == "/dev/zero" || name == "/dev/full" ||
+        name == "/dev/random" || name == "/dev/urandom" ||
+        name == "/dev/tty" || name == "/dev/ptmx" ||
+        name.starts_with("/dev/fd/") || name.starts_with("/dev/pts/") ||
+        name.starts_with("/dev/tty") {
         return ""
     }
     // A bare number after >& is a descriptor, never a file;
@@ -1054,7 +1142,8 @@ fn trunc_output_targets(raw_seg: Segment) -> Vec<str> {
     while (i + 1 < raw_seg.tokens.len()) {
         let op_opt = raw_seg.tokens.get_view(i)
         if op_opt is .Some(op) {
-            if op == ">" || op == ">|" || op == ">&" {
+            if (op == ">" || op == ">|" || op == ">&" || op == "&>") &&
+                u64_list_contains(raw_seg.quoted_ops, i) == false {
                 let target_opt = raw_seg.tokens.get_cloned(i + 1)
                 if target_opt is .Some(target) {
                     let fd_target = target == "-"
@@ -1069,8 +1158,8 @@ fn trunc_output_targets(raw_seg: Segment) -> Vec<str> {
                             ti += 1
                         }
                     }
-                    if op != ">&" || fd_target == false {
-                        let name = self_truncation_name(target)
+                    if (op != ">&" && op != "&>") || fd_target == false {
+                        let name = self_truncation_name(target, false)
                         if name.len() > 0 {
                             out.push(name)
                         }
@@ -1089,10 +1178,11 @@ fn input_redirect_targets(raw_seg: Segment) -> Vec<str> {
     while (i + 1 < raw_seg.tokens.len()) {
         let op_opt = raw_seg.tokens.get_view(i)
         if op_opt is .Some(op) {
-            if op == "<" || op == "<>" {
+            if (op == "<" || op == "<>") &&
+                u64_list_contains(raw_seg.quoted_ops, i) == false {
                 let target_opt = raw_seg.tokens.get_cloned(i + 1)
                 if target_opt is .Some(target) {
-                    let name = self_truncation_name(target)
+                    let name = self_truncation_name(target, false)
                     if name.len() > 0 {
                         out.push(name)
                     }
@@ -1262,6 +1352,21 @@ fn plain_input_files(raw_seg: Segment) -> Vec<str> {
                     }
                 }
             }
+            if after_dashdash == false && (program == "jq" ||
+                program == "yq") && (token == "--arg" ||
+                token == "--argjson" || token == "--slurpfile" ||
+                token == "--rawfile") {
+                // --arg NAME VALUE: both operands are data,
+                // neither is the filter or an input file.
+                i += 3
+                continue
+            }
+            if after_dashdash == false && (program == "jq" ||
+                program == "yq") && (token == "--args" ||
+                token == "--jsonargs") {
+                // Everything after is program arguments.
+                break
+            }
             if after_dashdash == false && token.len() > 1 &&
                 token.byte(0) == 45 && token != "-" {
                 if script_first &&
@@ -1276,7 +1381,7 @@ fn plain_input_files(raw_seg: Segment) -> Vec<str> {
                     script_supplied = true
                     let next_opt = seg.tokens.get_cloned(i + 1)
                     if next_opt is .Some(script_file) {
-                        let name = self_truncation_name(script_file)
+                        let name = self_truncation_name(script_file, true)
                         if name.len() > 0 {
                             out.push(name)
                         }
@@ -1292,7 +1397,7 @@ fn plain_input_files(raw_seg: Segment) -> Vec<str> {
                 if script_first && token.starts_with("--file=") {
                     script_supplied = true
                     let name = self_truncation_name(
-                        token[7..token.len()].clone())
+                        token[7..token.len()].clone(), true)
                     if name.len() > 0 {
                         out.push(name)
                     }
@@ -1312,12 +1417,66 @@ fn plain_input_files(raw_seg: Segment) -> Vec<str> {
                     // input too.
                     script_supplied = true
                     let name = self_truncation_name(
-                        token[2..token.len()].clone())
+                        token[2..token.len()].clone(), true)
                     if name.len() > 0 {
                         out.push(name)
                     }
                     i += 1
                     continue
+                }
+                if script_first && token.len() > 2 &&
+                    token.byte(1) != 45 {
+                    // Short cluster carrying the script:
+                    // grep -nex PATTERN, sed -ne SCRIPT,
+                    // grep -nf PATFILE. Boolean letters may
+                    // precede e/f; an arg-taking letter first
+                    // (grep -A2, awk -v, sed -l) means the
+                    // rest is that flag's argument instead.
+                    let cluster_script = false
+                    let cluster_file = ""
+                    let cluster_next = false
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 101 || c == 102 {
+                            cluster_script = true
+                            if j + 1 < token.len() {
+                                if c == 102 {
+                                    cluster_file =
+                                        token[j + 1..token.len()].clone()
+                                }
+                            } else {
+                                cluster_next = true
+                                if c == 102 {
+                                    let next_opt =
+                                        seg.tokens.get_cloned(i + 1)
+                                    if next_opt is .Some(script_file) {
+                                        cluster_file = script_file
+                                    }
+                                }
+                            }
+                            break
+                        }
+                        if c == 65 || c == 66 || c == 67 ||
+                            c == 68 || c == 100 || c == 109 ||
+                            c == 118 || c == 70 || c == 76 ||
+                            c == 108 {
+                            break
+                        }
+                        j += 1
+                    }
+                    if cluster_script {
+                        script_supplied = true
+                        if cluster_file.len() > 0 {
+                            let name = self_truncation_name(
+                                cluster_file, true)
+                            if name.len() > 0 {
+                                out.push(name)
+                            }
+                        }
+                        i += if cluster_next { 2 } else { 1 }
+                        continue
+                    }
                 }
                 if input_flag_takes_arg(program, token) {
                     i += 2
@@ -1331,7 +1490,7 @@ fn plain_input_files(raw_seg: Segment) -> Vec<str> {
                 (first_plain_only && plain_seen == 1) ||
                 (script_first && (script_supplied || plain_seen > 1))
             if is_input {
-                let name = self_truncation_name(token)
+                let name = self_truncation_name(token, true)
                 if name.len() > 0 {
                     out.push(name)
                 }
@@ -1415,6 +1574,47 @@ fn self_truncation_decision(segments: Vec<Segment>) -> Decision {
         i += 1
     }
     allow()
+}
+
+// git worktree remove, matched on the subcommand position:
+// global options (-C dir, -c k=v, --git-dir=...) are skipped,
+// so git log -- worktree remove and git worktree add remove
+// main do not ask, while git -C repo worktree remove wt does.
+fn git_worktree_remove(seg: Segment) -> bool {
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return false
+    }
+    let i = pidx + 1
+    let stage: u64 = 0
+    while (i < seg.tokens.len()) {
+        let token_opt = seg.tokens.get_view(i)
+        if token_opt is .Some(token) {
+            if stage == 0 && token.len() > 1 &&
+                token.byte(0) == 45 {
+                if token == "-C" || token == "-c" ||
+                    token == "--git-dir" || token == "--work-tree" ||
+                    token == "--namespace" || token == "--exec-path" ||
+                    token == "--config-env" {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            if stage == 0 {
+                if token != "worktree" {
+                    return false
+                }
+                stage = 1
+                i += 1
+                continue
+            }
+            return token == "remove"
+        }
+        i += 1
+    }
+    false
 }
 
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
@@ -1823,7 +2023,7 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
         (seg_has(seg, "delete-bucket") || seg_has(seg, "delete-objects")) {
         return ask("destructive", "bloodwall: this aws s3api call deletes a bucket or a batch of objects. Confirm before running.")
     }
-    if program == "git" && seg_has(seg, "worktree") && seg_has(seg, "remove") {
+    if program == "git" && git_worktree_remove(seg) {
         // Even without --force, removing a worktree deletes
         // its ignored files (checkpoints, local data) that
         // git status calls clean; that loss is silent.

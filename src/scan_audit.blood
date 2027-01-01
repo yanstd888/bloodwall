@@ -180,6 +180,153 @@ fn url_host(url: str) -> str {
     rest[0..end].clone()
 }
 
+// Docker run consumes options before IMAGE; tokens after IMAGE
+// belong to the container and cannot pin the image.
+fn docker_run_unpinned(args: Vec<bloodwall.install.Value>, start: u64) -> bool {
+    let i = start
+    while (i < args.len()) {
+        let item = args.get_view(i)
+        if item is .Some(v) && v.kind == "string" && v.text.starts_with("-") {
+            let flag = " ${v.text} "
+            let valued = " -c -H -l --config --context --host --log-level --tlscacert --tlscert --tlskey "
+            i += if valued.contains(flag) { 2 } else { 1 }
+        } else {
+            break
+        }
+    }
+    let command = args.get_view(i)
+    if command is .Some(v) && v.kind == "string" && v.text == "container" {
+        i += 1
+    }
+    let verb = args.get_view(i)
+    if verb is .Some(arg) && arg.kind == "string" && arg.text == "run" {
+        i += 1
+        while (i < args.len()) {
+            let item = args.get_view(i)
+            if item is .Some(value) && value.kind == "string" {
+                let token = value.text
+                if token == "--" {
+                    let image = args.get_view(i + 1)
+                    return image is .Some(v) && v.kind == "string" && v.text.contains("@sha256:") == false
+                }
+                if token.starts_with("-") == false {
+                    return token.contains("@sha256:") == false
+                }
+                // Options with separate values. Attached values,
+                // boolean flags and combined short flags use one token.
+                let opts0 = " -a -c -e -h -l -m -p -u -v -w --add-host --annotation --attach --blkio-weight --blkio-weight-device "
+                let opts1 = " --cap-add --cap-drop --cgroup-parent --cgroupns --cidfile --cpu-count --cpu-percent --cpu-period "
+                let opts2 = " --cpu-quota --cpu-rt-period --cpu-rt-runtime --cpu-shares --cpus --cpuset-cpus --cpuset-mems "
+                let opts3 = " --detach-keys --device --device-cgroup-rule --device-read-bps --device-read-iops --device-write-bps "
+                let opts4 = " --device-write-iops --dns --dns-option --dns-search --domainname --entrypoint --env --env-file "
+                let opts5 = " --expose --gpus --group-add --health-cmd --health-interval --health-retries --health-start-interval "
+                let opts6 = " --health-start-period --health-timeout --hostname --ip --ip6 --ipc --isolation --label --label-file "
+                let opts7 = " --link --link-local-ip --log-driver --log-opt --mac-address --memory --memory-reservation "
+                let opts8 = " --memory-swap --memory-swappiness --mount --name --net --net-alias --network --network-alias "
+                let opts9 = " --oom-score-adj --pid --pids-limit --platform --publish --pull --restart --runtime --security-opt "
+                let opts10 = " --shm-size --stop-signal --stop-timeout --storage-opt --sysctl --tmpfs --ulimit --user --userns "
+                let opts11 = " --uts --volume --volume-driver --volumes-from --workdir "
+                let flag = " ${token} "
+                let takes_value = opts0.contains(flag) ||
+                    opts1.contains(flag) ||
+                    opts2.contains(flag) ||
+                    opts3.contains(flag) ||
+                    opts4.contains(flag) ||
+                    opts5.contains(flag) ||
+                    opts6.contains(flag) ||
+                    opts7.contains(flag) ||
+                    opts8.contains(flag) ||
+                    opts9.contains(flag) ||
+                    opts10.contains(flag) ||
+                    opts11.contains(flag)
+                i += if takes_value { 2 } else { 1 }
+            } else {
+                break
+            }
+        }
+    }
+    false
+}
+
+fn docker_command(command: str) -> bool {
+    let base = blood_base(command)
+    base == "docker" || base == "docker.exe"
+}
+
+// JSONC allows an optional comma before a closing brace or bracket.
+fn strip_json_trailing_commas(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_string = false
+    let i: u64 = 0
+    while (i < text.len()) {
+        let b = text.byte(i)
+        if in_string && b == 92 && i + 1 < text.len() {
+            out.push_byte(b)
+            out.push_byte(text.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == 34 {
+            in_string = in_string == false
+        }
+        if in_string == false && b == 44 {
+            let next = skip_ws(text, i + 1)
+            if next < text.len() && (text.byte(next) == 125 || text.byte(next) == 93) {
+                i += 1
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let result = try out.to_str()
+    if result is .Ok(clean) {
+        return clean
+    }
+    text.clone()
+}
+
+fn mcp_docker_unpinned(text: str) -> bool {
+    let clean = bloodwall.guard2.strip_blood_comments(text)
+    let parsed = bloodwall.install.parse_json(strip_json_trailing_commas(clean))
+    if parsed is .Some(root) {
+        let maps: Vec<str> = ["mcpServers", "mcp"]
+        let i: u64 = 0
+        while (i < maps.len()) {
+            let key = maps.get_view(i)
+            if key is .Some(name) {
+                let group = bloodwall.install.obj_get(root, name.to_owned())
+                if group is .Some(servers) {
+                    let j: u64 = 0
+                    while (j < servers.pairs.len()) {
+                        let pair = servers.pairs.get_view(j)
+                        if pair is .Some(server) {
+                            let command = bloodwall.install.obj_get(server.value, "command")
+                            if command is .Some(cmd) {
+                                if cmd.kind == "string" && docker_command(cmd.text) {
+                                    let args = bloodwall.install.obj_get(server.value, "args")
+                                    if args is .Some(a) && docker_run_unpinned(a.items, 0) {
+                                        return true
+                                    }
+                                } else if cmd.kind == "array" {
+                                    let first = cmd.items.get_view(0)
+                                    if first is .Some(v) && v.kind == "string" &&
+                                        docker_command(v.text) && docker_run_unpinned(cmd.items, 1) {
+                                        return true
+                                    }
+                                }
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    false
+}
+
 pub fn assess_instruction(source: str, raw_text: str) -> Vec<Finding> {
     let findings: Vec<Finding> = []
     if is_instruction_file(source) == false {
@@ -258,8 +405,7 @@ pub fn assess_instruction(source: str, raw_text: str) -> Vec<Finding> {
             findings.push(finding(MEDIUM, "instruction-mcp-mutable-tag", source,
                 "heuristic: MCP launch uses a mutable @latest/:latest tag; the pinned config can run different code tomorrow, pin an exact version or image digest"))
         }
-        if has(nospace, "\"docker\"") && has(low, "run") &&
-            has(low, "@sha256:") == false {
+        if mcp_docker_unpinned(raw_text) {
             findings.push(finding(LOW, "instruction-mcp-docker-no-digest", source,
                 "heuristic: MCP server runs a Docker image without an @sha256: digest; pin the digest so the reviewed image is the one that runs"))
         }
@@ -284,8 +430,15 @@ pub fn assess_instruction(source: str, raw_text: str) -> Vec<Finding> {
 fn count_occurrences(haystack: str, needle: str) -> u64 {
     let count: u64 = 0
     let i: u64 = 0
+    if needle.len() == 0 {
+        return 0
+    }
     while (i + needle.len() <= haystack.len()) {
-        if haystack[i..i + needle.len()] == needle {
+        let j: u64 = 0
+        while (j < needle.len() && haystack.byte(i + j) == needle.byte(j)) {
+            j += 1
+        }
+        if j == needle.len() {
             count += 1
             i += needle.len()
         } else {
@@ -305,7 +458,7 @@ pub fn false_green_relevant(source: str, text: str) -> bool {
     }
     if path.contains("/tests/") || path.starts_with("tests/") ||
         path.contains("/test/") || path.contains("/__tests__/") ||
-        path.contains("/spec/") || path.contains("/testdata/") {
+        path.contains("/spec/") || path.starts_with("testdata/") || path.contains("/testdata/") {
         return true
     }
     base.starts_with("test_") || base.starts_with("test-") ||
@@ -355,7 +508,7 @@ fn tautology_line(line_low: str) -> bool {
         i += 1
     }
     // assert <ident> == <same ident> / assert len(x) >= 0
-    if line_low.contains("assert") && line_low.contains(">= 0") {
+    if line_low.contains("assert") && line_low.contains("len(") && line_low.contains(">= 0") {
         return true
     }
     if line_low.contains("assert") && line_low.contains("==") &&
@@ -387,7 +540,7 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
     let base = blood_base(source)
     let low = lower(text)
     let helper = base.starts_with("conftest.") ||
-        path.contains("/testdata/") || path.contains("fixture") ||
+        path.starts_with("testdata/") || path.contains("/testdata/") || path.contains("fixture") ||
         path.contains("/harness/") ||
         base.contains("helper") || base.starts_with("setup")
     let markers = has_test_marker(low)
@@ -503,9 +656,9 @@ pub fn assess_false_green(source: str, text: str) -> Vec<Finding> {
         }
         i += 1
     }
-    if emitted >= 20 {
-        findings.push(finding(LOW, "false-green-truncated", source,
-            "heuristic: per-file finding cap reached; more weakening patterns may exist in this file"))
+    if i < lines.len() {
+        findings.push(finding(MEDIUM, "false-green-truncated", source,
+            "heuristic: per-file finding cap reached before end of file; audit incomplete"))
     }
     findings
 }
@@ -554,11 +707,96 @@ fn injection_needle(line_low: str) -> bool {
         line_low.contains("github.event.head_commit.message")
 }
 
+fn dangerous_event(name: str) -> bool {
+    let token = name.trim()
+    token == "pull_request_target" || token == "workflow_run" ||
+        token == "'pull_request_target'" || token == "'workflow_run'" ||
+        token == "\"pull_request_target\"" || token == "\"workflow_run\""
+}
+
+fn yaml_event_text(value: str) -> str {
+    let comment = try value.find("#")
+    if comment is .Ok(at) {
+        return value[0..at].trim()
+    }
+    value.trim()
+}
+
+fn flow_dangerous_event(list: str) -> bool {
+    let events = list.split(",")
+    let i: u64 = 0
+    while (i < events.len()) {
+        let event = events.get_view(i)
+        if event is .Some(name) && dangerous_event(name.to_owned()) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+// Only keys at the first level of the flow mapping name events.
+fn flow_event_mapping(line: str, initial_depth: u64, initial_quote: u8,
+    initial_key: bool) -> (u64, u8, bool, bool) {
+    let depth = initial_depth
+    let quote = initial_quote
+    let at_key = initial_key
+    let found = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while (i < line.len() && depth > 0) {
+        let b = line.byte(i)
+        if quote != 0 {
+            if quote == 34 && b == 92 && i + 1 < line.len() {
+                i += 2
+                continue
+            }
+            if b == quote {
+                quote = 0
+            }
+        } else if b == 34 || b == 39 {
+            quote = b
+        } else if b == 35 && (i == 0 || line.byte(i - 1) == 32 || line.byte(i - 1) == 9) {
+            break
+        } else if b == 123 || b == 91 {
+            depth += 1
+        } else if b == 125 || b == 93 {
+            depth -= 1
+        } else if depth == 1 && b == 44 {
+            at_key = true
+            start = i + 1
+        } else if depth == 1 && b == 58 && at_key {
+            if dangerous_event(line[start..i].clone()) {
+                found = true
+            }
+            at_key = false
+        }
+        i += 1
+    }
+    (depth, quote, at_key, found)
+}
+
+fn ci_on_value(line: str) -> Option<str> {
+    let colon = try line.find(":")
+    if colon is .Ok(at) {
+        let key = line[0..at].trim()
+        if key == "on" || key == "'on'" || key == "\"on\"" {
+            return .Some(line[at + 1..line.len()].trim())
+        }
+    }
+    .None
+}
+
 pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
     let findings: Vec<Finding> = []
     let low = lower(text)
     let lines = text.lines()
     let dangerous_trigger = false
+    let in_events = false
+    let in_flow_events = false
+    let map_depth: u64 = 0
+    let map_quote: u8 = 0
+    let map_key = true
     let checkout_pr = false
     let checkout_line: u64 = 0
     let in_run = false
@@ -572,13 +810,65 @@ pub fn assess_ci(source: str, text: str) -> Vec<Finding> {
             let trimmed = lower(line.trim())
             let line_no = i + 1
             if trimmed.len() > 0 && is_comment_line(trimmed) == false {
-                if trimmed.starts_with("pull_request_target") ||
-                    trimmed.starts_with("- pull_request_target") ||
-                    trimmed.starts_with("workflow_run") ||
-                    trimmed.starts_with("- workflow_run") ||
-                    trimmed.contains("on: [pull_request_target") ||
-                    trimmed.contains("on: [workflow_run") {
-                    dangerous_trigger = true
+                let indent = indent_of(line)
+                let on: Option<str> = if indent == 0 { ci_on_value(trimmed) } else { .None }
+                if map_depth > 0 {
+                    let (depth, quote, key, found) = flow_event_mapping(trimmed, map_depth, map_quote, map_key)
+                    map_depth = depth
+                    map_quote = quote
+                    map_key = key
+                    if found {
+                        dangerous_trigger = true
+                    }
+                } else if in_flow_events {
+                    let value = yaml_event_text(trimmed)
+                    let closing = try value.find("]")
+                    if closing is .Ok(end) {
+                        in_flow_events = false
+                        if flow_dangerous_event(value[0..end].clone()) {
+                            dangerous_trigger = true
+                        }
+                    } else if flow_dangerous_event(value) {
+                        dangerous_trigger = true
+                    }
+                } else if on is .Some(raw_value) {
+                    let value = yaml_event_text(raw_value)
+                    in_events = value.len() == 0
+                    if raw_value.starts_with("{") {
+                        let (depth, quote, key, found) = flow_event_mapping(
+                            raw_value[1..raw_value.len()].clone(), 1, 0, true)
+                        map_depth = depth
+                        map_quote = quote
+                        map_key = key
+                        if found {
+                            dangerous_trigger = true
+                        }
+                    } else if value.starts_with("[") {
+                        let closing = try value.find("]")
+                        if closing is .Ok(end) {
+                            if flow_dangerous_event(value[1..end].clone()) {
+                                dangerous_trigger = true
+                            }
+                        } else {
+                            in_flow_events = true
+                            if flow_dangerous_event(value[1..value.len()].clone()) {
+                                dangerous_trigger = true
+                            }
+                        }
+                    } else if dangerous_event(value) {
+                        dangerous_trigger = true
+                    }
+                } else if in_events && trimmed.starts_with("- ") {
+                    if dangerous_event(yaml_event_text(trimmed[2..trimmed.len()].clone())) {
+                        dangerous_trigger = true
+                    }
+                } else if indent == 0 {
+                    in_events = false
+                } else if in_events {
+                    let colon = try trimmed.find(":")
+                    if colon is .Ok(at) && dangerous_event(trimmed[0..at].clone()) {
+                        dangerous_trigger = true
+                    }
                 }
                 if trimmed.contains("gh pr checkout") ||
                     trimmed.starts_with("ref:") &&
@@ -790,14 +1080,16 @@ fn blood_version_at(text: str, start: u64) -> str {
     text[version_start..i].clone()
 }
 
-// First x.y.z within a short window after needle on the line,
-// so BLOOD_VERSION: "0.0.29" and blood toolchain install
-// 0.0.29 resolve, while an unrelated number later in the
-// line does not.
-fn blood_version_after(line_low: str, needle: str) -> str {
+// Every x.y.z within a window after needle on the line, so
+// BLOOD_VERSION: "0.0.29" and blood toolchain install 0.0.29
+// resolve, and a matrix list ["0.0.30", "0.0.29"] reports the
+// later mismatch too instead of hiding behind the first match.
+fn blood_versions_after(line_low: str, needle: str,
+    window: u64) -> Vec<str> {
+    let versions: Vec<str> = []
     let at = try line_low.find(needle)
     if at is .Ok(pos) {
-        let limit = pos + needle.len() + 32
+        let limit = pos + needle.len() + window
         if limit > line_low.len() {
             limit = line_low.len()
         }
@@ -809,16 +1101,45 @@ fn blood_version_after(line_low: str, needle: str) -> str {
                  bloodwall.redact.is_digit(line_low.byte(i + 1))) {
                 let version = blood_version_at(line_low, i)
                 if version.len() > 0 {
-                    return version
+                    let version_len = version.len()
+                    versions.push(version)
+                    i += version_len
+                    continue
                 }
-            }
-            if b == 35 {
-                break
             }
             i += 1
         }
     }
-    ""
+    versions
+}
+
+// Drop an unquoted YAML inline comment (a # at line start or
+// after blank space, outside quotes) so a stale comment naming
+// an old asset is not read as a build input. A # inside a
+// quoted value is data and stays.
+fn strip_yaml_inline_comment(line: str) -> str {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while (i < line.len()) {
+        let b = line.byte(i)
+        if quote != 0 {
+            if quote == 34 && b == 92 && i + 1 < line.len() {
+                i += 2
+                continue
+            }
+            if b == quote {
+                quote = 0
+            }
+        } else if b == 34 || b == 39 {
+            quote = b
+        } else if b == 35 &&
+            (i == 0 || line.byte(i - 1) == 32 ||
+             line.byte(i - 1) == 9) {
+            return line[0..i].clone()
+        }
+        i += 1
+    }
+    line.clone()
 }
 
 pub fn assess_ci_toolchain(source: str, text: str,
@@ -834,29 +1155,36 @@ pub fn assess_ci_toolchain(source: str, text: str,
     while (i < lines.len()) {
         let raw = lines.get_view(i)
         if raw is .Some(line_raw) {
-            let line_low = lower(line_raw.to_owned())
+            let line_low = strip_yaml_inline_comment(lower(line_raw.to_owned()))
             let trimmed = line_low.trim()
             if trimmed.len() > 0 && is_comment_line(trimmed) == false {
                 let versions: Vec<str> = []
-                let assigned = blood_version_after(line_low,
-                    "blood_version")
-                if assigned.len() > 0 {
-                    versions.push(assigned)
-                }
-                let assigned_dash = blood_version_after(line_low,
-                    "blood-version")
-                if assigned_dash.len() > 0 {
-                    versions.push(assigned_dash)
-                }
-                let download = blood_version_after(line_low,
-                    "blood/releases/download/")
-                if download.len() > 0 {
-                    versions.push(download)
-                }
-                let installed = blood_version_after(line_low,
-                    "blood toolchain install")
-                if installed.len() > 0 {
-                    versions.push(installed)
+                // Assignment values run to end of line: a
+                // matrix list carries several versions.
+                let assigned = blood_versions_after(line_low,
+                    "blood_version", line_low.len())
+                let assigned_dash = blood_versions_after(line_low,
+                    "blood-version", line_low.len())
+                let download = blood_versions_after(line_low,
+                    "blood/releases/download/", 32)
+                let installed = blood_versions_after(line_low,
+                    "blood toolchain install", 32)
+                let groups: Vec<Vec<str>> = [assigned, assigned_dash,
+                    download, installed]
+                let g: u64 = 0
+                while (g < groups.len()) {
+                    let group_opt = groups.get_cloned(g)
+                    if group_opt is .Some(group) {
+                        let gi: u64 = 0
+                        while (gi < group.len()) {
+                            let item = group.get_cloned(gi)
+                            if item is .Some(version) {
+                                versions.push(version)
+                            }
+                            gi += 1
+                        }
+                    }
+                    g += 1
                 }
                 // blood-<version>-<platform> asset names,
                 // every occurrence on the line.
@@ -940,14 +1268,47 @@ test "scan audit false-green" {
     assert claimed.len() == 0
     let todo = assess_false_green("tests/a.test.js",
         "test.todo('later')\ntest('b', () => { expect(f()).toBe(1) })\n")
+    assert false_green_relevant("testdata/plain.js", "")
+    assert assess_false_green("testdata/plain.js", "test.skip('fixture')\n").len() == 0
     assert todo.len() == 1
     assert todo.get_view(0) is .Some(f) && f.severity == LOW
+    assert assess_false_green("tests/test_balance.py", "def test_balance():\n    assert balance >= 0\n").len() == 0
+    assert assess_false_green("tests/test_len.py", "def test_len():\n    assert len(items) >= 0\n").len() == 1
+    let crowded = "test('check', () => { expect(f()).toBe(1) })\n"
+    let i: u64 = 0
+    while (i < 20) {
+        crowded = "${crowded}test.todo('later')\n"
+        i += 1
+    }
+    let incomplete = assess_false_green("tests/x.test.js",
+        "${crowded}process.exit(0)\n")
+    assert incomplete.get_view(20) is .Some(f) && f.severity == MEDIUM
 }
 
 test "scan audit ci" {
     let danger = assess_ci(".github/workflows/x.yml",
         "on:\n  pull_request_target:\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: $${{ github.event.pull_request.head.sha }}\n")
     assert danger.len() == 2
+    let checkout = "\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n        with:\n          ref: $${{ github.event.pull_request.head.sha }}\n"
+    let scalar = assess_ci("x.yml", "on: pull_request_target${checkout}")
+    assert scalar.get_view(0) is .Some(f) && f.severity == HIGH
+    let spaced = assess_ci("x.yml", "on : pull_request_target${checkout}")
+    assert spaced.get_view(0) is .Some(f) && f.severity == HIGH
+    let mapped = assess_ci("x.yml", "on: {pull_request_target: {}}${checkout}")
+    assert mapped.get_view(0) is .Some(f) && f.severity == HIGH
+    let multiline_map = assess_ci("x.yml",
+        "'on' : {\n  push: {branches: [main, dev]},\n  \"workflow_run\": {}, # comment\n}${checkout}")
+    assert multiline_map.get_view(0) is .Some(f) && f.severity == HIGH
+    assert assess_ci("x.yml",
+        "on: {push: {branches: ['workflow_run: {}', main]}}${checkout}env:\n  workflow_run: false\n").len() == 0
+    let flow = assess_ci("x.yml", "on: [push, 'pull_request_target'] # event list${checkout}")
+    assert flow.get_view(0) is .Some(f) && f.severity == HIGH
+    let multiline = assess_ci("x.yml",
+        "on: [push, # list continues\n  workflow_run\n]${checkout}")
+    assert multiline.get_view(0) is .Some(f) && f.severity == HIGH
+    assert assess_ci("x.yml",
+        "on: [\n  push # workflow_run\n]${checkout}env:\n  NOTE: pull_request_target\n").len() == 0
+    assert assess_ci("x.yml", "on: [push, pull_request_target_extra] # workflow_run${checkout}env:\n  NOTE: pull_request_target\n").len() == 0
     let inject = assess_ci(".github/workflows/x.yml",
         "on: pull_request\njobs:\n  b:\n    steps:\n      - run: echo \"$${{ github.event.issue.title }}\"\n")
     assert inject.len() == 1
@@ -995,6 +1356,20 @@ test "scan audit instruction integrity" {
     let pinned = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"fs\": {\"command\": \"docker\", \"args\": [\"run\", \"mcp/fs@sha256:abc\", \"/work/repo\"]}}}\n")
     assert pinned.len() == 0
+    let mixed = assess_instruction(".mcp.json",
+        "{\"mcpServers\":{\"p\":{\"command\":\"docker\",\"args\":[\"run\",\"p@sha256:abc\"]},\"u\":{\"command\":\"/usr/bin/docker\",\"args\":[\"--context\",\"local\",\"container\",\"run\",\"--env\",\"KEY=other@sha256:abc\",\"u:v1\",\"other@sha256:abc\"]}}}")
+    assert mixed.get_view(0) is .Some(f) && f.kind == "instruction-mcp-docker-no-digest"
+    let unrelated = assess_instruction(".mcp.json",
+        "{\"mcpServers\":{\"docker\":{\"command\":\"node\",\"args\":[\"run\"]}}}")
+    assert unrelated.len() == 0
+    let jsonc = assess_instruction("opencode.jsonc",
+        "{/* local server */\"mcp\":{\"u\":{\"type\":\"local\",\"command\":[\"docker\",\"run\",\"--rm\",\"u:v1\"]}}}")
+    assert jsonc.get_view(0) is .Some(f) && f.kind == "instruction-mcp-docker-no-digest"
+    let trailing = assess_instruction("opencode.jsonc",
+        "{\"mcp\":{\"u\":{\"type\":\"local\",\"command\":[\"docker\",\"run\",\"u:v1\",\"\\\",]\", /* end */ ],},},}")
+    assert trailing.get_view(0) is .Some(f) && f.kind == "instruction-mcp-docker-no-digest"
+    assert strip_json_trailing_commas("[\"\\\",]\", \",}\",]") == "[\"\\\",]\", \",}\"]"
+    assert assess_instruction(".mcp.json", "{\"mcpServers\":{\"文件\":{\"command\":\"srv\"}}}").len() == 0
     let pile = assess_instruction(".mcp.json",
         "{\"mcpServers\": {\"x\": {\"command\": \"srv\", \"env\": {\"A_TOKEN\": \"1\", \"B_KEY\": \"2\", \"C_SECRET\": \"3\", \"D_PASSWORD\": \"4\"}}}}\n")
     assert pile.len() == 1
@@ -1035,4 +1410,18 @@ test "scan audit ci toolchain mismatch" {
     assert assess_ci_toolchain(".github/workflows/ci.yml",
         "env:\n  NODE_VERSION: \"22.1.0\"\n  BLOODWALL_VERSION: \"0.3.5\"\n",
         "0.0.30").len() == 0
+    // A later matrix entry must not hide behind a matching
+    // first entry.
+    let matrix = assess_ci_toolchain(".github/workflows/ci.yml",
+        "jobs:\n  b:\n    strategy:\n      matrix:\n        blood-version: [\"0.0.30\", \"0.0.29\"]\n    steps:\n      - run: blood toolchain install $${{ matrix.blood-version }}\n",
+        "0.0.30")
+    assert matrix.len() == 1
+    // A stale inline comment is not a build input; a quoted #
+    // is data, not a comment start.
+    assert assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.30\" # previously blood-0.0.29-linux-x86_64.tar.gz\n",
+        "0.0.30").len() == 0
+    assert assess_ci_toolchain(".github/workflows/ci.yml",
+        "env:\n  BLOOD_VERSION: \"0.0.29 # pinned\"\n",
+        "0.0.30").len() == 1
 }

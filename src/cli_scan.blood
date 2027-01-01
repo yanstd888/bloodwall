@@ -156,6 +156,34 @@ pub fn ancestor_package_dirs_bounded(path: str,
     out
 }
 
+// Explicit files are bounded by their parent. A supplied
+// directory can widen that bound, even if its walk did not
+// produce this candidate (for example, at the depth limit).
+fn audit_package_dirs(path: str, roots: Vec<str>,
+    exclusive: Vec<str>) -> Vec<str> {
+    let bound = parent_dir_of(path)
+    let i: u64 = 0
+    while (i < roots.len()) {
+        let root_opt = roots.get_view(i)
+        if root_opt is .Some(root) {
+            if root.len() < bound.len() &&
+                (root == "/" || bound.starts_with("${root}/")) {
+                bound = root.to_owned()
+            }
+        }
+        i += 1
+    }
+    let dirs = ancestor_package_dirs_bounded(path, bound)
+    if contains_str(exclusive, bound) && dirs.len() > 0 &&
+        dirs.get_view(dirs.len() - 1) is .Some(last) && last == bound {
+        let dropped = try dirs.pop()
+        if dropped is .Err(_) {
+            return []
+        }
+    }
+    dirs
+}
+
 fn parent_dir_of(path: str) -> str {
     let i = path.len()
     while (i > 0) {
@@ -965,7 +993,8 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
         }
     }
     let candidates: Vec<str> = []
-    let candidate_roots: Vec<str> = []
+    let audit_roots: Vec<str> = []
+    let exclusive_roots: Vec<str> = []
     let skipped: u64 = 0
     let r: u64 = 0
     while (r < roots.len()) {
@@ -983,13 +1012,15 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
                 }
                 let (grown, skipped_here) = collect_audit_files(dir, 0, max_depth, mode, move candidates)
                 candidates = grown
-                while (candidate_roots.len() < candidates.len()) {
-                    candidate_roots.push(dir.clone())
+                let resolved = canonical_pin_path(dir)
+                audit_roots.push(resolved.clone())
+                if dir == "." || resolved == "/" {
+                    exclusive_roots.push(resolved.clone())
                 }
                 skipped += skipped_here
             } else if state.read_lossy(root.to_owned()) is .Some(_) {
                 candidates.push(root.to_owned())
-                candidate_roots.push(parent_dir_of(root.to_owned()))
+
             } else {
                 return error_exit("scan", "scan: cannot read '${root}' for --${mode}", json_out)
             }
@@ -999,27 +1030,27 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
     let scanned: Vec<str> = []
     let findings: Vec<scan.Finding> = []
     let notes: Vec<str> = []
+    let scanned_ids: Vec<str> = []
     let unclaimed: u64 = 0
     let c: u64 = 0
     while (c < candidates.len()) {
         let cand_opt = candidates.get_view(c)
         if cand_opt is .Some(path) {
-            if contains_str(scanned, path.to_owned()) == false {
+            let scan_id = scanned_abs_path(path.to_owned())
+            if contains_str(scanned_ids, scan_id) == false {
                 let read = state.read_lossy(path.to_owned())
                 if read is .Some(lossy) {
                     let relevant = mode == "ci" ||
                         scan.false_green_relevant(path.to_owned(), lossy.text)
                     if relevant {
                         scanned.push(path.to_owned())
+                        scanned_ids.push(scan_id.clone())
                         let file_findings = if mode == "ci" {
                             scan.assess_ci(path.to_owned(), lossy.text)
                         } else {
                             scan.assess_false_green(path.to_owned(), lossy.text)
                         }
                         if mode == "ci" {
-                            // Grounding: workflow Blood version
-                            // references vs the sibling
-                            // package.blood toolchain pin.
                             let pin = ci_toolchain_pin(path.to_owned())
                             if pin.len() > 0 {
                                 let mismatch =
@@ -1050,12 +1081,7 @@ fn run_audit_scan(parsed: ScanArgs, mode: str) -> u8 needs { std.sys.Stdio, std.
                                 let claimed_by_sibling = false
                                 if finding.kind ==
                                     "false-green-unclaimed-blood-tests" {
-                                    let scan_root = ""
-                                    let root_opt2 = candidate_roots.get_view(c)
-                                    if root_opt2 is .Some(sr) {
-                                        scan_root = sr.to_owned()
-                                    }
-                                    let dirs = ancestor_package_dirs_bounded(path.to_owned(), scan_root)
+                                    let dirs = audit_package_dirs(scan_id, audit_roots, exclusive_roots)
                                     let di: u64 = 0
                                     while (di < dirs.len() &&
                                         claimed_by_sibling == false) {
@@ -1251,13 +1277,13 @@ fn has_skill_md(dir: str) -> bool needs { std.sys.Fs } {
 }
 
 fn discover_bundles(root: str, explicit: bool, depth: u64,
-    mut out: Vec<str>) needs { std.sys.Fs } {
-    let before = out.len()
+    mut out: Vec<str>) -> bool needs { std.sys.Fs } {
+    let found = false
     if has_skill_md(root) {
         if contains_str(out, root) == false {
             out.push(root.clone())
         }
-        return
+        return true
     }
     if depth < 2 {
         let listing: Option<Vec<std.sys.DirEntry>> =
@@ -1271,8 +1297,9 @@ fn discover_bundles(root: str, explicit: bool, depth: u64,
                         e.name != "node_modules" {
                         let child = "${root}/${e.name}"
                         if is_dir(child) {
-                            discover_bundles(child, false, depth + 1,
-                                mut out)
+                            if discover_bundles(child, false, depth + 1, mut out) {
+                                found = true
+                            }
                         }
                     }
                 }
@@ -1280,9 +1307,11 @@ fn discover_bundles(root: str, explicit: bool, depth: u64,
             }
         }
     }
-    if out.len() == before && explicit && depth == 0 {
+    if found == false && explicit && depth == 0 &&
+        contains_str(out, root) == false {
         out.push(root.clone())
     }
+    found
 }
 
 // Skill-bundle audit: SKILL.md + every script in the bundle,
@@ -1732,4 +1761,3 @@ fn run_consumer_scan(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Fs }
     }
     error_exit("scan", "scan: could not write output", false)
 }
-

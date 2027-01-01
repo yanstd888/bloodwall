@@ -85,7 +85,7 @@ test "reaudit3 command absolutize config weakening backup name" {
     // config weakening is a doctor problem; comments are not
     assert config_problems("[loop]\nmax_identical_calls = 0\n").len() == 1
     assert config_problems("[budget]\nwarn_at_percent = 250\n").len() == 1
-    assert config_problems("allow_paths = [\"*\", \"/**\", \"~/*\"]\n").len() == 0
+    assert config_problems("allow_paths = [\"*\", \"/**\", \"~/*\"]\n").len() == 1
     assert config_problems("allow_paths = [\"/\"]\n").len() == 1
     assert config_problems("allow_paths = [\"~\"]\n").len() == 1
     assert config_problems("allow_paths = [\".env.local\", \"fixtures/\"]\n").len() == 0

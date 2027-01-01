@@ -53,13 +53,16 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
         }
         si += 1
     }
+    // Early asks are deferred into ask_decision, not returned:
+    // a self-truncation deny later in the same command must
+    // still win over an ask (CodeRabbit PR46).
+    let ask_decision = allow()
     if (command.contains("<(") || command.contains(">(")) && has_download && has_shellish {
-        return ask("destructive", "bloodwall: running a downloaded script through process substitution runs unreviewed code. Confirm the source first.")
+        ask_decision = ask("destructive", "bloodwall: running a downloaded script through process substitution runs unreviewed code. Confirm the source first.")
     }
     let dl_targets = download_targets(segments)
     // 1) credential paths and code-carrying constructs per segment
-    let ask_decision = allow()
-    let prev_seg = Segment { tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
+    let prev_seg = Segment { quoted_ops: [], tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
     let prev_program = ""
     let has_prev = false
     let i: u64 = 0
@@ -216,7 +219,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
             if program == "eval" && depth < 4 {
                 if pfound == false || pidx + 1 >= seg.tokens.len() {
                     if has_download {
-                        return ask("destructive", "bloodwall: eval of a download runs unreviewed code. Confirm the source first.")
+                        if ask_decision.action == ALLOW { ask_decision = ask("destructive", "bloodwall: eval of a download runs unreviewed code. Confirm the source first.") }
                     }
                     if (command.contains("$(") || command.contains("`")) && has_benign_hook == false && ask_decision.action == ALLOW {
                         ask_decision = ask("destructive", "bloodwall: eval of a command substitution runs code that cannot be resolved here. Confirm before running.")
@@ -227,7 +230,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
                     if expanded.contains("$") {
                         let lowered_expanded = lower_str(expanded)
                         if has_download || lowered_expanded.contains("curl") || lowered_expanded.contains("wget") {
-                            return ask("destructive", "bloodwall: eval of a download runs unreviewed code. Confirm the source first.")
+                            if ask_decision.action == ALLOW { ask_decision = ask("destructive", "bloodwall: eval of a download runs unreviewed code. Confirm the source first.") }
                         }
                         let benign_hook_text = lowered_expanded.contains("ssh-agent") ||
                             lowered_expanded.contains("direnv") || lowered_expanded.contains("rbenv") ||
