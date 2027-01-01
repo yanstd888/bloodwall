@@ -1733,32 +1733,3 @@ fn run_consumer_scan(parsed: ScanArgs) -> u8 needs { std.sys.Stdio, std.sys.Fs }
     error_exit("scan", "scan: could not write output", false)
 }
 
-// Explicit files are bounded by their parent. A supplied
-// directory can widen that bound, even if its walk did not
-// produce this candidate (for example, at the depth limit).
-// Restored: cli_tests.blood calls audit_package_dirs, so dropping
-// it breaks the workspace test scope (unbound_name).
-fn audit_package_dirs(path: str, roots: Vec<str>,
-        exclusive: Vec<str>) -> Vec<str> {
-    let bound = parent_dir_of(path)
-    let i: u64 = 0
-    while (i < roots.len()) {
-        let root_opt = roots.get_view(i)
-        if root_opt is .Some(root) {
-            if root.len() < bound.len() &&
-            (root == "/" || bound.starts_with("${root}/")) {
-                bound = root.to_owned()
-            }
-        }
-        i += 1
-    }
-    let dirs = ancestor_package_dirs_bounded(path, bound)
-    if contains_str(exclusive, bound) && dirs.len() > 0 &&
-    dirs.get_view(dirs.len() - 1) is .Some(last) && last == bound {
-        let dropped = try dirs.pop()
-        if dropped is .Err(_) {
-            return []
-        }
-    }
-    dirs
-}
