@@ -200,11 +200,11 @@ jobs:
           [ "$RUNNER_OS" = "Windows" ] && BIN=dist/bloodwall.exe
           N="$("$BIN" verify | sed -n 's/.*verify: \([0-9]*\)\/.*/\1/p')"
           [ -n "$N" ] || { echo "could not parse verify count"; exit 1; }
-          grep -F "verify corpus $N cases" README.md
-          grep -F "verify $N" docs/llms.txt
+          grep -E "(^|[^0-9])verify corpus $N cases([^0-9]|$)" README.md
+          grep -E "(^|[^0-9])verify $N([^0-9]|$)" docs/llms.txt
           grep -F "'$N/$N'" tests/test_guard_tier1.sh
-          grep -F "190 package tests" README.md
-          grep -F "verify corpus 54" README.md
+          grep -E "(^|[^0-9])190 package tests([^0-9]|$)" README.md
+          grep -E "(^|[^0-9])verify corpus 54([^0-9]|$)" README.md
           echo "docs numbers ok (verify $N)"
 
       - name: Upload binary
