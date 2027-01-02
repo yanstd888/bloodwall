@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Audit-priority tier (200 tests, verify corpus 76 -> 87
+  cases): NotebookEdit `notebook_path` credential ask;
+  relative `BLOODWALL_HOME` rejected (planted repo config
+  cannot weaken policy); indirect-script guard (writing or
+  running a local script that references a credential path
+  asks, split-concatenated paths caught, julia/Rscript/tsx/
+  swift/osascript/pwsh/nu inline code and awk `getline`
+  judged, ordinary scripts and env lookups pass);
+  recursive-sweep asks (`grep -r .`, `rg --hidden .`,
+  `tar -cf out.tar .`, `zip -r .`, `cp -r .`, `git add -A`,
+  `git commit -am`; scoped subtrees pass); many-secret
+  redaction quadratic fixed (1 MiB env dump ~1.8 s ->
+  ~0.17 s p50 on the audit VM, BENCHMARK.md addendum with
+  realistic-text latency); docs numbers separated
+  (v0.3.5 binary 190/54 vs main 200/87) with a CI grep gate.
+  Unreleased, not in the v0.3.5 binary.
+
 - Secret-printing command guard (198 tests, verify corpus
   64 -> 76 cases): commands whose whole job is printing
   credential material ask first, because output lands in

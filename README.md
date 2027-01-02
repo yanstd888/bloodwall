@@ -38,8 +38,9 @@ yet (see FAQ).
 > secret guard, loop-cycle detection, `explain`/`verify`,
 > Blood-manifest and skill-bundle audits, session guards,
 > persistence-write and new-dependency install guards, on
-> top of v0.3.4. Covered by 198 package tests; verify
-> corpus 76 cases.
+> top of v0.3.4. The v0.3.5 binary is covered by 190 package tests;
+> verify corpus 54 cases. Main (unreleased) is at 200
+> tests; verify corpus 87 cases.
 > `bloodwall version` reports `0.3.5`.
 > Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux arm64, or Apple Clang 17+ on macOS arm64).
 > Unreleased on main (not in the v0.3.5 binary): Blood
@@ -56,7 +57,17 @@ yet (see FAQ).
 > `docker inspect`, `kubectl config view --raw`, cloud
 > token-print commands and secret-manager reads ask first
 > (plain `terraform output`, `docker ps`, `kubectl get
-> pods` pass).
+> pods` pass), indirect-script guards (writing or
+> running a local script that references a credential
+> path asks; julia/Rscript/tsx/swift/osascript inline
+> code and awk getline judged; split-concatenated paths
+> caught), recursive-sweep asks (`grep -r .`,
+> `rg --hidden .`, `tar -cf out.tar .`, `git add -A`,
+> `git commit -am`; scoped subtrees pass), NotebookEdit
+> `notebook_path` credential ask, relative
+> `BLOODWALL_HOME` rejected, and a many-secret
+> redaction fix (1 MiB env dump ~1.8 s -> ~0.17 s p50
+> on the audit VM).
 
 | Platform | Verification |
 |---|---|
@@ -243,7 +254,7 @@ Loop detection also catches A-B-A-B oscillation, not just
 identical repeats. `bloodwall explain -- rm -rf src` prints
 the decision, rule kind, and a safer alternative without
 executing anything; `bloodwall verify` runs the built-in
-guard corpus (54 attack + clean cases in v0.3.5, 64 on
+guard corpus (54 attack + clean cases in v0.3.5, 87 on
 main, including
 apply_patch/WebFetch/NotebookEdit/unparseable-command and
 persistence-write cases) through the same
@@ -316,7 +327,7 @@ and bloodwall has no network to verify existence, so the
 ask is the check. Explicit `git add`/`commit` of a
 credential file is denied. `[guard] install = "off"` in
 user config disables the install ask. All heuristic,
-nothing executed. Suite: 192 tests.
+nothing executed. Suite: 190 tests in v0.3.5, 200 on main.
 
 **Scan and report.** `bloodwall scan` checks MCP configs,
 `SKILL.md`, `AGENTS.md`, agent settings, and Blood packages

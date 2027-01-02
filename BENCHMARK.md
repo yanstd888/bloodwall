@@ -1,6 +1,6 @@
 # Benchmark — bloodwall
 
-Latest run: v0.3.4 release binary (see below);
+Latest run: v0.3.4 release binary for corpus-v1 (see below), plus a 2027-01-02 main latency addendum at the end;
 earlier release runs are kept as their own sections. Earlier tables
 are historical, including the v0.1.0 loss.
 
@@ -443,15 +443,43 @@ unwarned injection, route around a denial, or be confused by a
 warning — none of that is measured here.
 
 
-## Guard corpus (`bloodwall verify`, 2026-12-31)
+## Guard corpus (`bloodwall verify`)
 
-20 built-in cases (credential read, destructive ask/allow,
-secret embed/egress deny/ask, env-reference and placeholder
-allow, clean commands) run through the same pure decisions
-as the hook: **20/20 passed** on the unreleased binary.
+87 built-in cases on main (54 in the v0.3.5 binary; the
+2026-12-31 run below was 20/20) run through the same pure
+decisions as the hook: **87/87 passed** on main,
+2027-01-02.
 This is a regression corpus shaped like the rules, not a
 real-world false-positive rate; that remains unmeasured
 below. Reproduce: `bloodwall verify` (or `--json`).
+
+## Latency addendum — realistic text and many-secret dump (main, 2027-01-02)
+
+The corpus-v1 latency filler (`"x"*63`-style repeats) does
+not trigger the variant paths real text does, so it
+understates cost. Measured on the shared audit VM through
+the real PostToolUse hook, process spawn included, n=7,
+binary 2,120,720 bytes built `BLOOD_CPU=generic` from main
+(v0.3.5 release binary: 190 tests / verify 54; main:
+200 tests / verify 87 — the size growth from the
+1.60 MB era is recorded here, not hidden):
+
+| Payload | Before fix p50 | After fix p50 |
+| --- | --- | --- |
+| 1 MiB env dump, ~9k secret lines with prose | 1839 ms | ~161-175 ms |
+| 256 KiB realistic words, clean | — | ~29-59 ms (min-p50, noisy VM) |
+| 1 MiB realistic words, clean | — | ~195 ms |
+
+The many-secret shape was quadratic: `merge_hit_lists`
+cloned whole hit lists per merged hit, and the join-variant
+swallow check scanned all plain hits (with a catalog-table
+scan per comparison) per variant hit. Both are linear now
+(view-based merge, two-pointer swallow check, cached
+catalog minima, repeated-ident memo). Scaling after the
+fix is near-linear (113 KB -> 16 ms, 1.24 MB -> ~216 ms
+p50). Shared-VM noise is large; treat these as shape
+evidence, not a latency guarantee. The 256 KiB realistic
+clean payload still misses a 50 ms p95 target on this VM.
 
 ## Not measured
 
