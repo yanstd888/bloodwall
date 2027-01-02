@@ -706,7 +706,10 @@ fn normalize_lexical(path: str) -> str {
                         }
                     }
                 }
-                if popped == false && prefix.len() == 0 {
+                if popped == false &&
+                    (prefix.len() == 0 || prefix == "~/") {
+                    // ~/.. is the parent of home, not home
+                    // itself (PR48 r6 minor). /.. stays /.
                     kept.push("..")
                 }
             } else {
@@ -733,6 +736,132 @@ fn normalize_lexical(path: str) -> str {
     out
 }
 
+// Script operands keep .. components: alias/../x.py is
+// the sibling of the symlink target, not ./x.py, so
+// collapsing it lexically inspects the wrong file
+// (PR48 r6 minor). Only ./ and duplicate slashes go.
+fn normalize_keep_dotdot(path: str) -> str {
+    let prefix = ""
+    let rest = path.clone()
+    if rest.starts_with("/") {
+        prefix = "/"
+        while (rest.starts_with("/")) {
+            rest = rest[1..rest.len()].clone()
+        }
+    } else if rest == "~" || rest.starts_with("~/") {
+        prefix = "~/"
+        if rest.len() > 1 {
+            rest = rest[2..rest.len()].clone()
+        } else {
+            rest = ""
+        }
+    }
+    let parts = rest.split("/")
+    let kept: Vec<str> = []
+    let pi: u64 = 0
+    while (pi < parts.len()) {
+        let p_opt = parts.get_view(pi)
+        if p_opt is .Some(p) {
+            if p.len() > 0 && p != "." {
+                kept.push(p.to_owned())
+            }
+        }
+        pi += 1
+    }
+    let out = prefix.clone()
+    let ki: u64 = 0
+    while (ki < kept.len()) {
+        let k_opt = kept.get_view(ki)
+        if k_opt is .Some(k) {
+            if out.len() > 0 && out.ends_with("/") == false {
+                out = "${out}/"
+            }
+            out = "${out}${k}"
+        }
+        ki += 1
+    }
+    if out == "~/" {
+        return "~"
+    }
+    out
+}
+
+fn join_script_dir(dir: str, path: str) -> str {
+    if path.starts_with("/") || path.starts_with("~/") ||
+        path == "~" {
+        return normalize_keep_dotdot(path)
+    }
+    if dir.len() == 0 {
+        return normalize_keep_dotdot(path)
+    }
+    if dir.ends_with("/") {
+        return normalize_keep_dotdot("${dir}${path}")
+    }
+    normalize_keep_dotdot("${dir}/${path}")
+}
+
+// Alternate possible directories are newline-joined in
+// one string so scope save/restore stays a single value.
+// Root candidate "" encodes as "." so an empty encoding
+// unambiguously means no alternates.
+fn alt_list(encoded: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if encoded.len() == 0 {
+        return out
+    }
+    let parts = encoded.split("\n")
+    let i: u64 = 0
+    while (i < parts.len()) {
+        let p_opt = parts.get_view(i)
+        if p_opt is .Some(p) {
+            if p == "." {
+                out.push("")
+            } else {
+                out.push(p.to_owned())
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+fn encode_alts(alts: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while (i < alts.len()) {
+        let a_opt = alts.get_view(i)
+        if a_opt is .Some(a) {
+            if i > 0 {
+                out = "${out}\n"
+            }
+            if a.len() == 0 {
+                out = "${out}."
+            } else {
+                out = "${out}${a}"
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+fn push_script_candidates(mut out: Vec<str>, exec_dir: str,
+    alt_dir: str, suppressed: bool, script: str) {
+    push_unique(mut out, join_script_dir(exec_dir, script))
+    if suppressed == false {
+        let alts = alt_list(alt_dir)
+        let i: u64 = 0
+        while (i < alts.len()) {
+            let a_opt = alts.get_view(i)
+            if a_opt is .Some(a) {
+                push_unique(mut out,
+                    join_script_dir(a.to_owned(), script))
+            }
+            i += 1
+        }
+    }
+}
+
 fn join_exec_dir(dir: str, path: str) -> str {
     if path.starts_with("/") || path.starts_with("~/") ||
         path == "~" {
@@ -748,7 +877,8 @@ fn join_exec_dir(dir: str, path: str) -> str {
 }
 
 fn collect_script_paths(command: str, base_dir: str,
-    depth: u64, mut out: Vec<str>) {
+    base_alt: str, base_suppressed: bool, depth: u64,
+    mut out: Vec<str>) {
     if depth > 3 {
         return
     }
@@ -762,16 +892,19 @@ fn collect_script_paths(command: str, base_dir: str,
     // Failed-cd candidate per scope, restored with the
     // directory when a subshell returns (PR48 r5):
     // cd missing; (true); python3 x.py can run root x.py.
-    let scope_alts: Vec<str> = [""]
-    let scope_has_alt: Vec<bool> = [false]
+    let scope_alts: Vec<str> = [base_alt.clone()]
+    let scope_has_alt: Vec<bool> = [base_alt.len() > 0]
     let scope_parents: Vec<u64> = [0]
     let scope_braces: Vec<bool> = [false]
     let cur_scope: u64 = 0
     // Failed-cd candidate: cd nope || python3 x.py runs x.py
     // from the pre-cd directory, so keep it as a candidate
     // unless the join is && (next command cannot run).
-    let alt_dir = ""
-    let has_alt = false
+    // Every directory a failed cd can leave the shell in,
+    // newline-joined (PR48 r6 minor): cd missing; cd other
+    // can run from missing/other, missing, other, or root.
+    let alt_dir = base_alt.clone()
+    let has_alt = base_alt.len() > 0
     // Original-dir candidate clears only on an unbroken
     // && chain directly after a calling-shell cd (r4).
     let prev_was_cd = false
@@ -975,13 +1108,53 @@ fn collect_script_paths(command: str, base_dir: str,
                     if cd_have && cd_no_change == false &&
                         cd_arg != "-" {
                         {
-                            alt_dir = exec_dir.clone()
-                            has_alt = true
+                            let new_primary =
+                                join_exec_dir(exec_dir, cd_arg)
+                            let existing: Vec<str> =
+                                [exec_dir.clone()]
+                            let prior_alts =
+                                alt_list(alt_dir)
+                            let pai: u64 = 0
+                            while (pai < prior_alts.len()) {
+                                let pa_opt =
+                                    prior_alts.get_view(pai)
+                                if pa_opt is .Some(pa) {
+                                    existing.push(pa.to_owned())
+                                }
+                                pai += 1
+                            }
+                            let new_alts: Vec<str> = []
+                            let ei: u64 = 0
+                            while (ei < existing.len() &&
+                                new_alts.len() < 15) {
+                                let d_opt =
+                                    existing.get_view(ei)
+                                if d_opt is .Some(d) {
+                                    // cd fails: shell stays.
+                                    if d != new_primary &&
+                                        seen(new_alts,
+                                            d.to_owned()) == false {
+                                        new_alts.push(d.to_owned())
+                                    }
+                                    // cd succeeds from a
+                                    // non-primary candidate.
+                                    let landed = join_exec_dir(
+                                        d.to_owned(), cd_arg)
+                                    if landed != new_primary &&
+                                        seen(new_alts,
+                                            landed) == false &&
+                                        new_alts.len() < 15 {
+                                        new_alts.push(landed)
+                                    }
+                                }
+                                ei += 1
+                            }
+                            alt_dir = encode_alts(new_alts)
+                            has_alt = new_alts.len() > 0
                             if seg.pipe_from_prev == false {
                                 prev_was_cd = true
                             }
-                            exec_dir = join_exec_dir(exec_dir,
-                                cd_arg)
+                            exec_dir = new_primary
                             try {
                                 scope_dirs.set(cur_scope,
                                     exec_dir.clone())?
@@ -1069,14 +1242,12 @@ fn collect_script_paths(command: str, base_dir: str,
                                 if next_opt is .Some(script) {
                                     if script.contains("/") ||
                                         is_script_ext(ext_of(script.to_owned())) {
-                                        push_unique(mut out,
-                                            join_exec_dir(exec_dir,
-                                                script.to_owned()))
-                                        if has_alt && alt_suppressed == false {
-                                            push_unique(mut out,
-                                                join_exec_dir(alt_dir,
-                                                    script.to_owned()))
-                                        }
+                                        push_script_candidates(
+                                            mut out, exec_dir,
+                                            alt_dir,
+                                            alt_suppressed ||
+                                                base_suppressed,
+                                            script.to_owned())
                                     }
                                 }
                                 break
@@ -1084,14 +1255,12 @@ fn collect_script_paths(command: str, base_dir: str,
                             if tok.starts_with("-") == false {
                                 if tok.contains("/") ||
                                     is_script_ext(ext_of(tok.to_owned())) {
-                                    push_unique(mut out,
-                                        join_exec_dir(exec_dir,
-                                            tok.to_owned()))
-                                    if has_alt && alt_suppressed == false {
-                                        push_unique(mut out,
-                                            join_exec_dir(alt_dir,
-                                                tok.to_owned()))
-                                    }
+                                    push_script_candidates(
+                                        mut out, exec_dir,
+                                        alt_dir,
+                                        alt_suppressed ||
+                                            base_suppressed,
+                                        tok.to_owned())
                                 }
                                 break
                             }
@@ -1122,9 +1291,18 @@ fn collect_script_paths(command: str, base_dir: str,
                                     let code_opt =
                                         seg.tokens.get_view(j + 1)
                                     if code_opt is .Some(code) {
+                                        // Nested shell inherits
+                                        // every candidate dir
+                                        // (PR48 r6 minor):
+                                        // cd missing; bash -c
+                                        // 'python3 x.py' can run
+                                        // root x.py.
                                         collect_script_paths(
                                             code.to_owned(),
                                             exec_dir.clone(),
+                                            alt_dir.clone(),
+                                            alt_suppressed ||
+                                                base_suppressed,
                                             depth + 1, mut out)
                                     }
                                 }
@@ -1158,12 +1336,10 @@ fn collect_script_paths(command: str, base_dir: str,
                     (is_script_ext(ext_of(prog)) ||
                         prog.contains("/skills/") ||
                         prog.contains("\\skills\\")) {
-                    push_unique(mut out,
-                        join_exec_dir(exec_dir, prog))
-                    if has_alt && alt_suppressed == false {
-                        push_unique(mut out,
-                            join_exec_dir(alt_dir, prog))
-                    }
+                    push_script_candidates(mut out,
+                        exec_dir, alt_dir,
+                        alt_suppressed || base_suppressed,
+                        prog)
                 }
             }
         }
@@ -1173,7 +1349,8 @@ fn collect_script_paths(command: str, base_dir: str,
 
 pub fn bash_script_paths(command: str) -> Vec<str> {
     let out: Vec<str> = []
-    collect_script_paths(command, "", 0, mut out)
+    collect_script_paths(command, "", "", false,
+        0, mut out)
     out
 }
 
@@ -2375,6 +2552,22 @@ test "bash script paths" {
     assert bash_script_paths("cd a/b/../../c && python3 x.py").get_view(0) == .Some("c/x.py")
     assert bash_script_paths("cd sub &&\npython3 x.py").len() == 1
     assert bash_script_paths("cd sub\npython3 x.py").len() == 2
+    // PR48 r6 minors: ~/.. kept, script .. not collapsed,
+    // every failed-cd directory kept, nested bash alts.
+    assert bash_script_paths("cd ~/.. && python3 x.py").get_view(0) == .Some("~/../x.py")
+    assert bash_script_paths("cd ~/sub/.. && python3 x.py").get_view(0) == .Some("~/x.py")
+    assert bash_script_paths("python3 alias/../x.py").get_view(0) == .Some("alias/../x.py")
+    assert bash_script_paths("cd sub && python3 ../x.py").get_view(0) == .Some("sub/../x.py")
+    assert bash_script_paths("python3 ./x.py").get_view(0) == .Some("x.py")
+    assert bash_script_paths("cd missing; cd other; python3 x.py").len() == 4
+    assert bash_script_paths("cd missing; cd other; python3 x.py").get_view(0) == .Some("missing/other/x.py")
+    assert bash_script_paths("cd missing; cd other; python3 x.py").get_view(1) == .Some("missing/x.py")
+    assert bash_script_paths("cd missing; cd other; python3 x.py").get_view(2) == .Some("x.py")
+    assert bash_script_paths("cd missing; cd other; python3 x.py").get_view(3) == .Some("other/x.py")
+    assert bash_script_paths("cd missing; bash -c 'python3 x.py'").len() == 2
+    assert bash_script_paths("cd missing; bash -c 'python3 x.py'").get_view(1) == .Some("x.py")
+    assert bash_script_paths("cd sub && bash -c 'python3 x.py'").len() == 1
+    assert bash_script_paths("cd sub && bash -c 'true; python3 x.py'").len() == 1
 }
 
 test "persistence write guard" {

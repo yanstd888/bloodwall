@@ -1167,4 +1167,22 @@ test "indirect script and recursive sweep guards" {
     assert decide_bash("tar cCf sub out.tar .", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("tar -cf out.tar -- .", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("tar --exclude src -cf out.tar .", "/app", "/home/u", cfg).action == ASK
+    // PR48 r6 major: value letters inside short clusters
+    assert decide_bash("grep -rA 3 API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -rA 3 API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -rA3 API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -Ar TODO src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -re API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -re API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -r --regexp=API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -r --regexp=API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rg --hidden -iA 3 API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg --hidden -iA 3 API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rg --hidden -A3 API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg -uu -A 3 API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    // PR48 r6 minor: tar --backup/--clamp-mtime no operand
+    assert decide_bash("tar -cf out.tar --backup .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tar -cf out.tar --backup=numbered src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar -cf out.tar --clamp-mtime .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tar -cf out.tar --clamp-mtime src/", "/app", "/home/u", cfg).action == ALLOW
 }

@@ -432,6 +432,9 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "git add repo-wide pathspec asks", tool: "Bash", input: "git add :/", expect: policy.ASK })
     cases.push(VerifyCase { label: "git add root-scoped pathspec allowed", tool: "Bash", input: "git add :/src/main.py", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "tar exclude operand allowed", tool: "Bash", input: "tar --exclude . -cf out.tar src/", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "grep cluster context recursive asks", tool: "Bash", input: "grep -rA 3 API_KEY", expect: policy.ASK })
+    cases.push(VerifyCase { label: "rg cluster context hidden asks", tool: "Bash", input: "rg --hidden -iA 3 API_KEY", expect: policy.ASK })
+    cases.push(VerifyCase { label: "tar backup flag tree asks", tool: "Bash", input: "tar -cf out.tar --backup .", expect: policy.ASK })
     cases
 }
 

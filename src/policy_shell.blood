@@ -1814,6 +1814,41 @@ fn repo_wide_pathspec(token: str) -> bool {
 
 // Search options whose next token is an argument, not the
 // pattern or a path: grep -A 1, rg -g '*.py', -e PAT.
+// Short-option letters that take a value in grep/rg:
+// -A/-B/-C context, -m max-count, -e regexp, -f file,
+// -g glob, -t/-T type, -j threads, -d directories /
+// max-depth, -D device, -M max-columns. Inside a cluster
+// the rest of the token is the attached value, or the
+// next token is when the letter ends the cluster:
+// grep -rA 3 API_KEY searches the tree for API_KEY, the
+// 3 is not the pattern (PR48 r6 major). rg -r is
+// --replace and also takes a value; grep -r is recursive.
+fn search_value_letter(c: u8) -> bool {
+    c == 65 || c == 66 || c == 67 || c == 109 ||
+        c == 101 || c == 102 || c == 103 || c == 116 ||
+        c == 84 || c == 106 || c == 100 || c == 68 ||
+        c == 77
+}
+
+// (recursive, next token is operand, pattern supplied)
+fn search_cluster(token: str, is_rg: bool) -> (bool, bool, bool) {
+    let recursive = false
+    let j: u64 = 1
+    while (j < token.len()) {
+        let c = token.byte(j)
+        if is_rg == false && (c == 114 || c == 82) {
+            recursive = true
+        } else if search_value_letter(c) ||
+            (is_rg && c == 114) {
+            let sets_pattern = c == 101 || c == 102
+            return (recursive, j + 1 >= token.len(),
+                sets_pattern)
+        }
+        j += 1
+    }
+    (recursive, false, false)
+}
+
 fn search_option_operand(token: str) -> bool {
     token == "-A" || token == "-B" || token == "-C" ||
         token == "-m" || token == "-e" || token == "-f" ||
@@ -1881,7 +1916,10 @@ fn tar_old_cluster(token: str) -> bool {
 
 // Long tar options taking an operand (--exclude . is a
 // pattern, --file out.tar the archive, -C's --directory
-// the change-to dir; none is a member).
+// the change-to dir; none is a member). --backup takes
+// only an optional =value and --clamp-mtime is a flag,
+// so neither swallows the next member (PR48 r6 minor:
+// tar -cf out.tar --backup . archives the tree).
 fn tar_long_operand(token: str) -> bool {
     let name = token.clone()
     let i: u64 = 0
@@ -1907,14 +1945,13 @@ fn tar_long_operand(token: str) -> bool {
         name == "--checkpoint-action" ||
         name == "--listed-incremental" ||
         name == "--level" || name == "--suffix" ||
-        name == "--backup" ||
         name == "--strip-components" ||
         name == "--warning" || name == "--quote-chars" ||
         name == "--quoting-style" ||
         name == "--record-size" || name == "--volno-file" ||
         name == "--rmt-command" || name == "--rsh-command" ||
         name == "--pax-option" ||
-        name == "--sort" || name == "--clamp-mtime" ||
+        name == "--sort" ||
         name == "--hole-detection"
 }
 
@@ -1944,13 +1981,22 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
                     continue
                 }
                 if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 {
-                    let j: u64 = 1
-                    while (j < token.len()) {
-                        if token.byte(j) == 114 || token.byte(j) == 82 {
-                            recursive = true
-                        }
-                        j += 1
+                    let (cluster_rec, takes_next,
+                        sets_pattern) =
+                        search_cluster(token, false)
+                    if cluster_rec {
+                        recursive = true
                     }
+                    if sets_pattern {
+                        pattern_seen = true
+                    }
+                    if takes_next {
+                        i += 2
+                        continue
+                    }
+                } else if token.starts_with("--regexp=") ||
+                    token.starts_with("--file=") {
+                    pattern_seen = true
                 } else if token.starts_with("-") == false {
                     if pattern_seen == false {
                         pattern_seen = true
@@ -1986,6 +2032,13 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
                         if ut.byte(uj) == 117 {
                             u_count += 1
                         }
+                        // Value letters swallow the rest of
+                        // the cluster: -Auu is context "uu",
+                        // not unrestricted (PR48 r6).
+                        if search_value_letter(ut.byte(uj)) ||
+                            ut.byte(uj) == 114 {
+                            break
+                        }
                         uj += 1
                     }
                 }
@@ -2012,7 +2065,22 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
                     i += 2
                     continue
                 }
-                if token.starts_with("-") == false {
+                if token.len() > 1 && token.byte(0) == 45 &&
+                    token.byte(1) != 45 {
+                    let (_cluster_rec, takes_next,
+                        sets_pattern) =
+                        search_cluster(token, true)
+                    if sets_pattern {
+                        pattern_seen = true
+                    }
+                    if takes_next {
+                        i += 2
+                        continue
+                    }
+                } else if token.starts_with("--regexp=") ||
+                    token.starts_with("--file=") {
+                    pattern_seen = true
+                } else if token.starts_with("-") == false {
                     if pattern_seen == false {
                         pattern_seen = true
                     } else if broad_root(token) {
