@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Audit-priority tier (200 tests, verify corpus 76 -> 98
+- Audit-priority tier (200 tests, verify corpus 76 -> 102
   cases): NotebookEdit `notebook_path` credential ask;
   relative `BLOODWALL_HOME` rejected (planted repo config
   cannot weaken policy); indirect-script guard (writing or
