@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Audit-priority tier (200 tests, verify corpus 76 -> 87
+- Audit-priority tier (200 tests, verify corpus 76 -> 95
   cases): NotebookEdit `notebook_path` credential ask;
   relative `BLOODWALL_HOME` rejected (planted repo config
   cannot weaken policy); indirect-script guard (writing or
@@ -16,7 +16,15 @@
   redaction quadratic fixed (1 MiB env dump ~1.8 s ->
   ~0.17 s p50 on the audit VM, BENCHMARK.md addendum with
   realistic-text latency); docs numbers separated
-  (v0.3.5 binary 190/54 vs main 200/87) with a CI grep gate.
+  (v0.3.5 binary 190/54 vs main 200/95) with a CI grep gate.
+  PR #48 review fixes: python3 -I script detection, grep/rg
+  option operands, zip -rq / cp -a clusters, every cp/rsync
+  source, .env.sample.local not a template, process.env /
+  import.meta.env lookups pass, nested bash -c script
+  inspection, cd-relative script resolution, symlinked
+  script judged by target, apply_patch move destination,
+  .tsx scripts, scoped git add -A passes, JWT segment cache
+  isolation.
   Unreleased, not in the v0.3.5 binary.
 
 - Secret-printing command guard (198 tests, verify corpus

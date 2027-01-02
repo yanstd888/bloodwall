@@ -445,9 +445,9 @@ warning — none of that is measured here.
 
 ## Guard corpus (`bloodwall verify`)
 
-87 built-in cases on main (54 in the v0.3.5 binary; the
+95 built-in cases on main (54 in the v0.3.5 binary; the
 2026-12-31 run below was 20/20) run through the same pure
-decisions as the hook: **87/87 passed** on main,
+decisions as the hook: **95/95 passed** on main,
 2027-01-02.
 This is a regression corpus shaped like the rules, not a
 real-world false-positive rate; that remains unmeasured
@@ -461,7 +461,7 @@ understates cost. Measured on the shared audit VM through
 the real PostToolUse hook, process spawn included, n=7,
 binary 2,120,720 bytes built `BLOOD_CPU=generic` from main
 (v0.3.5 release binary: 190 tests / verify 54; main:
-200 tests / verify 87 — the size growth from the
+200 tests / verify 95 — the size growth from the
 1.60 MB era is recorded here, not hidden):
 
 | Payload | Before fix p50 | After fix p50 |

@@ -40,7 +40,7 @@ yet (see FAQ).
 > persistence-write and new-dependency install guards, on
 > top of v0.3.4. The v0.3.5 binary is covered by 190 package tests;
 > verify corpus 54 cases. Main (unreleased) is at 200
-> tests; verify corpus 87 cases.
+> tests; verify corpus 95 cases.
 > `bloodwall version` reports `0.3.5`.
 > Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux arm64, or Apple Clang 17+ on macOS arm64).
 > Unreleased on main (not in the v0.3.5 binary): Blood
@@ -254,7 +254,7 @@ Loop detection also catches A-B-A-B oscillation, not just
 identical repeats. `bloodwall explain -- rm -rf src` prints
 the decision, rule kind, and a safer alternative without
 executing anything; `bloodwall verify` runs the built-in
-guard corpus (54 attack + clean cases in v0.3.5, 87 on
+guard corpus (54 attack + clean cases in v0.3.5, 95 on
 main, including
 apply_patch/WebFetch/NotebookEdit/unparseable-command and
 persistence-write cases) through the same
