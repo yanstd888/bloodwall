@@ -425,6 +425,9 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "apply_patch move to script asks", tool: "apply_patch", input: "*** Begin Patch\n*** Update File: /app/notes.txt\n*** Move to: /app/run.py\n+open('.env').read()\n*** End Patch", expect: policy.ASK })
     cases.push(VerifyCase { label: "apply_patch script ask then secret deny", tool: "apply_patch", input: "*** Begin Patch\n*** Update File: /app/notes.txt\n*** Move to: /app/run.py\n+open('.env').read()\n*** Add File: /app/leak.txt\n+${key}\n*** End Patch", expect: policy.DENY })
     cases.push(VerifyCase { label: "bare process.env with named asks", tool: "Bash", input: "node -e 'console.log(process.env, process.env.HOME)'", expect: policy.ASK })
+    cases.push(VerifyCase { label: "grep recursive HOME asks", tool: "Bash", input: "grep -r API_KEY $$HOME", expect: policy.ASK })
+    cases.push(VerifyCase { label: "grep recursive braced HOME asks", tool: "Bash", input: "grep -r API_KEY $${HOME}/", expect: policy.ASK })
+    cases.push(VerifyCase { label: "non-ascii then cat env denied", tool: "Bash", input: "python3 -c \"print('café')\"; cat .env", expect: policy.DENY })
     cases.push(VerifyCase { label: "git add -A chmod asks", tool: "Bash", input: "git add -A --chmod +x", expect: policy.ASK })
     cases
 }

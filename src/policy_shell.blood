@@ -1746,7 +1746,9 @@ fn broad_root(token: str) -> bool {
     // Normalize equivalent spellings (PR48 r3): ./. ././ .//
     // are ".", ./.. is ".."; real subdirs stay scoped.
     if token == "*" || token == "~" || token == "~/" ||
-        token == "/" {
+        token == "/" || token == "$$HOME" ||
+        token == "$$HOME/" || token == "$${HOME}" ||
+        token == "$${HOME}/" {
         return true
     }
     let parts = token.split("/")
@@ -2722,8 +2724,19 @@ fn neutralise_env_access(text: str, name: str, allow_member: bool) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while (i < text.len()) {
-        let matched = i + name.len() <= text.len() &&
-            text[i..i + name.len()] == name
+        // Byte compare: slicing at i traps inside a
+        // multibyte char and the hook fails open (r4).
+        let matched = i + name.len() <= text.len()
+        if matched {
+            let k: u64 = 0
+            while (k < name.len()) {
+                if text.byte(i + k) != name.byte(k) {
+                    matched = false
+                    break
+                }
+                k += 1
+            }
+        }
         if matched {
             let before_ok = i == 0 ||
                 (bloodwall.redact.is_alnum(text.byte(i - 1)) == false &&

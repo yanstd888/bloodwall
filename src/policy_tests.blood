@@ -1140,6 +1140,13 @@ test "indirect script and recursive sweep guards" {
     assert decide_bash("rg -nuuu API_KEY .", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("rg -u -u API_KEY .", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("rg -u API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    // PR48 r4: $HOME broad root; non-ASCII must not trap
+    assert decide_bash("grep -r API_KEY $$HOME", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -r API_KEY $${HOME}/", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tar -cf out.tar $$HOME", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp -a $${HOME} /tmp/backup", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("python3 -c \"print('café au lait')\"; cat .env", "/app", "/home/u", cfg).action == DENY
+    assert decide_bash("node -e 'console.log(\"café\", process.env.HOME)'", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("git commit -av -m wip", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git commit -vm wip", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("python3 -c \"print(open('config/bun.env').read())\"", "/app", "/home/u", cfg).action == ASK

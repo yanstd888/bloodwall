@@ -28,6 +28,10 @@ pub struct Segment {
 pub struct Parsed {
     pub segments: Vec<Segment>
     pub ok: bool
+    // Actual parent/kind per scope id, including scopes
+    // with no segment of their own (PR48 r4).
+    pub scope_parents: Vec<u64>
+    pub scope_braces: Vec<bool>
 }
 
 // Tokenize a shell command into simple segments. Quotes and escapes
@@ -73,6 +77,8 @@ pub fn tokenize(command: str) -> Parsed {
     let scope_parent_now: u64 = 0
     let scope_brace_stack: Vec<bool> = []
     let scope_brace_now = false
+    let all_scope_parents: Vec<u64> = [0]
+    let all_scope_braces: Vec<bool> = [false]
     let join_op_now: u64 = 0
     let pending_closed: u64 = 0
     let pending_closed_seg: u64 = 0
@@ -577,6 +583,8 @@ pub fn tokenize(command: str) -> Parsed {
             scope_brace_stack.push(scope_brace_now)
             scope_brace_now = false
             scope_parent_now = scope_id_now
+            all_scope_parents.push(scope_parent_now)
+            all_scope_braces.push(false)
             scope_id_now = next_scope_id
             next_scope_id += 1
             i += 1
@@ -643,10 +651,12 @@ pub fn tokenize(command: str) -> Parsed {
             scope_brace_stack.push(scope_brace_now)
             scope_brace_now = true
             scope_parent_now = scope_id_now
+            all_scope_parents.push(scope_parent_now)
+            all_scope_braces.push(true)
             scope_id_now = next_scope_id
             next_scope_id += 1
             i += 1
-        } else if b == 125 && has_cur == false && (i + 1 >= command.len() || command.byte(i + 1) == 32 || command.byte(i + 1) == 9 || command.byte(i + 1) == 10 || command.byte(i + 1) == 13 || command.byte(i + 1) == 59 || command.byte(i + 1) == 124 || command.byte(i + 1) == 38 || command.byte(i + 1) == 62) {
+        } else if b == 125 && has_cur == false && (i + 1 >= command.len() || command.byte(i + 1) == 32 || command.byte(i + 1) == 9 || command.byte(i + 1) == 10 || command.byte(i + 1) == 13 || command.byte(i + 1) == 59 || command.byte(i + 1) == 124 || command.byte(i + 1) == 38 || command.byte(i + 1) == 62 || command.byte(i + 1) == 41 || command.byte(i + 1) == 125) {
             cont_next = false
             if tokens.len() > 0 {
                 segments.push(Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: pipe_next, heredoc: "", heredoc_quoted: true, from_substitution: cur_sub, scope_id: scope_id_now, scope_parent: scope_parent_now, closed_scope: pending_closed_stamp(tokens, segments.len() == pending_closed_seg, pending_closed), scope_brace: scope_brace_now, join_op: join_op_now })
@@ -694,6 +704,6 @@ pub fn tokenize(command: str) -> Parsed {
         // heredoc operator with no body line: unterminated
         ok = false
     }
-    Parsed { segments: segments, ok: ok }
+    Parsed { segments: segments, ok: ok, scope_parents: all_scope_parents, scope_braces: all_scope_braces }
 }
 
