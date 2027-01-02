@@ -1185,4 +1185,17 @@ test "indirect script and recursive sweep guards" {
     assert decide_bash("tar -cf out.tar --backup=numbered src/", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("tar -cf out.tar --clamp-mtime .", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("tar -cf out.tar --clamp-mtime src/", "/app", "/home/u", cfg).action == ALLOW
+    // PR48 fresh minors: grep -T is a flag, rg -T takes a
+    // type; --exclude/--exclude-dir/--iglob operands are
+    // patterns, not search paths.
+    assert decide_bash("grep -r -T API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -rT API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -r -T API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg --hidden -T . API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rg --hidden -Tpy API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -r --exclude-dir . API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -r --exclude . API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -r --exclude-dir . API_KEY", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg --hidden --iglob . API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rg --hidden --iglob . API_KEY", "/app", "/home/u", cfg).action == ASK
 }

@@ -1816,18 +1816,20 @@ fn repo_wide_pathspec(token: str) -> bool {
 // pattern or a path: grep -A 1, rg -g '*.py', -e PAT.
 // Short-option letters that take a value in grep/rg:
 // -A/-B/-C context, -m max-count, -e regexp, -f file,
-// -g glob, -t/-T type, -j threads, -d directories /
+// -g glob, -t type (rg -T/--type-not too; grep -T is
+// the no-argument --initial-tab flag, fresh minor),
+// -j threads, -d directories /
 // max-depth, -D device, -M max-columns. Inside a cluster
 // the rest of the token is the attached value, or the
 // next token is when the letter ends the cluster:
 // grep -rA 3 API_KEY searches the tree for API_KEY, the
 // 3 is not the pattern (PR48 r6 major). rg -r is
 // --replace and also takes a value; grep -r is recursive.
-fn search_value_letter(c: u8) -> bool {
+fn search_value_letter(c: u8, is_rg: bool) -> bool {
     c == 65 || c == 66 || c == 67 || c == 109 ||
         c == 101 || c == 102 || c == 103 || c == 116 ||
-        c == 84 || c == 106 || c == 100 || c == 68 ||
-        c == 77
+        (is_rg && c == 84) || c == 106 || c == 100 ||
+        c == 68 || c == 77
 }
 
 // (recursive, next token is operand, pattern supplied)
@@ -1838,7 +1840,7 @@ fn search_cluster(token: str, is_rg: bool) -> (bool, bool, bool) {
         let c = token.byte(j)
         if is_rg == false && (c == 114 || c == 82) {
             recursive = true
-        } else if search_value_letter(c) ||
+        } else if search_value_letter(c, is_rg) ||
             (is_rg && c == 114) {
             let sets_pattern = c == 101 || c == 102
             return (recursive, j + 1 >= token.len(),
@@ -1849,15 +1851,24 @@ fn search_cluster(token: str, is_rg: bool) -> (bool, bool, bool) {
     (recursive, false, false)
 }
 
-fn search_option_operand(token: str) -> bool {
+// Long options taking a value include grep
+// --exclude/--exclude-dir and rg --iglob: their operand
+// is a pattern, never a search path (fresh minor).
+// -T/--type-not take a value only in rg.
+fn search_option_operand(token: str, is_rg: bool) -> bool {
     token == "-A" || token == "-B" || token == "-C" ||
         token == "-m" || token == "-e" || token == "-f" ||
-        token == "-g" || token == "-t" || token == "-T" ||
+        token == "-g" || token == "-t" ||
+        (is_rg && token == "-T") ||
         token == "--after-context" || token == "--before-context" ||
         token == "--context" || token == "--max-count" ||
         token == "--regexp" || token == "--file" ||
         token == "--glob" || token == "--type" ||
-        token == "--type-not" || token == "--max-depth" ||
+        (is_rg && token == "--type-not") ||
+        (is_rg && token == "--iglob") ||
+        (is_rg == false && token == "--exclude") ||
+        (is_rg == false && token == "--exclude-dir") ||
+        token == "--max-depth" ||
         token == "--threads" || token == "-j"
 }
 
@@ -1970,7 +1981,7 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         while (i < seg.tokens.len()) {
             let tok = seg.tokens.get_view(i)
             if tok is .Some(token) {
-                if search_option_operand(token) {
+                if search_option_operand(token, false) {
                     // -A 1 / -e PAT / --max-count 1: the next
                     // token is the option's argument, not the
                     // pattern or a path (PR48 major).
@@ -2035,7 +2046,7 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
                         // Value letters swallow the rest of
                         // the cluster: -Auu is context "uu",
                         // not unrestricted (PR48 r6).
-                        if search_value_letter(ut.byte(uj)) ||
+                        if search_value_letter(ut.byte(uj), true) ||
                             ut.byte(uj) == 114 {
                             break
                         }
@@ -2058,7 +2069,7 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         while (i < seg.tokens.len()) {
             let tok = seg.tokens.get_view(i)
             if tok is .Some(token) {
-                if search_option_operand(token) {
+                if search_option_operand(token, true) {
                     if token == "-e" || token == "--regexp" {
                         pattern_seen = true
                     }

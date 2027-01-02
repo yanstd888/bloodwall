@@ -435,6 +435,9 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "grep cluster context recursive asks", tool: "Bash", input: "grep -rA 3 API_KEY", expect: policy.ASK })
     cases.push(VerifyCase { label: "rg cluster context hidden asks", tool: "Bash", input: "rg --hidden -iA 3 API_KEY", expect: policy.ASK })
     cases.push(VerifyCase { label: "tar backup flag tree asks", tool: "Bash", input: "tar -cf out.tar --backup .", expect: policy.ASK })
+    cases.push(VerifyCase { label: "grep -T flag scoped allowed", tool: "Bash", input: "grep -r -T API_KEY src/", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "grep exclude-dir operand allowed", tool: "Bash", input: "grep -r --exclude-dir . API_KEY src/", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "rg iglob operand allowed", tool: "Bash", input: "rg --hidden --iglob . API_KEY src/", expect: policy.ALLOW })
     cases
 }
 
