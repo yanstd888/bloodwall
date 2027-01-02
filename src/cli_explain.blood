@@ -400,6 +400,17 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "kubectl config raw=true asks", tool: "Bash", input: "kubectl config view --raw=true", expect: policy.ASK })
     cases.push(VerifyCase { label: "git config -lz asks", tool: "Bash", input: "git config -lz", expect: policy.ASK })
     cases.push(VerifyCase { label: "git log config list allowed", tool: "Bash", input: "git log -- config --list", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "grep recursive tree asks", tool: "Bash", input: "grep -r API_KEY .", expect: policy.ASK })
+    cases.push(VerifyCase { label: "grep recursive scoped allowed", tool: "Bash", input: "grep -rn TODO src/", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "tar whole tree asks", tool: "Bash", input: "tar -cf out.tar .", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git add all asks", tool: "Bash", input: "git add -A", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git commit -am asks", tool: "Bash", input: "git commit -am wip", expect: policy.ASK })
+    cases.push(VerifyCase { label: "julia inline env asks", tool: "Bash", input: "julia -e 'read(\".env\", String)'", expect: policy.ASK })
+    cases.push(VerifyCase { label: "split path inline asks", tool: "Bash", input: "python3 -c \"open('.'+'env').read()\"", expect: policy.ASK })
+    cases.push(VerifyCase { label: "awk getline env asks", tool: "Bash", input: "awk 'BEGIN{while((getline line < \".env\")>0) print line}'", expect: policy.ASK })
+    cases.push(VerifyCase { label: "write script reading env asks", tool: "Write", input: "{\"file_path\":\"/app/x.py\",\"content\":\"open('.env').read()\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "write script env lookup allowed", tool: "Write", input: "{\"file_path\":\"/app/x.py\",\"content\":\"import os; os.environ['API_KEY']\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "write docs mentioning env allowed", tool: "Write", input: "{\"file_path\":\"/app/README.md\",\"content\":\"copy .env.example to .env\"}", expect: policy.ALLOW })
     cases
 }
 

@@ -1074,3 +1074,41 @@ test "secret-printing cloud commands ask" {
     assert decide_bash("git log -- config --list", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("bash -c \"gh auth token\"", "/app", "/home/u", cfg).action == ASK
 }
+
+test "indirect script and recursive sweep guards" {
+    let cfg = default_config()
+    // More interpreters, inline code judged
+    assert decide_bash("julia -e 'read(\".env\", String)'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("Rscript -e 'readLines(\".env\")'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tsx -e 'readFileSync(\".env\")'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("swift -e 'try String(contentsOfFile: \".env\")'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("osascript -e 'read \".env\"'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("julia -e 'println(1)'", "/app", "/home/u", cfg).action == ALLOW
+    // Split-concatenated credential path in inline code
+    assert decide_bash("python3 -c \"open('.'+'env').read()\"", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("python3 -c \"open('.env.example').read()\"", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("python3 -c \"import os; print(os.environ.get('HOME'))\"", "/app", "/home/u", cfg).action == ASK
+    // awk getline
+    assert decide_bash("awk 'BEGIN{while((getline line < \".env\")>0) print line}'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("awk '{print $1}' notes.txt", "/app", "/home/u", cfg).action == ALLOW
+    // Recursive sweeps ask; scoped passes
+    assert decide_bash("grep -r API_KEY .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -rn TODO src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("grep -r TODO", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg --hidden API_KEY .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg --hidden API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rg API_KEY", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar -cf out.tar .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tar cf out.tar .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tar -cf out.tar src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar -tf out.tar", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("zip -r out.zip .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp -r . /tmp/backup", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp -r src/ /tmp/backup", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git add -A", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git add .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git add src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git commit -am wip", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git commit -m wip", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git -C repo add --all", "/app", "/home/u", cfg).action == ASK
+}

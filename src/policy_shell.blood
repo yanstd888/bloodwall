@@ -1737,6 +1737,185 @@ fn terraform_named_output(seg: Segment) -> bool {
     false
 }
 
+// Recursive sweep over a broad root (audit 2027-01-02 #2):
+// grep -r ., tar -cf out.tar ., git add -A can carry .env
+// into output, an archive, or history without ever naming
+// it. Ask tier; a scoped subtree (grep -r x src/, tar src,
+// git add src/file) passes.
+fn broad_root(token: str) -> bool {
+    token == "." || token == "./" || token == "*" || token == "~" ||
+        token == "~/" || token == "/" || token == "$$HOME" ||
+        token == "$${HOME}" || token == ".." || token == "../"
+}
+
+fn recursive_sweep(seg: Segment, program: str) -> str {
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return ""
+    }
+    if program == "grep" || program == "egrep" || program == "fgrep" {
+        let recursive = seg_has(seg, "--recursive") ||
+            seg_has(seg, "--directories=recurse")
+        let broad = false
+        let scoped = false
+        let i = pidx + 1
+        let pattern_seen = false
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 {
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        if token.byte(j) == 114 || token.byte(j) == 82 {
+                            recursive = true
+                        }
+                        j += 1
+                    }
+                } else if token.starts_with("-") == false {
+                    if pattern_seen == false {
+                        pattern_seen = true
+                    } else if broad_root(token) {
+                        broad = true
+                    } else {
+                        scoped = true
+                    }
+                }
+            }
+            i += 1
+        }
+        if recursive && (broad || scoped == false) {
+            return "recursive grep over the whole tree can print credential files into the transcript. Confirm, or scope it to the directory needed and exclude .env*."
+        }
+        return ""
+    }
+    if program == "rg" {
+        // rg is recursive by default but honours ignore files;
+        // only --hidden/--no-ignore over a broad root sweeps
+        // credential files in.
+        if seg_has(seg, "--hidden") == false &&
+            seg_has(seg, "--no-ignore") == false &&
+            seg_has(seg, "--no-ignore-vcs") == false &&
+            seg_has(seg, "-uu") == false && seg_has(seg, "-uuu") == false {
+            return ""
+        }
+        let broad = false
+        let scoped = false
+        let i = pidx + 1
+        let pattern_seen = false
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if token.starts_with("-") == false {
+                    if pattern_seen == false {
+                        pattern_seen = true
+                    } else if broad_root(token) {
+                        broad = true
+                    } else {
+                        scoped = true
+                    }
+                }
+            }
+            i += 1
+        }
+        if broad || scoped == false {
+            return "rg --hidden/--no-ignore over the whole tree can print credential files into the transcript. Confirm, or scope it to the directory needed."
+        }
+        return ""
+    }
+    if program == "tar" {
+        let creates = seg_has(seg, "--create")
+        let broad = false
+        let i = pidx + 1
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if i == pidx + 1 && token.starts_with("-") == false &&
+                    token.len() <= 6 {
+                    // old-style cluster: tar cf out.tar .
+                    if token.contains("c") { creates = true }
+                } else if token.len() > 1 && token.byte(0) == 45 &&
+                    token.byte(1) != 45 && token.contains("c") {
+                    creates = true
+                }
+                if broad_root(token) { broad = true }
+            }
+            i += 1
+        }
+        if creates && broad {
+            return "archiving the whole tree can pack credential files (.env, keys) into the archive. Confirm, or archive the named paths and exclude .env*."
+        }
+        return ""
+    }
+    if program == "zip" && (seg_has(seg, "-r") || seg_has(seg, "--recurse-paths")) {
+        let i = pidx + 1
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if broad_root(token) {
+                    return "archiving the whole tree can pack credential files (.env, keys) into the archive. Confirm, or archive the named paths and exclude .env*."
+                }
+            }
+            i += 1
+        }
+        return ""
+    }
+    if program == "cp" || program == "rsync" {
+        let recursive = seg_has(seg, "--recursive") || seg_has(seg, "--archive") ||
+            seg_flag_has(seg, 114) || seg_flag_has(seg, 82) ||
+            (program == "rsync" && seg_flag_has(seg, 97))
+        if recursive == false {
+            return ""
+        }
+        let args = seg_plain_list(seg)
+        let first = args.get_view(0)
+        if first is .Some(source) {
+            if broad_root(source) {
+                return "copying the whole tree can carry credential files (.env, keys) to the destination. Confirm, or copy the named paths."
+            }
+        }
+        return ""
+    }
+    if program == "git" {
+        let (sidx, sfound) = git_subcommand_index(seg)
+        if sfound == false {
+            return ""
+        }
+        let sub = seg.tokens.get_view(sidx)
+        if sub is .Some(name) {
+            if name == "add" {
+                let i = sidx + 1
+                while (i < seg.tokens.len()) {
+                    let tok = seg.tokens.get_view(i)
+                    if tok is .Some(token) {
+                        if token == "-A" || token == "--all" || token == "." ||
+                            token == "./" || token == "-u" || token == "--update" {
+                            return "git add of the whole tree can stage credential files (.env, keys) if they are not ignored. Confirm after checking git status, or add the named paths."
+                        }
+                    }
+                    i += 1
+                }
+            }
+            if name == "commit" {
+                let i = sidx + 1
+                while (i < seg.tokens.len()) {
+                    let tok = seg.tokens.get_view(i)
+                    if tok is .Some(token) {
+                        if token == "--all" || token == "-a" ||
+                            (token.len() > 2 && token.byte(0) == 45 &&
+                            token.byte(1) != 45 && token.contains("a") &&
+                            token.contains("m")) {
+                            return "git commit -a stages every tracked change, which can include credential files. Confirm after checking git status, or commit the named paths."
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+        return ""
+    }
+    ""
+}
+
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
     let seg = strip_redirects(raw_seg)
     let program = program_name(seg)
@@ -1885,6 +2064,10 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     }
     if program == "git" && git_config_lists(seg) {
         return ask("credential-path", "bloodwall: git config --list can print credential helpers and token-bearing URLs. Confirm, or read the one key needed.")
+    }
+    let sweep = recursive_sweep(seg, program)
+    if sweep.len() > 0 {
+        return ask("credential-path", "bloodwall: ${sweep}")
     }
     if program == "security" && seg_has(seg, "find-generic-password") {
         return ask("credential-path", "bloodwall: reading the macOS keychain prints the stored password. Confirm before running.")
@@ -2320,9 +2503,16 @@ fn is_shell(program: str) -> bool {
 }
 
 fn is_interpreter(program: str) -> bool {
-    program == "python3" || program == "python" || program == "perl" ||
-        program == "node" || program == "ruby" || program == "php" ||
-        program == "lua" || program == "deno" || program == "bun"
+    // Rscript keeps its capital; compare folded. The wider
+    // list closes the audit 2027-01-02 #1 gap where julia /
+    // tsx / swift / osascript inline code ran unseen.
+    let p = lower_str(program)
+    p == "python3" || p == "python" || p == "perl" ||
+        p == "node" || p == "ruby" || p == "php" ||
+        p == "lua" || p == "deno" || p == "bun" ||
+        p == "rscript" || p == "julia" || p == "tsx" ||
+        p == "swift" || p == "osascript" || p == "pwsh" ||
+        p == "powershell" || p == "nu"
 }
 
 // A .env reference with a boundary after it (end, dot-suffix,
@@ -2347,7 +2537,11 @@ fn contains_env_ref(lowered: str) -> bool {
                 // .env.<suffix>, but not the template spellings
                 let end = after + 1
                 while (end < lowered.len() && lowered.byte(end) != 34 &&
-                    lowered.byte(end) != 39 && lowered.byte(end) != 96) {
+                    lowered.byte(end) != 39 && lowered.byte(end) != 96 &&
+                    lowered.byte(end) != 41 && lowered.byte(end) != 93 &&
+                    lowered.byte(end) != 125 && lowered.byte(end) != 44 &&
+                    lowered.byte(end) != 59 && lowered.byte(end) != 32 &&
+                    lowered.byte(end) != 9) {
                     end += 1
                 }
                 // Template spellings, compared byte-wise for
@@ -2383,10 +2577,49 @@ fn contains_env_ref(lowered: str) -> bool {
 // deny: the code may only mention the path, but it must not run
 // unseen either (audit round 1, BW1-04).
 fn code_references_credential(code: str) -> bool {
-    let lowered = lower_str(code)
-    lowered.contains("/.ssh/") || lowered.contains("id_rsa") ||
+    // .env.example.read() must not read as .env.<suffix>:
+    // neutralise template names before any check.
+    let lowered = lower_str(code).replace(".env.example", ".envtemplate")
+        .replace(".env.sample", ".envtemplate")
+        .replace(".env.template", ".envtemplate")
+    if lowered.contains("/.ssh/") || lowered.contains("id_rsa") ||
         lowered.contains("id_ed25519") || lowered.contains(".aws/credentials") ||
-        lowered.contains(".git-credentials") || contains_env_ref(lowered)
+        lowered.contains(".git-credentials") || contains_env_ref(lowered) {
+        return true
+    }
+    // Split-concatenated path: '.' + 'env', "~/.ssh/" + name,
+    // Path('.') / '.env'. Squash quotes, concat operators and
+    // whitespace, then re-check; ordinary prose mentioning
+    // .env.example still passes via contains_env_ref.
+    let squashed = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < lowered.len()) {
+        let b = lowered.byte(i)
+        if b != 39 && b != 34 && b != 96 && b != 43 && b != 32 &&
+            b != 9 && b != 40 && b != 41 {
+            squashed.push_byte(b)
+        }
+        i += 1
+    }
+    let joined = try squashed.to_str()
+    if joined is .Ok(raw_text) {
+        // Template names survive squashing as .env.example.read;
+        // neutralise them so only real credential refs trip.
+        let text = raw_text.replace(".env.example", ".envtemplate")
+            .replace(".env.sample", ".envtemplate")
+            .replace(".env.template", ".envtemplate")
+        return text.contains("/.ssh/") || text.contains("id_rsa") ||
+            text.contains("id_ed25519") ||
+            text.contains(".aws/credentials") ||
+            text.contains(".git-credentials") || contains_env_ref(text)
+    }
+    false
+}
+
+// Public for the write/run script guards in egress/state:
+// script content that opens a credential path by name.
+pub fn script_references_credential(code: str) -> bool {
+    code_references_credential(code)
 }
 
 // Cheap pre-filter: a token with no dot, slash or underscore

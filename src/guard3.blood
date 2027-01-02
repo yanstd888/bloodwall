@@ -92,7 +92,8 @@ fn is_script_ext(ext: str) -> bool {
     ext == ".py" || ext == ".sh" || ext == ".bash" || ext == ".zsh" ||
         ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".ts" ||
         ext == ".rb" || ext == ".pl" || ext == ".php" || ext == ".ps1" ||
-        ext == ".bat" || ext == ".cmd" || ext == ".lua" || ext == ".r"
+        ext == ".bat" || ext == ".cmd" || ext == ".lua" || ext == ".r" ||
+        ext == ".jl" || ext == ".swift" || ext == ".nu" || ext == ".awk"
 }
 
 // ---- skill bundle audit ----
@@ -679,7 +680,8 @@ pub fn bash_script_paths(command: str) -> Vec<str> {
                 let interpreters: Vec<str> = ["python", "python3",
                     "node", "bun", "deno", "sh", "bash", "zsh",
                     "ruby", "perl", "php", "powershell", "pwsh",
-                    "lua", "rscript"]
+                    "lua", "rscript", "julia", "tsx", "swift",
+                    "osascript", "nu"]
                 if seen(interpreters, prog_base) {
                     let j = idx + 1
                     while (j < seg.tokens.len()) {
@@ -694,6 +696,10 @@ pub fn bash_script_paths(command: str) -> Vec<str> {
                             }
                             if tok == "-c" || tok == "-e" {
                                 break
+                            }
+                            if tok == "-W" || tok == "-I" || tok == "-r" {
+                                // flag with a separate argument
+                                j += 1
                             }
                         }
                         j += 1

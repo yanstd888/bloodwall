@@ -898,6 +898,47 @@ fn min_catalog_len(kind: str) -> u64 {
 priv fn variant_hits(mapped: MappedText, specific_only: bool, join_variant: bool, plain_hits: Vec<Hit>) -> Vec<Hit> {
     let out: Vec<Hit> = []
     let hits = scan_plain_hits(mapped.text, 0)
+    // Long specific plain hits, precomputed once with the
+    // catalog minimum cached per kind. The swallow check
+    // below walks this list with a moving pointer (both
+    // lists are start-ordered), replacing an O(hit x hit)
+    // scan that made a 1 MiB many-secret dump take ~1.5 s
+    // (audit 2027-01-02 #8).
+    let long_plain: Vec<Hit> = []
+    if join_variant {
+        let kind_mins: Vec<str> = []
+        let min_values: Vec<u64> = []
+        let qi: u64 = 0
+        while (qi < plain_hits.len()) {
+            let q = plain_hits.get_view(qi)
+            if q is .Some(plain) {
+                if is_specific_kind(plain.kind) {
+                    let min_len = std.u64.MAX
+                    let ki: u64 = 0
+                    while (ki < kind_mins.len()) {
+                        let known = kind_mins.get_view(ki)
+                        if known is .Some(kind) {
+                            if kind == plain.kind {
+                                let mv = min_values.get_cloned(ki)
+                                if mv is .Some(v) { min_len = v }
+                            }
+                        }
+                        ki += 1
+                    }
+                    if min_len == std.u64.MAX {
+                        min_len = min_catalog_len(plain.kind)
+                        kind_mins.push(plain.kind.clone())
+                        min_values.push(min_len)
+                    }
+                    if plain.end - plain.start > min_len + 4 {
+                        long_plain.push(Hit { kind: plain.kind.clone(), start: plain.start, end: plain.end })
+                    }
+                }
+            }
+            qi += 1
+        }
+    }
+    let plain_ptr: u64 = 0
     let i: u64 = 0
     while (i < hits.len()) {
         let h = hits.get_cloned(i)
@@ -919,13 +960,24 @@ priv fn variant_hits(mapped: MappedText, specific_only: bool, join_variant: bool
                     // the minimum) still extends to the suffix.
                     let swallow = false
                     if join_variant {
-                        let pi: u64 = 0
-                        while (pi < plain_hits.len() && swallow == false) {
-                            let ph = plain_hits.get_view(pi)
+                        while (plain_ptr < long_plain.len()) {
+                            let ph = long_plain.get_view(plain_ptr)
                             if ph is .Some(plain) {
-                                if is_specific_kind(plain.kind) &&
-                                    start < plain.end && plain.start < end &&
-                                    plain.end - plain.start > min_catalog_len(plain.kind) + 4 {
+                                if plain.end <= start {
+                                    plain_ptr += 1
+                                    continue
+                                }
+                            }
+                            break
+                        }
+                        let pi = plain_ptr
+                        while (pi < long_plain.len() && swallow == false) {
+                            let ph = long_plain.get_view(pi)
+                            if ph is .Some(plain) {
+                                if plain.start >= end {
+                                    break
+                                }
+                                if start < plain.end {
                                     swallow = true
                                 }
                             }
@@ -963,12 +1015,12 @@ fn merge_hit_lists(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
         let best = Hit { kind: "", start: 0, end: 0 }
         let k: u64 = 0
         while (k < lists.len()) {
-            let head_opt = heads.get_cloned(k)
-            let list_opt = lists.get_cloned(k)
+            let head_opt = heads.get_view(k)
+            let list_opt = lists.get_view(k)
             if head_opt is .Some(head) {
                 if list_opt is .Some(list) {
                     if head < list.len() {
-                        let cand_opt = list.get_cloned(head)
+                        let cand_opt = list.get_view(head)
                         if cand_opt is .Some(cand) {
                             let better = false
                             if best_list == std.u64.MAX {
@@ -985,7 +1037,11 @@ fn merge_hit_lists(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
                             }
                             if better {
                                 best_list = k
-                                best = cand
+                                // Owned copy of the one winning
+                                // hit only. Cloning whole lists
+                                // per merged hit was O(hits^2)
+                                // (audit 2027-01-02 #8).
+                                best = Hit { kind: cand.kind.clone(), start: cand.start, end: cand.end }
                             }
                         }
                     }
@@ -997,13 +1053,14 @@ fn merge_hit_lists(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
             done = true
             continue
         }
-        let head_now = heads.get_cloned(best_list)
+        let head_now = heads.get_view(best_list)
         if head_now is .Some(head) {
             heads[best_list] = head + 1
         }
         if merged.len() > 0 {
-            let last_opt = merged.get_cloned(merged.len() - 1)
-            if last_opt is .Some(last) {
+            let last_opt = merged.get_view(merged.len() - 1)
+            if last_opt is .Some(last_view) {
+                let last = Hit { kind: last_view.kind.clone(), start: last_view.start, end: last_view.end }
                 if best.start < last.end {
                     let last_len = last.end - last.start
                     let best_len = best.end - best.start

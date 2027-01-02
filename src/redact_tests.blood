@@ -569,3 +569,19 @@ test "password metadata and generic annotations stay readable" {
     assert scan(fx("DB_PASSWORD=hunt", "er2")).changed
     assert scan(fx("password: hunt", "er2")).changed
 }
+
+test "many repeated secret lines all redact" {
+    // Regression for the O(hits^2) merge (audit 2027-01-02 #8):
+    // every copy must still redact, kinds counted per hit.
+    let key = fx("sk-", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let text = ""
+    let i: u64 = 0
+    while (i < 200) {
+        text = "${text}OPENAI_API_KEY=${key} ordinary words here\n"
+        i += 1
+    }
+    let result = scan(text)
+    assert result.changed
+    assert result.kinds.len() == 200
+    assert result.text.contains(key) == false
+}

@@ -2292,6 +2292,13 @@ fn inline_codes(seg: Segment, program: str) -> Vec<str> {
         flags = "eE"
     } else if program == "php" {
         flags = "r"
+    } else if lower_str(program) == "julia" || lower_str(program) == "tsx" ||
+        lower_str(program) == "swift" || lower_str(program) == "osascript" ||
+        lower_str(program) == "rscript" {
+        flags = "e"
+    } else if lower_str(program) == "nu" || lower_str(program) == "pwsh" ||
+        lower_str(program) == "powershell" {
+        flags = "c"
     }
     let i = idx + 1
     while (i < seg.tokens.len()) {
@@ -2332,7 +2339,15 @@ fn inline_codes(seg: Segment, program: str) -> Vec<str> {
                 }
                 i += 1
             } else if is_interpreter(program) {
-                if token == "--eval" || token == "--print" {
+                if token == "-Command" || token == "-command" {
+                    if i + 1 < seg.tokens.len() {
+                        let next_opt = seg.tokens.get_cloned(i + 1)
+                        if next_opt is .Some(code) {
+                            codes.push(code)
+                        }
+                        i += 1
+                    }
+                } else if token == "--eval" || token == "--print" {
                     if i + 1 < seg.tokens.len() {
                         let next_opt = seg.tokens.get_cloned(i + 1)
                         if next_opt is .Some(code) {
@@ -2364,7 +2379,7 @@ fn inline_codes(seg: Segment, program: str) -> Vec<str> {
                     }
                 }
             } else if program == "awk" || program == "gawk" || program == "mawk" || program == "nawk" {
-                if token.contains("system(") {
+                if token.contains("system(") || token.contains("getline") {
                     codes.push(token)
                 }
             }
@@ -2378,13 +2393,19 @@ fn inline_codes(seg: Segment, program: str) -> Vec<str> {
 // is ordinary code. Mentioning a credential path in code that
 // is about to run is ask, matching the earlier -c policy.
 fn code_ask_reason(program: str, code: str) -> str {
+    if code.contains("getline") &&
+        (code_references_credential(code) || code.contains("ENVIRON")) {
+        return "bloodwall: awk getline reads a credential file or the environment into the transcript. Confirm before running."
+    }
     if code_references_credential(code) {
         return "bloodwall: inline ${program} code references a credential path. Confirm before running."
     }
     if secret_var_ref(code) {
         return "bloodwall: inline ${program} code expands a secret-named variable. Confirm before running."
     }
-    let lowered = lower_str(code)
+    let lowered = lower_str(code).replace(".env.example", ".envtemplate")
+        .replace(".env.sample", ".envtemplate")
+        .replace(".env.template", ".envtemplate")
     if lowered.contains("environ") || lowered.contains("process.env") ||
         lowered.contains("%env") || lowered.contains("env[") ||
         lowered.contains("env.") || lowered.contains("getenv(") && lowered.contains("secret") {
