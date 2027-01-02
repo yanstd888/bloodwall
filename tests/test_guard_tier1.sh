@@ -49,7 +49,7 @@ OUT=$("$BIN" explain --tool Grep --input '{"pattern":"KEY","path":"/app/.env"}' 
 check "B explain grep credential deny" contains "$OUT" 'decision: deny'
 OUT=$("$BIN" verify 2>&1); RC=$?
 check "B verify corpus" test "$RC" -eq 0
-check "B verify count" contains "$OUT" '76/76'
+check "B verify count" contains "$OUT" '87/87'
 
 hook() { printf '%s' "$1" | "$BIN" hook; }
 KEY="sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
@@ -316,6 +316,26 @@ sed -i 's/0.0.30/0.0.29/' "$TMP/ciproj/.github/workflows/ci.yml"
 printf 'Package {\n  name: "ciproj"\n  caps: [.Stdio]\n}\n' > "$TMP/ciproj/package.blood"
 OUT=$("$BIN" scan --ci "$TMP/ciproj" 2>&1); RC=$?
 check "M ci no pin silent exit" test "$RC" -eq 0
+
+
+# N: audit-priority tier — NotebookEdit notebook_path,
+# indirect script write/run, recursive sweep.
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n1\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"NotebookEdit\",\"tool_input\":{\"notebook_path\":\"$TMP/proj/.env\",\"new_source\":\"x\"}}")
+check "N notebookedit credential ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n2\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/proj/x.py\",\"content\":\"open('.env').read()\"}}")
+check "N write script env ask" contains "$OUT" 'ask'
+printf "open('.env').read()\n" > "$TMP/proj/x.py"
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n3\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"python3 x.py\"}}")
+check "N run script env ask" contains "$OUT" 'ask'
+printf "print('hi')\n" > "$TMP/proj/ok.py"
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n4\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"python3 ok.py\"}}")
+check "N run clean script allow" test -z "$OUT"
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n5\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"grep -r API_KEY .\"}}")
+check "N grep recursive tree ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n6\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"grep -rn TODO src/\"}}")
+check "N grep scoped allow" test -z "$OUT"
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n7\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git add -A\"}}")
+check "N git add all ask" contains "$OUT" 'ask'
 
 if [ "$FAIL" -eq 0 ]; then echo "guard tier1: PASS"; else echo "guard tier1: FAIL"; fi
 exit "$FAIL"
