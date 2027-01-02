@@ -49,7 +49,7 @@ OUT=$("$BIN" explain --tool Grep --input '{"pattern":"KEY","path":"/app/.env"}' 
 check "B explain grep credential deny" contains "$OUT" 'decision: deny'
 OUT=$("$BIN" verify 2>&1); RC=$?
 check "B verify corpus" test "$RC" -eq 0
-check "B verify count" contains "$OUT" '64/64'
+check "B verify count" contains "$OUT" '76/76'
 
 hook() { printf '%s' "$1" | "$BIN" hook; }
 KEY="sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
