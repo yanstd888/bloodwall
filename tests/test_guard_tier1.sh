@@ -52,7 +52,7 @@ OUT=$("$BIN" explain --tool Grep --input '{"pattern":"KEY","path":"/app/.env"}' 
 check "B explain grep credential deny" contains "$OUT" 'decision: deny'
 OUT=$("$BIN" verify 2>&1); RC=$?
 check "B verify corpus" test "$RC" -eq 0
-check "B verify count" contains "$OUT" '105/105'
+check "B verify count" contains "$OUT" '108/108'
 
 hook() { printf '%s' "$1" | "$BIN" hook; }
 KEY="sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
@@ -361,6 +361,17 @@ check "N cd script ask" contains "$OUT" 'ask'
 ln -s x.py "$TMP/proj/link.py"
 OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n11\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"python3 link.py\"}}")
 check "N symlinked script ask" contains "$OUT" 'ask'
+# PR48 r5: parent candidate restored after subshell,
+# cd leading options, repo-wide pathspec, tar operands.
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n12\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd missing; (true); python3 x.py\"}}")
+check "N subshell return candidate ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n13\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd -P sub && python3 y.py\"}}")
+check "N cd -P script ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n14\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git add :/\"}}")
+check "N git add repo-wide ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n15\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"tar --exclude . -cf out.tar src/\"}}")
+RC=$?
+allow_check "N tar exclude operand allow"
 
 if [ "$FAIL" -eq 0 ]; then echo "guard tier1: PASS"; else echo "guard tier1: FAIL"; fi
 exit "$FAIL"
