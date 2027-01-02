@@ -1712,6 +1712,58 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     if program == "kubectl" && (seg_has(seg, "secret") || seg_has(seg, "secrets")) {
         return ask("credential-path", "bloodwall: kubectl secret reads print secret values. Confirm before running.")
     }
+    // Secret-printing cloud/infra commands (2027-01-02 tier):
+    // output lands in the transcript verbatim; redaction after
+    // the fact cannot un-send it. Ask first, name the safer
+    // shape. Plain `terraform output` masks sensitive values,
+    // so only -json/-raw/show ask.
+    if (program == "terraform" || program == "tofu") &&
+        ((seg_has(seg, "output") && (seg_has(seg, "-json") || seg_has(seg, "-raw"))) ||
+        seg_has(seg, "show")) {
+        return ask("credential-path", "bloodwall: ${program} output -json/-raw and show print sensitive values in plaintext. Confirm, or read the one non-sensitive output needed.")
+    }
+    if program == "gh" && ((seg_has(seg, "auth") && seg_has(seg, "token")) ||
+        seg_has(seg, "--show-token")) {
+        return ask("credential-path", "bloodwall: gh auth token prints your GitHub token. Confirm before running.")
+    }
+    if program == "docker" && seg_has(seg, "inspect") {
+        return ask("credential-path", "bloodwall: docker inspect prints container environment, often including secrets. Confirm, or inspect the one field needed with --format.")
+    }
+    if ((program == "docker" && seg_has(seg, "compose")) ||
+        program == "docker-compose") && seg_has(seg, "config") {
+        return ask("credential-path", "bloodwall: docker compose config prints the resolved config including secret env values. Confirm before running.")
+    }
+    if program == "kubectl" && seg_has(seg, "config") &&
+        seg_has(seg, "view") && seg_has(seg, "--raw") {
+        return ask("credential-path", "bloodwall: kubectl config view --raw prints cluster credentials. Confirm before running.")
+    }
+    if program == "aws" && ((seg_has(seg, "configure") && seg_has(seg, "get")) ||
+        seg_has(seg, "get-session-token") || seg_has(seg, "get-login-password")) {
+        return ask("credential-path", "bloodwall: this aws command prints credential material. Confirm before running.")
+    }
+    if program == "gcloud" && (seg_has(seg, "print-access-token") ||
+        seg_has(seg, "print-identity-token")) {
+        return ask("credential-path", "bloodwall: gcloud print-*-token prints a live access token. Confirm before running.")
+    }
+    if program == "az" && seg_has(seg, "get-access-token") {
+        return ask("credential-path", "bloodwall: az account get-access-token prints a live access token. Confirm before running.")
+    }
+    if program == "vault" && seg_has(seg, "read") {
+        return ask("credential-path", "bloodwall: vault read prints secret values. Confirm before running.")
+    }
+    if program == "bw" && seg_has(seg, "get") {
+        return ask("credential-path", "bloodwall: bw get prints vault item secrets. Confirm before running.")
+    }
+    if program == "sops" && (seg_has(seg, "-d") || seg_has(seg, "--decrypt")) {
+        return ask("credential-path", "bloodwall: sops decrypt prints plaintext secrets. Confirm before running.")
+    }
+    if program == "systemctl" && seg_has(seg, "cat") {
+        return ask("credential-path", "bloodwall: systemctl cat prints unit files, including Environment= secrets. Confirm before running.")
+    }
+    if program == "git" && seg_has(seg, "config") &&
+        (seg_has(seg, "--list") || seg_has(seg, "-l")) {
+        return ask("credential-path", "bloodwall: git config --list can print credential helpers and token-bearing URLs. Confirm, or read the one key needed.")
+    }
     if program == "security" && seg_has(seg, "find-generic-password") {
         return ask("credential-path", "bloodwall: reading the macOS keychain prints the stored password. Confirm before running.")
     }

@@ -1028,3 +1028,35 @@ test "stale line edit ask and self-truncation deny" {
     assert decide_bash("git worktree add remove main", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("git -C repo worktree remove ../wt", "/app", "/home/u", cfg).action == ASK
 }
+
+test "secret-printing cloud commands ask" {
+    let cfg = default_config()
+    assert decide_bash("terraform output -json", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("terraform output -raw db_password", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tofu show", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("terraform output", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("terraform plan", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("gh auth token", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("gh auth status --show-token", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("gh auth status", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("docker inspect app", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("docker compose config", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("docker-compose config", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("docker ps", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("kubectl config view --raw", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("kubectl config view", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("kubectl get pods", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("aws configure get aws_secret_access_key", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("aws sts get-session-token", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("aws s3 ls", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("gcloud auth print-access-token", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("az account get-access-token", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("vault read secret/app", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("bw get item app", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sops -d secrets.yaml", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("systemctl cat app.service", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("systemctl status app.service", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git config --list", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git config user.name", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("bash -c \"gh auth token\"", "/app", "/home/u", cfg).action == ASK
+}

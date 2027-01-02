@@ -388,6 +388,12 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "perl -i line condition asks", tool: "Bash", input: "perl -i -pe '$. == 5 and s/old/new/' src/main.py", expect: policy.ASK })
     cases.push(VerifyCase { label: "cat self-truncation denied", tool: "Bash", input: "cat notes.txt > notes.txt", expect: policy.DENY })
     cases.push(VerifyCase { label: "cat to other file allowed", tool: "Bash", input: "cat notes.txt > other.txt", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "terraform output json asks", tool: "Bash", input: "terraform output -json", expect: policy.ASK })
+    cases.push(VerifyCase { label: "terraform output plain allowed", tool: "Bash", input: "terraform output", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "gh auth token asks", tool: "Bash", input: "gh auth token", expect: policy.ASK })
+    cases.push(VerifyCase { label: "docker inspect asks", tool: "Bash", input: "docker inspect app", expect: policy.ASK })
+    cases.push(VerifyCase { label: "kubectl config raw asks", tool: "Bash", input: "kubectl config view --raw", expect: policy.ASK })
+    cases.push(VerifyCase { label: "gcloud print token asks", tool: "Bash", input: "gcloud auth print-access-token", expect: policy.ASK })
     cases
 }
 
