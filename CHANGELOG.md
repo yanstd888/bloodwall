@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Secret-printing command guard (198 tests, verify corpus
+  64 -> 70 cases): commands whose whole job is printing
+  credential material ask first, because output lands in
+  the transcript verbatim and later redaction cannot
+  un-send it: `terraform/tofu output -json|-raw`, `show`
+  (plain `output` masks sensitive values and passes),
+  `gh auth token`/`--show-token`, `docker inspect`,
+  `docker compose config`, `kubectl config view --raw`,
+  `aws configure get`/`get-session-token`/
+  `get-login-password`, `gcloud auth print-*-token`,
+  `az account get-access-token`, `vault read`, `bw get`,
+  `sops -d`, `systemctl cat`, `git config --list`.
+  Ordinary neighbours pass (`docker ps`, `kubectl get
+  pods`, `terraform plan`, `git config user.name`).
+  Unreleased, not in the v0.3.5 binary.
+
 - Stale-edit Bash guard + CI toolchain grounding (192 tests,
   verify corpus 58 -> 64 cases): a line-addressed in-place
   edit asks first (`sed -i`/`-i.bak`/`--in-place` with a

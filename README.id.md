@@ -33,8 +33,8 @@ terhadap instalasi Cursor asli. Agent lain belum didukung.
 > secret guard, deteksi loop-cycle, `explain`/`verify`,
 > audit manifest Blood dan bundle skill, session guard,
 > persistence-write dan install guard dependensi baru, di
-> atas v0.3.4. Dicakup 192 package tests; corpus verify
-> 64 kasus.
+> atas v0.3.4. Dicakup 198 package tests; corpus verify
+> 70 kasus.
 > `bloodwall version` melaporkan `0.3.5`. Build dari source
 > membutuhkan Blood 0.0.30 dan Clang 16+ (Clang 18+ di Linux arm64, atau Apple Clang 17+ di macOS arm64).
 > Unreleased di main (belum di binary v0.3.5): toolchain
@@ -45,8 +45,13 @@ terhadap instalasi Cursor asli. Agent lain belum didukung.
 > (`sed -i '5d'`, `perl -i` dengan kondisi `$. == N`; edit
 > beralamat konten `sed -i 's/old/new/'` lewat), deny
 > self-truncation (`cat f > f`; append dan file berbeda
-> lewat), dan mismatch versi Blood vs pin toolchain
-> `package.blood` di `scan --ci` (heuristik).
+> lewat), mismatch versi Blood vs pin toolchain
+> `package.blood` di `scan --ci` (heuristik), dan guard
+> perintah pencetak secret: `terraform output -json`,
+> `gh auth token`, `docker inspect`,
+> `kubectl config view --raw`, perintah cetak token cloud
+> dan baca secret-manager ask dulu (`terraform output`
+> biasa, `docker ps`, `kubectl get pods` lewat).
 
 | Platform | Verifikasi |
 |---|---|
