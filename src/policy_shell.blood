@@ -253,7 +253,7 @@ fn strip_redirects(seg: Segment) -> Segment {
         }
         i += 1
     }
-    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
+    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope, scope_brace: seg.scope_brace, join_op: seg.join_op }
 }
 
 // Any token equal to needle or needle=value with a truthy value:
@@ -1743,9 +1743,34 @@ fn terraform_named_output(seg: Segment) -> bool {
 // it. Ask tier; a scoped subtree (grep -r x src/, tar src,
 // git add src/file) passes.
 fn broad_root(token: str) -> bool {
-    token == "." || token == "./" || token == "*" || token == "~" ||
-        token == "~/" || token == "/" || token == "$$HOME" ||
-        token == "$${HOME}" || token == ".." || token == "../"
+    // Normalize equivalent spellings (PR48 r3): ./. ././ .//
+    // are ".", ./.. is ".."; real subdirs stay scoped.
+    if token == "*" || token == "~" || token == "~/" ||
+        token == "/" {
+        return true
+    }
+    let parts = token.split("/")
+    let kept: Vec<str> = []
+    let pi: u64 = 0
+    while (pi < parts.len()) {
+        let p_opt = parts.get_view(pi)
+        if p_opt is .Some(p) {
+            if p.len() > 0 && p != "." {
+                kept.push(p.to_owned())
+            }
+        }
+        pi += 1
+    }
+    if kept.len() == 0 {
+        return token.starts_with("/") == false
+    }
+    if kept.len() == 1 {
+        let only = kept.get_view(0)
+        if only is .Some(o) {
+            return o == ".."
+        }
+    }
+    false
 }
 
 // Search options whose next token is an argument, not the
@@ -1760,6 +1785,28 @@ fn search_option_operand(token: str) -> bool {
         token == "--glob" || token == "--type" ||
         token == "--type-not" || token == "--max-depth" ||
         token == "--threads" || token == "-j"
+}
+
+// git commit -av -m: a before first value-taking letter
+// (m F C c t S u) stages all; rest is that option operand.
+fn commit_cluster_has_a(token: str) -> bool {
+    if token.len() <= 2 || token.byte(0) != 45 ||
+        token.byte(1) == 45 {
+        return false
+    }
+    let j: u64 = 1
+    while (j < token.len()) {
+        let c = token.byte(j)
+        if c == 97 {
+            return true
+        }
+        if c == 109 || c == 70 || c == 67 || c == 99 ||
+            c == 116 || c == 83 || c == 117 {
+            return false
+        }
+        j += 1
+    }
+    false
 }
 
 fn recursive_sweep(seg: Segment, program: str) -> str {
@@ -1816,10 +1863,30 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         // rg is recursive by default but honours ignore files;
         // only --hidden/--no-ignore over a broad root sweeps
         // credential files in.
+        // Count u in short clusters cumulatively: -nuuu and
+        // -u -u are unrestricted like -uu (PR48 r3).
+        let u_count: u64 = 0
+        let ui = pidx + 1
+        while (ui < seg.tokens.len()) {
+            let ut_opt = seg.tokens.get_view(ui)
+            if ut_opt is .Some(ut) {
+                if ut.len() > 1 && ut.byte(0) == 45 &&
+                    ut.byte(1) != 45 {
+                    let uj: u64 = 1
+                    while (uj < ut.len()) {
+                        if ut.byte(uj) == 117 {
+                            u_count += 1
+                        }
+                        uj += 1
+                    }
+                }
+            }
+            ui += 1
+        }
         if seg_has(seg, "--hidden") == false &&
             seg_has(seg, "--no-ignore") == false &&
             seg_has(seg, "--no-ignore-vcs") == false &&
-            seg_has(seg, "-uu") == false && seg_has(seg, "-uuu") == false {
+            u_count < 2 {
             return ""
         }
         let broad = false
@@ -1968,9 +2035,7 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
                     let tok = seg.tokens.get_view(i)
                     if tok is .Some(token) {
                         if token == "--all" || token == "-a" ||
-                            (token.len() > 2 && token.byte(0) == 45 &&
-                            token.byte(1) != 45 && token.contains("a") &&
-                            token.contains("m")) {
+                            commit_cluster_has_a(token) {
                             return "git commit -a stages every tracked change, which can include credential files. Confirm after checking git status, or commit the named paths."
                         }
                     }
@@ -2650,16 +2715,57 @@ fn contains_env_ref(lowered: str) -> bool {
 // suffixed file (.env.sample.local) must stay visible. Env
 // object access (process.env, import.meta.env) is a lookup,
 // not a credential file, and is neutralised too.
+// Replace name.env only when preceded by non-path char and
+// followed by .member or a non-name char that is not a
+// file suffix: bun.env.local / config/bun.env stay.
+fn neutralise_env_access(text: str, name: str, allow_member: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < text.len()) {
+        let matched = i + name.len() <= text.len() &&
+            text[i..i + name.len()] == name
+        if matched {
+            let before_ok = i == 0 ||
+                (bloodwall.redact.is_alnum(text.byte(i - 1)) == false &&
+                text.byte(i - 1) != 95 && text.byte(i - 1) != 47 &&
+                text.byte(i - 1) != 46 && text.byte(i - 1) != 45)
+            let after = i + name.len()
+            // Bare process.env is an env dump: stay visible.
+            // Only named member access neutralises.
+            let after_ok = allow_member &&
+                after + 1 < text.len() &&
+                text.byte(after) == 46 &&
+                bloodwall.redact.is_alnum(text.byte(after + 1))
+            if before_ok && after_ok {
+                let rep = name.replace(".", "")
+                let k: u64 = 0
+                while (k < rep.len()) {
+                    out.push_byte(rep.byte(k))
+                    k += 1
+                }
+                out.push_byte(95)
+                i = after + 1
+                continue
+            }
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    let done = try out.to_str()
+    if done is .Ok(t) {
+        return t
+    }
+    text.clone()
+}
+
 fn neutralise_env_templates(text: str) -> str {
     let out = "${text} "
-    out = out.replace("process.env.", "processenv_")
-        .replace("process.env", "processenv")
-        .replace("import.meta.env.", "importmetaenv_")
-        .replace("import.meta.env", "importmetaenv")
-        .replace("deno.env.", "denoenv_")
-        .replace("deno.env", "denoenv")
-        .replace("bun.env.", "bunenv_")
-        .replace("bun.env", "bunenv")
+    // Only real member access: config/bun.env and
+    // bun.env.local are files, stay visible (PR48 r3).
+    out = neutralise_env_access(out, "process.env", true)
+    out = neutralise_env_access(out, "import.meta.env", true)
+    out = neutralise_env_access(out, "deno.env", false)
+    out = neutralise_env_access(out, "bun.env", false)
     let templates: Vec<str> = [".env.example", ".env.sample",
         ".env.template"]
     let endings: Vec<str> = [" ", "\"", "'", ")", "]", "}", ",",

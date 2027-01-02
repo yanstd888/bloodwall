@@ -688,30 +688,97 @@ fn collect_script_paths(command: str, base_dir: str,
     let parsed = bloodwall.policy.tokenize(command)
     let exec_dir = base_dir.clone()
     // Directory per scope: (cd sub); python3 x.py runs the
-    // parent x.py, so restore exec_dir when scope closes.
+    // parent x.py, so restore exec_dir when a subshell
+    // closes; { cd sub; } runs in the current shell, so a
+    // brace cd persists into the parent scope (PR48 r3).
     let scope_dirs: Vec<str> = [base_dir.clone()]
+    let scope_parents: Vec<u64> = [0]
+    let scope_braces: Vec<bool> = [false]
     let cur_scope: u64 = 0
+    // Failed-cd candidate: cd nope || python3 x.py runs x.py
+    // from the pre-cd directory, so keep it as a candidate
+    // unless the join is && (next command cannot run).
+    let alt_dir = ""
+    let has_alt = false
     let si: u64 = 0
     while (si < parsed.segments.len()) {
         let seg_opt = parsed.segments.get_view(si)
         if seg_opt is .Some(seg) {
             if seg.scope_id != cur_scope {
-                while (scope_dirs.len() <= seg.scope_id) {
-                    scope_dirs.push(exec_dir.clone())
-                }
-                if seg.scope_id < cur_scope {
-                    let saved = scope_dirs.get_view(seg.scope_id)
-                    if saved is .Some(d) {
-                        exec_dir = d.to_owned()
+                let entering_child = seg.scope_id > cur_scope &&
+                    seg.scope_parent == cur_scope &&
+                    scope_dirs.len() <= seg.scope_id
+                if entering_child {
+                    while (scope_dirs.len() < seg.scope_id) {
+                        scope_dirs.push(exec_dir.clone())
+                        scope_parents.push(cur_scope)
+                        scope_braces.push(false)
                     }
+                    scope_dirs.push(exec_dir.clone())
+                    scope_parents.push(seg.scope_parent)
+                    scope_braces.push(seg.scope_brace)
                 } else {
+                    // Sibling/return: restore unless every
+                    // scope closed on the way was a brace
+                    // group (its cd persists). Walk ancestry
+                    // of cur_scope up to seg.scope_parent.
+                    let restore = false
+                    let walk = cur_scope
+                    let steps: u64 = 0
+                    while (walk != seg.scope_parent && steps < 64) {
+                        let br = scope_braces.get_view(walk)
+                        if br is .Some(is_brace) {
+                            if is_brace == false && walk != 0 {
+                                restore = true
+                            }
+                        }
+                        let pa = scope_parents.get_view(walk)
+                        if pa is .Some(p) {
+                            if p == walk {
+                                break
+                            }
+                            walk = p
+                        } else {
+                            break
+                        }
+                        steps += 1
+                    }
+                    if restore {
+                        let saved =
+                            scope_dirs.get_view(seg.scope_parent)
+                        if saved is .Some(d) {
+                            exec_dir = d.to_owned()
+                        }
+                        has_alt = false
+                    }
+                    while (scope_dirs.len() <= seg.scope_id) {
+                        scope_dirs.push(exec_dir.clone())
+                        scope_parents.push(seg.scope_parent)
+                        scope_braces.push(seg.scope_brace)
+                    }
                     try {
-                        scope_dirs.set(seg.scope_id, exec_dir.clone())?
+                        scope_dirs.set(seg.scope_id,
+                            exec_dir.clone())?
                     } catch {
                         std.NotFound { .. } => scope_dirs.push(exec_dir.clone()),
                     }
+                    try {
+                        scope_parents.set(seg.scope_id,
+                            seg.scope_parent)?
+                    } catch {
+                        std.NotFound { .. } => scope_parents.push(seg.scope_parent),
+                    }
+                    try {
+                        scope_braces.set(seg.scope_id,
+                            seg.scope_brace)?
+                    } catch {
+                        std.NotFound { .. } => scope_braces.push(seg.scope_brace),
+                    }
                 }
                 cur_scope = seg.scope_id
+            }
+            if seg.join_op == 1 {
+                has_alt = false
             }
             let (idx, found) =
                 bloodwall.policy.effective_program_index(seg)
@@ -726,8 +793,54 @@ fn collect_script_paths(command: str, base_dir: str,
                     let arg_opt = seg.tokens.get_view(idx + 1)
                     if arg_opt is .Some(arg) {
                         if arg.starts_with("-") == false {
+                            alt_dir = exec_dir.clone()
+                            has_alt = true
                             exec_dir = join_exec_dir(exec_dir,
                                 arg.to_owned())
+                            try {
+                                scope_dirs.set(cur_scope,
+                                    exec_dir.clone())?
+                            } catch {
+                                std.NotFound { .. } => scope_dirs.push(exec_dir.clone()),
+                            }
+                            if seg.scope_brace {
+                                // Brace cd persists: update
+                                // ancestor scope dirs too.
+                                let walk = seg.scope_parent
+                                let steps: u64 = 0
+                                while (steps < 64) {
+                                    try {
+                                        scope_dirs.set(walk,
+                                            exec_dir.clone())?
+                                    } catch {
+                                        std.NotFound { .. } => scope_dirs.push(exec_dir.clone()),
+                                    }
+                                    // Stop at subshell boundary:
+                                    // brace cd persists in its
+                                    // shell, not beyond (r3).
+                                    let wb =
+                                        scope_braces.get_view(walk)
+                                    if walk == 0 {
+                                        break
+                                    }
+                                    if wb is .Some(is_brace) {
+                                        if is_brace == false {
+                                            break
+                                        }
+                                    }
+                                    let pa =
+                                        scope_parents.get_view(walk)
+                                    if pa is .Some(p) {
+                                        if p == walk {
+                                            break
+                                        }
+                                        walk = p
+                                    } else {
+                                        break
+                                    }
+                                    steps += 1
+                                }
+                            }
                         }
                     }
                 }
@@ -750,6 +863,11 @@ fn collect_script_paths(command: str, base_dir: str,
                                         push_unique(mut out,
                                             join_exec_dir(exec_dir,
                                                 script.to_owned()))
+                                        if has_alt {
+                                            push_unique(mut out,
+                                                join_exec_dir(alt_dir,
+                                                    script.to_owned()))
+                                        }
                                     }
                                 }
                                 break
@@ -760,6 +878,11 @@ fn collect_script_paths(command: str, base_dir: str,
                                     push_unique(mut out,
                                         join_exec_dir(exec_dir,
                                             tok.to_owned()))
+                                    if has_alt {
+                                        push_unique(mut out,
+                                            join_exec_dir(alt_dir,
+                                                tok.to_owned()))
+                                    }
                                 }
                                 break
                             }
@@ -771,7 +894,13 @@ fn collect_script_paths(command: str, base_dir: str,
                                 tok.byte(0) == 45 &&
                                 tok.byte(1) != 45 &&
                                 tok.contains("c")
-                            if tok == "-c" || tok == "-e" ||
+                            let is_shell_prog =
+                                prog_base == "sh" ||
+                                prog_base == "bash" ||
+                                prog_base == "zsh"
+                            if tok == "-c" ||
+                                (tok == "-e" &&
+                                is_shell_prog == false) ||
                                 tok == "-command" ||
                                 tok == "--command" ||
                                 shell_c_cluster {
@@ -822,6 +951,10 @@ fn collect_script_paths(command: str, base_dir: str,
                         prog.contains("\\skills\\")) {
                     push_unique(mut out,
                         join_exec_dir(exec_dir, prog))
+                    if has_alt {
+                        push_unique(mut out,
+                            join_exec_dir(alt_dir, prog))
+                    }
                 }
             }
         }
@@ -1992,6 +2125,19 @@ test "bash script paths" {
     assert bash_script_paths("(cd sub && python3 x.py)").get_view(0) == .Some("sub/x.py")
     assert bash_script_paths("bash -lc 'python3 x.py'").get_view(0) == .Some("x.py")
     assert bash_script_paths("zsh -ic 'python3 x.py'").len() == 1
+    // PR48 round3: sibling subshell, top cd retained,
+    // brace cd persists, failed cd candidates, bash -e.
+    assert bash_script_paths("(cd sub); (python3 x.py)").get_view(0) == .Some("x.py")
+    assert bash_script_paths("cd a; (cd b); (python3 x.py)").get_view(0) == .Some("a/x.py")
+    assert bash_script_paths("cd parent; (true); python3 x.py").get_view(0) == .Some("parent/x.py")
+    assert bash_script_paths("{ cd sub; }; python3 x.py").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("{ cd sub; }; { python3 x.py; }").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("(cd sub; { cd inner; }); python3 x.py").get_view(0) == .Some("x.py")
+    assert bash_script_paths("cd nope || python3 x.py").len() == 2
+    assert bash_script_paths("cd nope; python3 x.py").len() == 2
+    assert bash_script_paths("cd sub && python3 x.py").len() == 1
+    assert bash_script_paths("bash -e deploy.sh").get_view(0) == .Some("deploy.sh")
+    assert bash_script_paths("sh -e run.sh").len() == 1
 }
 
 test "persistence write guard" {

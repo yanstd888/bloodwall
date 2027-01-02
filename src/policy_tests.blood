@@ -1132,4 +1132,18 @@ test "indirect script and recursive sweep guards" {
     assert decide_bash("node -e 'console.log(import.meta.env, import.meta.env.MODE)'", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git add -A --chmod +x", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git add -A --chmod=+x src/", "/app", "/home/u", cfg).action == ALLOW
+    // PR48 round3 minors
+    assert decide_bash("grep -r API_KEY ./.", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -r API_KEY ././", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -r API_KEY .//", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -r API_KEY src/.", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rg -nuuu API_KEY .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg -u -u API_KEY .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rg -u API_KEY src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git commit -av -m wip", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git commit -vm wip", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("python3 -c \"print(open('config/bun.env').read())\"", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("python3 -c \"print(open('bun.env.local').read())\"", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("python3 -c \"print(open('config/deno.env').read())\"", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("python3 -c \"print(open('deno.env.local').read())\"", "/app", "/home/u", cfg).action == ASK
 }

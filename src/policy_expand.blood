@@ -1324,7 +1324,7 @@ fn closing_stdin_source(segments: Vec<Segment>, index: u64, assigns: Vec<str>) -
     if seg_opt is .None {
         return (false, .None)
     }
-    let seg = Segment { quoted_ops: [], tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
+    let seg = Segment { quoted_ops: [], tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0, scope_brace: false, join_op: 0 }
     if seg_opt is .Some(found) {
         seg = found
     }
@@ -2096,7 +2096,7 @@ fn resolve_segment(seg: Segment, assigns: Vec<str>) -> Segment {
     if changed == false {
         return seg.clone()
     }
-    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
+    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope, scope_brace: seg.scope_brace, join_op: seg.join_op }
 }
 
 // $(echo rm) -rf src: the substitution segment prints the
@@ -2172,7 +2172,7 @@ fn resolve_all(segments: Vec<Segment>, snapshots: Vec<Vec<str>>) -> Vec<Segment>
                             }
                             qi += 1
                         }
-                        resolved = Segment { quoted_ops: shifted_ops, tokens: tokens, pipe_from_prev: resolved.pipe_from_prev, heredoc: resolved.heredoc, heredoc_quoted: resolved.heredoc_quoted, from_substitution: resolved.from_substitution, scope_id: resolved.scope_id, scope_parent: resolved.scope_parent, closed_scope: resolved.closed_scope }
+                        resolved = Segment { quoted_ops: shifted_ops, tokens: tokens, pipe_from_prev: resolved.pipe_from_prev, heredoc: resolved.heredoc, heredoc_quoted: resolved.heredoc_quoted, from_substitution: resolved.from_substitution, scope_id: resolved.scope_id, scope_parent: resolved.scope_parent, closed_scope: resolved.closed_scope, scope_brace: resolved.scope_brace, join_op: resolved.join_op }
                     }
                 }
             }
