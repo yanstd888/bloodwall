@@ -52,7 +52,7 @@ OUT=$("$BIN" explain --tool Grep --input '{"pattern":"KEY","path":"/app/.env"}' 
 check "B explain grep credential deny" contains "$OUT" 'decision: deny'
 OUT=$("$BIN" verify 2>&1); RC=$?
 check "B verify corpus" test "$RC" -eq 0
-check "B verify count" contains "$OUT" '111/111'
+check "B verify count" contains "$OUT" '114/114'
 
 hook() { printf '%s' "$1" | "$BIN" hook; }
 KEY="sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
@@ -382,6 +382,19 @@ OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n18\",\"cwd\":\
 check "N tar backup flag tree ask" contains "$OUT" 'ask'
 OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n19\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd missing; bash -c 'python3 x.py'\"}}")
 check "N nested bash alt candidate ask" contains "$OUT" 'ask'
+# PR48 fresh minors: nested shell own failed-cd
+# candidates, grep -T flag, long-option operands.
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n20\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd sub && bash -c 'cd missing; python3 y.py'\"}}")
+check "N nested cd candidate ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n21\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"grep -r -T API_KEY src/\"}}")
+RC=$?
+allow_check "N grep -T flag allow"
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n22\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"grep -r --exclude-dir . API_KEY src/\"}}")
+RC=$?
+allow_check "N grep exclude-dir operand allow"
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n23\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rg --hidden --iglob . API_KEY src/\"}}")
+RC=$?
+allow_check "N rg iglob operand allow"
 
 if [ "$FAIL" -eq 0 ]; then echo "guard tier1: PASS"; else echo "guard tier1: FAIL"; fi
 exit "$FAIL"
