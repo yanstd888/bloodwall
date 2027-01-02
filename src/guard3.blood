@@ -665,19 +665,86 @@ fn read_skill_file(path: str, rel: str) -> SkillFile needs { std.sys.Fs } {
 // Join a script path onto the directory the command will
 // actually run it from (cd src && python3 x.py resolves
 // src/x.py, not ./x.py). Lexical only.
-fn join_exec_dir(dir: str, path: str) -> str {
-    if dir.len() == 0 || path.starts_with("/") ||
-        path.starts_with("~/") {
-        return path.clone()
+// Lexical ./.. normalization (PR48 r5 minor): cd sub/..
+// is the original directory, cd ./sub is sub, and a script
+// at sub/../x.py is x.py. Leading .. that cannot pop a
+// real component is kept for relative paths.
+fn normalize_lexical(path: str) -> str {
+    let prefix = ""
+    let rest = path.clone()
+    if rest.starts_with("/") {
+        prefix = "/"
+        while (rest.starts_with("/")) {
+            rest = rest[1..rest.len()].clone()
+        }
+    } else if rest == "~" || rest.starts_with("~/") {
+        prefix = "~/"
+        if rest.len() > 1 {
+            rest = rest[2..rest.len()].clone()
+        } else {
+            rest = ""
+        }
     }
-    let rel = path.clone()
-    if rel.starts_with("./") {
-        rel = rel[2..rel.len()].clone()
+    let parts = rest.split("/")
+    let kept: Vec<str> = []
+    let pi: u64 = 0
+    while (pi < parts.len()) {
+        let p_opt = parts.get_view(pi)
+        if p_opt is .Some(p) {
+            if p.len() == 0 || p == "." {
+                // skip
+            } else if p == ".." {
+                let popped = false
+                if kept.len() > 0 {
+                    let last = kept.get_view(kept.len() - 1)
+                    if last is .Some(l) {
+                        if l != ".." {
+                            let dropped = try kept.pop()
+                            if dropped is .Ok(_) {
+                                popped = true
+                            }
+                        }
+                    }
+                }
+                if popped == false && prefix.len() == 0 {
+                    kept.push("..")
+                }
+            } else {
+                kept.push(p.to_owned())
+            }
+        }
+        pi += 1
+    }
+    let out = prefix.clone()
+    let ki: u64 = 0
+    while (ki < kept.len()) {
+        let k_opt = kept.get_view(ki)
+        if k_opt is .Some(k) {
+            if out.len() > 0 && out.ends_with("/") == false {
+                out = "${out}/"
+            }
+            out = "${out}${k}"
+        }
+        ki += 1
+    }
+    if out == "~/" {
+        return "~"
+    }
+    out
+}
+
+fn join_exec_dir(dir: str, path: str) -> str {
+    if path.starts_with("/") || path.starts_with("~/") ||
+        path == "~" {
+        return normalize_lexical(path)
+    }
+    if dir.len() == 0 {
+        return normalize_lexical(path)
     }
     if dir.ends_with("/") {
-        return "${dir}${rel}"
+        return normalize_lexical("${dir}${path}")
     }
-    "${dir}/${rel}"
+    normalize_lexical("${dir}/${path}")
 }
 
 fn collect_script_paths(command: str, base_dir: str,
@@ -692,6 +759,11 @@ fn collect_script_paths(command: str, base_dir: str,
     // closes; { cd sub; } runs in the current shell, so a
     // brace cd persists into the parent scope (PR48 r3).
     let scope_dirs: Vec<str> = [base_dir.clone()]
+    // Failed-cd candidate per scope, restored with the
+    // directory when a subshell returns (PR48 r5):
+    // cd missing; (true); python3 x.py can run root x.py.
+    let scope_alts: Vec<str> = [""]
+    let scope_has_alt: Vec<bool> = [false]
     let scope_parents: Vec<u64> = [0]
     let scope_braces: Vec<bool> = [false]
     let cur_scope: u64 = 0
@@ -717,6 +789,8 @@ fn collect_script_paths(command: str, base_dir: str,
                     while (scope_dirs.len() < seg.scope_id) {
                         let gap = scope_dirs.len()
                         scope_dirs.push(exec_dir.clone())
+                        scope_alts.push(alt_dir.clone())
+                        scope_has_alt.push(has_alt)
                         let gp = parsed.scope_parents.get_view(gap)
                         if gp is .Some(v) {
                             scope_parents.push(v)
@@ -731,6 +805,8 @@ fn collect_script_paths(command: str, base_dir: str,
                         }
                     }
                     scope_dirs.push(exec_dir.clone())
+                    scope_alts.push(alt_dir.clone())
+                    scope_has_alt.push(has_alt)
                     scope_parents.push(seg.scope_parent)
                     scope_braces.push(seg.scope_brace)
                 } else {
@@ -772,11 +848,27 @@ fn collect_script_paths(command: str, base_dir: str,
                         if saved is .Some(d) {
                             exec_dir = d.to_owned()
                         }
-                        has_alt = false
+                        // Parent candidates return too: a
+                        // failed parent cd still leaves the
+                        // pre-cd directory possible (r5).
+                        let saved_alt =
+                            scope_alts.get_view(dest_scope)
+                        if saved_alt is .Some(a) {
+                            alt_dir = a.to_owned()
+                        }
+                        let saved_has =
+                            scope_has_alt.get_view(dest_scope)
+                        if saved_has is .Some(h) {
+                            has_alt = h
+                        } else {
+                            has_alt = false
+                        }
                     }
                     while (scope_dirs.len() <= seg.scope_id) {
                         let gap = scope_dirs.len()
                         scope_dirs.push(exec_dir.clone())
+                        scope_alts.push(alt_dir.clone())
+                        scope_has_alt.push(has_alt)
                         let gp = parsed.scope_parents.get_view(gap)
                         if gp is .Some(v) {
                             scope_parents.push(v)
@@ -795,6 +887,18 @@ fn collect_script_paths(command: str, base_dir: str,
                             exec_dir.clone())?
                     } catch {
                         std.NotFound { .. } => scope_dirs.push(exec_dir.clone()),
+                    }
+                    try {
+                        scope_alts.set(seg.scope_id,
+                            alt_dir.clone())?
+                    } catch {
+                        std.NotFound { .. } => scope_alts.push(alt_dir.clone()),
+                    }
+                    try {
+                        scope_has_alt.set(seg.scope_id,
+                            has_alt)?
+                    } catch {
+                        std.NotFound { .. } => scope_has_alt.push(has_alt),
                     }
                     try {
                         scope_parents.set(seg.scope_id,
@@ -831,21 +935,70 @@ fn collect_script_paths(command: str, base_dir: str,
                 }
                 let prog_base = lower(base_name(prog))
                 if prog_base == "cd" || prog_base == "pushd" {
-                    let arg_opt = seg.tokens.get_view(idx + 1)
-                    if arg_opt is .Some(arg) {
-                        if arg.starts_with("-") == false {
+                    // Leading options are not the directory:
+                    // cd -- sub, cd -P sub, pushd -n sub
+                    // (PR48 r5). pushd -n only stacks, it
+                    // does not change directory; pushd +N
+                    // rotates to an unknown entry.
+                    let cd_arg = ""
+                    let cd_have = false
+                    let cd_no_change = false
+                    let cd_end_opts = false
+                    let ai = idx + 1
+                    while (ai < seg.tokens.len() &&
+                        cd_have == false) {
+                        let tok_opt = seg.tokens.get_view(ai)
+                        if tok_opt is .Some(tok) {
+                            if cd_end_opts == false &&
+                                tok == "--" {
+                                cd_end_opts = true
+                            } else if cd_end_opts == false &&
+                                tok.len() > 1 &&
+                                tok.starts_with("-") {
+                                if prog_base == "pushd" &&
+                                    tok.byte(1) != 45 &&
+                                    tok.contains("n") {
+                                    cd_no_change = true
+                                }
+                            } else if prog_base == "pushd" &&
+                                cd_end_opts == false &&
+                                tok.len() > 1 &&
+                                tok.starts_with("+") {
+                                cd_no_change = true
+                            } else {
+                                cd_arg = tok.to_owned()
+                                cd_have = true
+                            }
+                        }
+                        ai += 1
+                    }
+                    if cd_have && cd_no_change == false &&
+                        cd_arg != "-" {
+                        {
                             alt_dir = exec_dir.clone()
                             has_alt = true
                             if seg.pipe_from_prev == false {
                                 prev_was_cd = true
                             }
                             exec_dir = join_exec_dir(exec_dir,
-                                arg.to_owned())
+                                cd_arg)
                             try {
                                 scope_dirs.set(cur_scope,
                                     exec_dir.clone())?
                             } catch {
                                 std.NotFound { .. } => scope_dirs.push(exec_dir.clone()),
+                            }
+                            try {
+                                scope_alts.set(cur_scope,
+                                    alt_dir.clone())?
+                            } catch {
+                                std.NotFound { .. } => scope_alts.push(alt_dir.clone()),
+                            }
+                            try {
+                                scope_has_alt.set(cur_scope,
+                                    has_alt)?
+                            } catch {
+                                std.NotFound { .. } => scope_has_alt.push(has_alt),
                             }
                             if seg.scope_brace {
                                 // Brace cd persists: update
@@ -858,6 +1011,18 @@ fn collect_script_paths(command: str, base_dir: str,
                                             exec_dir.clone())?
                                     } catch {
                                         std.NotFound { .. } => scope_dirs.push(exec_dir.clone()),
+                                    }
+                                    try {
+                                        scope_alts.set(walk,
+                                            alt_dir.clone())?
+                                    } catch {
+                                        std.NotFound { .. } => scope_alts.push(alt_dir.clone()),
+                                    }
+                                    try {
+                                        scope_has_alt.set(walk,
+                                            has_alt)?
+                                    } catch {
+                                        std.NotFound { .. } => scope_has_alt.push(has_alt),
                                     }
                                     // Stop at subshell boundary:
                                     // brace cd persists in its
@@ -2191,6 +2356,25 @@ test "bash script paths" {
     assert bash_script_paths("cd nope || true && python3 x.py").len() == 2
     assert bash_script_paths("cd nope && true; python3 x.py").len() == 2
     assert bash_script_paths("cd sub && true && python3 x.py").len() == 1
+    // PR48 r5: parent candidates restored on subshell
+    // return; cd/pushd leading options; ./.. normalized;
+    // pending && survives a newline.
+    assert bash_script_paths("cd missing; (true); python3 x.py").len() == 2
+    assert bash_script_paths("cd missing; (true); python3 x.py").get_view(0) == .Some("missing/x.py")
+    assert bash_script_paths("cd missing; (true); python3 x.py").get_view(1) == .Some("x.py")
+    assert bash_script_paths("cd a; (cd b); python3 x.py").len() == 2
+    assert bash_script_paths("cd -- sub && python3 x.py").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("cd -P sub && python3 x.py").len() == 1
+    assert bash_script_paths("cd -PL sub && python3 x.py").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("cd -P -- sub && python3 x.py").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("pushd sub && python3 x.py").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("pushd -n sub && python3 x.py").get_view(0) == .Some("x.py")
+    assert bash_script_paths("cd sub/.. && python3 x.py").get_view(0) == .Some("x.py")
+    assert bash_script_paths("cd ./sub && python3 x.py").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("cd sub/../other && python3 x.py").get_view(0) == .Some("other/x.py")
+    assert bash_script_paths("cd a/b/../../c && python3 x.py").get_view(0) == .Some("c/x.py")
+    assert bash_script_paths("cd sub &&\npython3 x.py").len() == 1
+    assert bash_script_paths("cd sub\npython3 x.py").len() == 2
 }
 
 test "persistence write guard" {

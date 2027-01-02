@@ -429,6 +429,9 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "grep recursive braced HOME asks", tool: "Bash", input: "grep -r API_KEY $${HOME}/", expect: policy.ASK })
     cases.push(VerifyCase { label: "non-ascii then cat env denied", tool: "Bash", input: "python3 -c \"print('café')\"; cat .env", expect: policy.DENY })
     cases.push(VerifyCase { label: "git add -A chmod asks", tool: "Bash", input: "git add -A --chmod +x", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git add repo-wide pathspec asks", tool: "Bash", input: "git add :/", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git add root-scoped pathspec allowed", tool: "Bash", input: "git add :/src/main.py", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "tar exclude operand allowed", tool: "Bash", input: "tar --exclude . -cf out.tar src/", expect: policy.ALLOW })
     cases
 }
 

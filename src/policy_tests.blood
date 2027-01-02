@@ -1153,4 +1153,18 @@ test "indirect script and recursive sweep guards" {
     assert decide_bash("python3 -c \"print(open('bun.env.local').read())\"", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("python3 -c \"print(open('config/deno.env').read())\"", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("python3 -c \"print(open('deno.env.local').read())\"", "/app", "/home/u", cfg).action == ASK
+    // PR48 r5: repo-wide git pathspec; tar operands
+    assert decide_bash("git add :/", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git add -A :/", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git add ':(top)'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git add :/src/main.py", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git add -A :/src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar --exclude . -cf out.tar src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar --exclude=. -cf out.tar src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar -C . -cf out.tar src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar -cf . src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar cf out.tar src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("tar cCf sub out.tar .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tar -cf out.tar -- .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tar --exclude src -cf out.tar .", "/app", "/home/u", cfg).action == ASK
 }

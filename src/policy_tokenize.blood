@@ -103,9 +103,11 @@ pub fn tokenize(command: str) -> Parsed {
                 i += 1
             }
         } else if b == 10 || b == 13 {
-            join_op_now = 0
             // Newline/CR is a command separator (A5-1), not mere
             // whitespace: "echo hi\nrm -rf src" is two commands.
+            // A pending join operator survives the newline
+            // (cd sub &&\npython3 x.py keeps &&, PR48 r5);
+            // it resets only once a segment is pushed.
             if has_cur {
                 let text = try cur.to_str()
                 if text is .Ok(t) {
@@ -122,6 +124,7 @@ pub fn tokenize(command: str) -> Parsed {
                 tokens = []
                 quoted_ops = []
                 pipe_next = false
+                join_op_now = 0
             }
             if b == 13 && i + 1 < command.len() && command.byte(i + 1) == 10 {
                 i += 2

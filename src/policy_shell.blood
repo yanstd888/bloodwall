@@ -1775,6 +1775,43 @@ fn broad_root(token: str) -> bool {
     false
 }
 
+// Repository-wide git pathspec magic (PR48 r5): :/ and
+// :(top) name the repository root from any subdirectory,
+// so git add :/ stages the root tree like git add -A.
+// :/src/file stays scoped to that path.
+fn repo_wide_pathspec(token: str) -> bool {
+    if token == ":/" || token == ":/." || token == ":/./" {
+        return true
+    }
+    if token.starts_with(":(") {
+        let close: u64 = 0
+        let found = false
+        let i: u64 = 2
+        while (i < token.len()) {
+            if token.byte(i) == 41 {
+                close = i
+                found = true
+                break
+            }
+            i += 1
+        }
+        if found {
+            let magic = token[2..close].clone()
+            let rest = token[close + 1..token.len()].clone()
+            let top = magic == "top" ||
+                magic.starts_with("top,") ||
+                magic.contains(",top,") ||
+                magic.ends_with(",top")
+            if top && (rest.len() == 0 || rest == "." ||
+                rest == "/" || rest == "/." ||
+                rest == "./") {
+                return true
+            }
+        }
+    }
+    false
+}
+
 // Search options whose next token is an argument, not the
 // pattern or a path: grep -A 1, rg -g '*.py', -e PAT.
 fn search_option_operand(token: str) -> bool {
@@ -1809,6 +1846,76 @@ fn commit_cluster_has_a(token: str) -> bool {
         j += 1
     }
     false
+}
+
+// tar option letters whose argument is a separate or
+// attached operand, never an archive member:
+// b C f F I K L N T V X g.
+fn tar_operand_letter(c: u8) -> bool {
+    c == 98 || c == 67 || c == 102 || c == 70 ||
+        c == 73 || c == 75 || c == 76 || c == 78 ||
+        c == 84 || c == 86 || c == 88 || c == 103
+}
+
+// Old-style first cluster (tar cf ...): only known mode
+// and operand letters, so a member named src is not one.
+fn tar_old_cluster(token: str) -> bool {
+    if token.len() == 0 {
+        return false
+    }
+    let j: u64 = 0
+    while (j < token.len()) {
+        let c = token.byte(j)
+        let known = c == 99 || c == 116 || c == 120 ||
+            c == 114 || c == 117 || c == 118 || c == 106 ||
+            c == 74 || c == 122 || c == 112 || c == 115 ||
+            c == 119 || c == 109 || c == 111 || c == 65 ||
+            c == 72 || tar_operand_letter(c)
+        if known == false {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+// Long tar options taking an operand (--exclude . is a
+// pattern, --file out.tar the archive, -C's --directory
+// the change-to dir; none is a member).
+fn tar_long_operand(token: str) -> bool {
+    let name = token.clone()
+    let i: u64 = 0
+    while (i < token.len()) {
+        if token.byte(i) == 61 {
+            name = token[0..i].clone()
+            break
+        }
+        i += 1
+    }
+    name == "--file" || name == "--directory" ||
+        name == "--exclude" || name == "--files-from" ||
+        name == "--exclude-from" || name == "--transform" ||
+        name == "--use-compress-program" ||
+        name == "--owner" || name == "--group" ||
+        name == "--mode" || name == "--mtime" ||
+        name == "--format" || name == "--label" ||
+        name == "--newer" || name == "--newer-mtime" ||
+        name == "--starting-file" ||
+        name == "--tape-length" ||
+        name == "--blocking-factor" ||
+        name == "--info-script" ||
+        name == "--checkpoint-action" ||
+        name == "--listed-incremental" ||
+        name == "--level" || name == "--suffix" ||
+        name == "--backup" ||
+        name == "--strip-components" ||
+        name == "--warning" || name == "--quote-chars" ||
+        name == "--quoting-style" ||
+        name == "--record-size" || name == "--volno-file" ||
+        name == "--rmt-command" || name == "--rsh-command" ||
+        name == "--pax-option" ||
+        name == "--sort" || name == "--clamp-mtime" ||
+        name == "--hole-detection"
 }
 
 fn recursive_sweep(seg: Segment, program: str) -> str {
@@ -1923,21 +2030,63 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         return ""
     }
     if program == "tar" {
+        // Option operands are not members (PR48 r5 minor):
+        // tar --exclude . -cf out.tar src/ archives src,
+        // and the archive name after -f is not a member.
         let creates = seg_has(seg, "--create")
         let broad = false
         let i = pidx + 1
+        let members_only = false
         while (i < seg.tokens.len()) {
             let tok = seg.tokens.get_view(i)
             if tok is .Some(token) {
-                if i == pidx + 1 && token.starts_with("-") == false &&
-                    token.len() <= 6 {
-                    // old-style cluster: tar cf out.tar .
-                    if token.contains("c") { creates = true }
-                } else if token.len() > 1 && token.byte(0) == 45 &&
-                    token.byte(1) != 45 && token.contains("c") {
-                    creates = true
+                if members_only {
+                    if broad_root(token) { broad = true }
+                } else if token == "--" {
+                    members_only = true
+                } else if i == pidx + 1 &&
+                    token.starts_with("-") == false &&
+                    token.len() <= 6 &&
+                    tar_old_cluster(token) {
+                    // Old-style cluster: tar cf out.tar .
+                    // Operand letters consume following
+                    // tokens in order (cCf dir out.tar).
+                    let j: u64 = 0
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 99 { creates = true }
+                        if tar_operand_letter(c) {
+                            i += 1
+                        }
+                        j += 1
+                    }
+                } else if token.starts_with("--") {
+                    if tar_long_operand(token) {
+                        if token.contains("=") == false {
+                            i += 1
+                        }
+                    }
+                } else if token.len() > 1 &&
+                    token.byte(0) == 45 {
+                    // Short cluster: scan until an operand
+                    // letter; the rest of the token is its
+                    // attached argument, else the next
+                    // token is (-cf out.tar, -f out.tar).
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 99 { creates = true }
+                        if tar_operand_letter(c) {
+                            if j + 1 >= token.len() {
+                                i += 1
+                            }
+                            break
+                        }
+                        j += 1
+                    }
+                } else if broad_root(token) {
+                    broad = true
                 }
-                if broad_root(token) { broad = true }
             }
             i += 1
         }
@@ -2019,7 +2168,8 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
                             token.byte(1) != 45 &&
                             (token.contains("A") || token.contains("u"))) {
                             all_flag = true
-                        } else if broad_root(token) {
+                        } else if broad_root(token) ||
+                            repo_wide_pathspec(token) {
                             broad_spec = true
                         } else if token.starts_with("-") == false {
                             scoped_spec = true
