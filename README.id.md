@@ -34,7 +34,7 @@ terhadap instalasi Cursor asli. Agent lain belum didukung.
 > audit manifest Blood dan bundle skill, session guard,
 > persistence-write dan install guard dependensi baru, di
 > atas v0.3.4. Dicakup 198 package tests; corpus verify
-> 70 kasus.
+> 76 kasus.
 > `bloodwall version` melaporkan `0.3.5`. Build dari source
 > membutuhkan Blood 0.0.30 dan Clang 16+ (Clang 18+ di Linux arm64, atau Apple Clang 17+ di macOS arm64).
 > Unreleased di main (belum di binary v0.3.5): toolchain
@@ -174,7 +174,7 @@ penghematan sesi asli yang diklaim (angka corpus sintetis di
   pengulangan identik.
 - `bloodwall explain -- rm -rf src` mencetak keputusan, jenis
   rule, dan alternatif yang lebih aman tanpa mengeksekusi apa pun.
-- `bloodwall verify` menjalankan corpus guard bawaan (54 kasus di v0.3.5, 64 di main, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable dan persistence-write;
+- `bloodwall verify` menjalankan corpus guard bawaan (54 kasus di v0.3.5, 76 di main, termasuk apply_patch/WebFetch/NotebookEdit/perintah unparseable dan persistence-write;
   serangan + bersih) lewat keputusan yang sama.
 - Audit scan paket Blood (`package.blood` / `workspace.blood` /
   source `.blood`: `caps` hilang, caps Net/Process/Db dan Grants

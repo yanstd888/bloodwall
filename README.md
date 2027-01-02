@@ -39,7 +39,7 @@ yet (see FAQ).
 > Blood-manifest and skill-bundle audits, session guards,
 > persistence-write and new-dependency install guards, on
 > top of v0.3.4. Covered by 198 package tests; verify
-> corpus 70 cases.
+> corpus 76 cases.
 > `bloodwall version` reports `0.3.5`.
 > Building from source needs Blood 0.0.30 and Clang 16+ (Clang 18+ on Linux arm64, or Apple Clang 17+ on macOS arm64).
 > Unreleased on main (not in the v0.3.5 binary): Blood

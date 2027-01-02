@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Secret-printing command guard (198 tests, verify corpus
-  64 -> 70 cases): commands whose whole job is printing
+  64 -> 76 cases): commands whose whole job is printing
   credential material ask first, because output lands in
   the transcript verbatim and later redaction cannot
   un-send it: `terraform/tofu output -json|-raw`, `show`
