@@ -687,10 +687,32 @@ fn collect_script_paths(command: str, base_dir: str,
     }
     let parsed = bloodwall.policy.tokenize(command)
     let exec_dir = base_dir.clone()
+    // Directory per scope: (cd sub); python3 x.py runs the
+    // parent x.py, so restore exec_dir when scope closes.
+    let scope_dirs: Vec<str> = [base_dir.clone()]
+    let cur_scope: u64 = 0
     let si: u64 = 0
     while (si < parsed.segments.len()) {
         let seg_opt = parsed.segments.get_view(si)
         if seg_opt is .Some(seg) {
+            if seg.scope_id != cur_scope {
+                while (scope_dirs.len() <= seg.scope_id) {
+                    scope_dirs.push(exec_dir.clone())
+                }
+                if seg.scope_id < cur_scope {
+                    let saved = scope_dirs.get_view(seg.scope_id)
+                    if saved is .Some(d) {
+                        exec_dir = d.to_owned()
+                    }
+                } else {
+                    try {
+                        scope_dirs.set(seg.scope_id, exec_dir.clone())?
+                    } catch {
+                        std.NotFound { .. } => scope_dirs.push(exec_dir.clone()),
+                    }
+                }
+                cur_scope = seg.scope_id
+            }
             let (idx, found) =
                 bloodwall.policy.effective_program_index(seg)
             if found {
@@ -741,9 +763,18 @@ fn collect_script_paths(command: str, base_dir: str,
                                 }
                                 break
                             }
+                            let shell_c_cluster =
+                                (prog_base == "sh" ||
+                                prog_base == "bash" ||
+                                prog_base == "zsh") &&
+                                tok.len() > 2 &&
+                                tok.byte(0) == 45 &&
+                                tok.byte(1) != 45 &&
+                                tok.contains("c")
                             if tok == "-c" || tok == "-e" ||
                                 tok == "-command" ||
-                                tok == "--command" {
+                                tok == "--command" ||
+                                shell_c_cluster {
                                 // Nested shell code is a command
                                 // of its own: bash -c 'python3
                                 // x.py' must inspect x.py.
@@ -1956,6 +1987,11 @@ test "bash script paths" {
     assert bash_script_paths("cd src && python3 x.py").get_view(0) == .Some("src/x.py")
     assert bash_script_paths("cd src && ./x.sh").get_view(0) == .Some("src/x.sh")
     assert bash_script_paths("tsx app.tsx").len() == 1
+    // PR48 round2: subshell cd does not leak; -lc cluster.
+    assert bash_script_paths("(cd sub); python3 x.py").get_view(0) == .Some("x.py")
+    assert bash_script_paths("(cd sub && python3 x.py)").get_view(0) == .Some("sub/x.py")
+    assert bash_script_paths("bash -lc 'python3 x.py'").get_view(0) == .Some("x.py")
+    assert bash_script_paths("zsh -ic 'python3 x.py'").len() == 1
 }
 
 test "persistence write guard" {

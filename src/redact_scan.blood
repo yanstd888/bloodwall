@@ -152,7 +152,9 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
         while (ident_end < text.len() && is_ident(text.byte(ident_end))) {
             ident_end += 1
         }
-        if depth == 0 && ident_end - i >= 32 && last_blob.len() > 0 && text[i..ident_end] == last_blob {
+        if depth == 0 && ident_end - i >= 32 && last_blob.len() > 0 && text[i..ident_end] == last_blob &&
+            (i == 0 || text.byte(i - 1) != 46) &&
+            (ident_end >= text.len() || text.byte(ident_end) != 46) {
             i = ident_end
             continue
         }

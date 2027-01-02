@@ -2406,10 +2406,8 @@ fn code_ask_reason(program: str, code: str) -> str {
     // A named lookup (process.env.HOME, import.meta.env.MODE)
     // is ordinary; dumping the whole env object asks.
     let raw_lowered = lower_str(code)
-    if (raw_lowered.contains("process.env") &&
-        raw_lowered.contains("process.env.") == false) ||
-        (raw_lowered.contains("import.meta.env") &&
-        raw_lowered.contains("import.meta.env.") == false) {
+    if bare_env_occurrence(raw_lowered, "process.env") ||
+        bare_env_occurrence(raw_lowered, "import.meta.env") {
         return "bloodwall: inline ${program} code reads the process environment and can print keys. Confirm before running."
     }
     let lowered = neutralise_env_templates(raw_lowered)

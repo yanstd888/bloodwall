@@ -104,6 +104,28 @@ fn has_segment(path: str, segment: str) -> bool {
     path.contains("/${segment}/") || path.ends_with("/${segment}")
 }
 
+// True when needle occurs NOT followed by '.' (bare
+// process.env dumps whole env; process.env.HOME named).
+pub fn bare_env_occurrence(lowered: str, needle: str) -> bool {
+    let rest = lowered.clone()
+    while (true) {
+        let at = try rest.find(needle)
+        if at is .Err(_) {
+            return false
+        }
+        let pos: u64 = 0
+        if at is .Ok(p) {
+            pos = p
+        }
+        let after = pos + needle.len()
+        if after >= rest.len() || rest.byte(after) != 46 {
+            return true
+        }
+        rest = rest[after..rest.len()].clone()
+    }
+    false
+}
+
 fn lower_str(s: str) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0

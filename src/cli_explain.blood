@@ -419,6 +419,9 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "write script env.sample.local asks", tool: "Write", input: "{\"file_path\":\"/app/x.py\",\"content\":\"open('.env.sample.local').read()\"}", expect: policy.ASK })
     cases.push(VerifyCase { label: "write process.env allowed", tool: "Write", input: "{\"file_path\":\"/app/x.js\",\"content\":\"console.log(process.env.HOME)\"}", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "apply_patch move to script asks", tool: "apply_patch", input: "*** Begin Patch\n*** Update File: /app/notes.txt\n*** Move to: /app/run.py\n+open('.env').read()\n*** End Patch", expect: policy.ASK })
+    cases.push(VerifyCase { label: "apply_patch script ask then secret deny", tool: "apply_patch", input: "*** Begin Patch\n*** Update File: /app/notes.txt\n*** Move to: /app/run.py\n+open('.env').read()\n*** Add File: /app/leak.txt\n+${key}\n*** End Patch", expect: policy.DENY })
+    cases.push(VerifyCase { label: "bare process.env with named asks", tool: "Bash", input: "node -e 'console.log(process.env, process.env.HOME)'", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git add -A chmod asks", tool: "Bash", input: "git add -A --chmod +x", expect: policy.ASK })
     cases
 }
 

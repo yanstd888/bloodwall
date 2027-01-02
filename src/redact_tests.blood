@@ -80,6 +80,8 @@ test "tier c structural" {
     // Same JWT header, invalid payload first: the miss must
     // not be replayed over the valid token after it.
     assert_redacts("a=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.short.short b=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
+    // PR48 round2: bare-header miss must not replay onto dotted JWT.
+    assert_redacts("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9!eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.short.short!eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
     assert_redacts("db postgres://app:s3cr3tpassw0rd@db.internal:5432/prod", "connection-string-password")
     assert_redacts("curl https://user:hunter2pass@example.org/path", "basic-auth-password")
     assert_redacts("Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789", "bearer-token")

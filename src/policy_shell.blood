@@ -1934,11 +1934,17 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
                 let all_flag = false
                 let broad_spec = false
                 let scoped_spec = false
+                let option_value = false
                 let i = sidx + 1
                 while (i < seg.tokens.len()) {
                     let tok = seg.tokens.get_view(i)
                     if tok is .Some(token) {
-                        if token == "-A" || token == "--all" ||
+                        if option_value {
+                            option_value = false
+                        } else if token == "--chmod" ||
+                            token == "--pathspec-from-file" {
+                            option_value = true
+                        } else if token == "-A" || token == "--all" ||
                             token == "-u" || token == "--update" ||
                             (token.len() > 1 && token.byte(0) == 45 &&
                             token.byte(1) != 45 &&
@@ -2049,10 +2055,8 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
                     token.contains("ENV[") || token.contains("ENV{") ||
                     token.contains(" ENV") || token == "ENV" ||
                     lowered.contains("os.environ") ||
-                    (lowered.contains("process.env") &&
-                    lowered.contains("process.env.") == false) ||
-                    (lowered.contains("import.meta.env") &&
-                    lowered.contains("import.meta.env.") == false) ||
+                    bare_env_occurrence(lowered, "process.env") ||
+                    bare_env_occurrence(lowered, "import.meta.env") ||
                     lowered.contains("getenv(") && lowered.contains("secret") {
                     return ask("credential-path", "bloodwall: this code reads the process environment and can print keys. Confirm before running.")
                 }

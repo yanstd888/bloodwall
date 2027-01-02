@@ -1127,4 +1127,9 @@ test "indirect script and recursive sweep guards" {
     assert decide_bash("python3 -c \"open('.env.sample').read()\"", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("node -e 'console.log(process.env.HOME)'", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("node -e 'console.log(import.meta.env.MODE)'", "/app", "/home/u", cfg).action == ALLOW
+    // PR48 round2
+    assert decide_bash("node -e 'console.log(process.env, process.env.HOME)'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("node -e 'console.log(import.meta.env, import.meta.env.MODE)'", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git add -A --chmod +x", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git add -A --chmod=+x src/", "/app", "/home/u", cfg).action == ALLOW
 }
