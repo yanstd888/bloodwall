@@ -253,7 +253,7 @@ fn strip_redirects(seg: Segment) -> Segment {
         }
         i += 1
     }
-    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope }
+    Segment { quoted_ops: quoted_ops, tokens: tokens, pipe_from_prev: seg.pipe_from_prev, heredoc: seg.heredoc.clone(), heredoc_quoted: seg.heredoc_quoted, from_substitution: seg.from_substitution, scope_id: seg.scope_id, scope_parent: seg.scope_parent, closed_scope: seg.closed_scope, scope_brace: seg.scope_brace, join_op: seg.join_op }
 }
 
 // Any token equal to needle or needle=value with a truthy value:
@@ -1737,6 +1737,537 @@ fn terraform_named_output(seg: Segment) -> bool {
     false
 }
 
+// Recursive sweep over a broad root (audit 2027-01-02 #2):
+// grep -r ., tar -cf out.tar ., git add -A can carry .env
+// into output, an archive, or history without ever naming
+// it. Ask tier; a scoped subtree (grep -r x src/, tar src,
+// git add src/file) passes.
+fn broad_root(token: str) -> bool {
+    // Normalize equivalent spellings (PR48 r3): ./. ././ .//
+    // are ".", ./.. is ".."; real subdirs stay scoped.
+    if token == "*" || token == "~" || token == "~/" ||
+        token == "/" || token == "$$HOME" ||
+        token == "$$HOME/" || token == "$${HOME}" ||
+        token == "$${HOME}/" {
+        return true
+    }
+    let parts = token.split("/")
+    let kept: Vec<str> = []
+    let pi: u64 = 0
+    while (pi < parts.len()) {
+        let p_opt = parts.get_view(pi)
+        if p_opt is .Some(p) {
+            if p.len() > 0 && p != "." {
+                kept.push(p.to_owned())
+            }
+        }
+        pi += 1
+    }
+    if kept.len() == 0 {
+        return token.starts_with("/") == false
+    }
+    if kept.len() == 1 {
+        let only = kept.get_view(0)
+        if only is .Some(o) {
+            return o == ".."
+        }
+    }
+    false
+}
+
+// Repository-wide git pathspec magic (PR48 r5): :/ and
+// :(top) name the repository root from any subdirectory,
+// so git add :/ stages the root tree like git add -A.
+// :/src/file stays scoped to that path.
+fn repo_wide_pathspec(token: str) -> bool {
+    if token == ":/" || token == ":/." || token == ":/./" {
+        return true
+    }
+    if token.starts_with(":(") {
+        let close: u64 = 0
+        let found = false
+        let i: u64 = 2
+        while (i < token.len()) {
+            if token.byte(i) == 41 {
+                close = i
+                found = true
+                break
+            }
+            i += 1
+        }
+        if found {
+            let magic = token[2..close].clone()
+            let rest = token[close + 1..token.len()].clone()
+            let top = magic == "top" ||
+                magic.starts_with("top,") ||
+                magic.contains(",top,") ||
+                magic.ends_with(",top")
+            if top && (rest.len() == 0 || rest == "." ||
+                rest == "/" || rest == "/." ||
+                rest == "./") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// Search options whose next token is an argument, not the
+// pattern or a path: grep -A 1, rg -g '*.py', -e PAT.
+// Short-option letters that take a value in grep/rg:
+// -A/-B/-C context, -m max-count, -e regexp, -f file,
+// -g glob, -t/-T type, -j threads, -d directories /
+// max-depth, -D device, -M max-columns. Inside a cluster
+// the rest of the token is the attached value, or the
+// next token is when the letter ends the cluster:
+// grep -rA 3 API_KEY searches the tree for API_KEY, the
+// 3 is not the pattern (PR48 r6 major). rg -r is
+// --replace and also takes a value; grep -r is recursive.
+fn search_value_letter(c: u8) -> bool {
+    c == 65 || c == 66 || c == 67 || c == 109 ||
+        c == 101 || c == 102 || c == 103 || c == 116 ||
+        c == 84 || c == 106 || c == 100 || c == 68 ||
+        c == 77
+}
+
+// (recursive, next token is operand, pattern supplied)
+fn search_cluster(token: str, is_rg: bool) -> (bool, bool, bool) {
+    let recursive = false
+    let j: u64 = 1
+    while (j < token.len()) {
+        let c = token.byte(j)
+        if is_rg == false && (c == 114 || c == 82) {
+            recursive = true
+        } else if search_value_letter(c) ||
+            (is_rg && c == 114) {
+            let sets_pattern = c == 101 || c == 102
+            return (recursive, j + 1 >= token.len(),
+                sets_pattern)
+        }
+        j += 1
+    }
+    (recursive, false, false)
+}
+
+fn search_option_operand(token: str) -> bool {
+    token == "-A" || token == "-B" || token == "-C" ||
+        token == "-m" || token == "-e" || token == "-f" ||
+        token == "-g" || token == "-t" || token == "-T" ||
+        token == "--after-context" || token == "--before-context" ||
+        token == "--context" || token == "--max-count" ||
+        token == "--regexp" || token == "--file" ||
+        token == "--glob" || token == "--type" ||
+        token == "--type-not" || token == "--max-depth" ||
+        token == "--threads" || token == "-j"
+}
+
+// git commit -av -m: a before first value-taking letter
+// (m F C c t S u) stages all; rest is that option operand.
+fn commit_cluster_has_a(token: str) -> bool {
+    if token.len() <= 2 || token.byte(0) != 45 ||
+        token.byte(1) == 45 {
+        return false
+    }
+    let j: u64 = 1
+    while (j < token.len()) {
+        let c = token.byte(j)
+        if c == 97 {
+            return true
+        }
+        if c == 109 || c == 70 || c == 67 || c == 99 ||
+            c == 116 || c == 83 || c == 117 {
+            return false
+        }
+        j += 1
+    }
+    false
+}
+
+// tar option letters whose argument is a separate or
+// attached operand, never an archive member:
+// b C f F I K L N T V X g.
+fn tar_operand_letter(c: u8) -> bool {
+    c == 98 || c == 67 || c == 102 || c == 70 ||
+        c == 73 || c == 75 || c == 76 || c == 78 ||
+        c == 84 || c == 86 || c == 88 || c == 103
+}
+
+// Old-style first cluster (tar cf ...): only known mode
+// and operand letters, so a member named src is not one.
+fn tar_old_cluster(token: str) -> bool {
+    if token.len() == 0 {
+        return false
+    }
+    let j: u64 = 0
+    while (j < token.len()) {
+        let c = token.byte(j)
+        let known = c == 99 || c == 116 || c == 120 ||
+            c == 114 || c == 117 || c == 118 || c == 106 ||
+            c == 74 || c == 122 || c == 112 || c == 115 ||
+            c == 119 || c == 109 || c == 111 || c == 65 ||
+            c == 72 || tar_operand_letter(c)
+        if known == false {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+// Long tar options taking an operand (--exclude . is a
+// pattern, --file out.tar the archive, -C's --directory
+// the change-to dir; none is a member). --backup takes
+// only an optional =value and --clamp-mtime is a flag,
+// so neither swallows the next member (PR48 r6 minor:
+// tar -cf out.tar --backup . archives the tree).
+fn tar_long_operand(token: str) -> bool {
+    let name = token.clone()
+    let i: u64 = 0
+    while (i < token.len()) {
+        if token.byte(i) == 61 {
+            name = token[0..i].clone()
+            break
+        }
+        i += 1
+    }
+    name == "--file" || name == "--directory" ||
+        name == "--exclude" || name == "--files-from" ||
+        name == "--exclude-from" || name == "--transform" ||
+        name == "--use-compress-program" ||
+        name == "--owner" || name == "--group" ||
+        name == "--mode" || name == "--mtime" ||
+        name == "--format" || name == "--label" ||
+        name == "--newer" || name == "--newer-mtime" ||
+        name == "--starting-file" ||
+        name == "--tape-length" ||
+        name == "--blocking-factor" ||
+        name == "--info-script" ||
+        name == "--checkpoint-action" ||
+        name == "--listed-incremental" ||
+        name == "--level" || name == "--suffix" ||
+        name == "--strip-components" ||
+        name == "--warning" || name == "--quote-chars" ||
+        name == "--quoting-style" ||
+        name == "--record-size" || name == "--volno-file" ||
+        name == "--rmt-command" || name == "--rsh-command" ||
+        name == "--pax-option" ||
+        name == "--sort" ||
+        name == "--hole-detection"
+}
+
+fn recursive_sweep(seg: Segment, program: str) -> str {
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return ""
+    }
+    if program == "grep" || program == "egrep" || program == "fgrep" {
+        let recursive = seg_has(seg, "--recursive") ||
+            seg_has(seg, "--directories=recurse")
+        let broad = false
+        let scoped = false
+        let i = pidx + 1
+        let pattern_seen = false
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if search_option_operand(token) {
+                    // -A 1 / -e PAT / --max-count 1: the next
+                    // token is the option's argument, not the
+                    // pattern or a path (PR48 major).
+                    if token == "-e" || token == "--regexp" {
+                        pattern_seen = true
+                    }
+                    i += 2
+                    continue
+                }
+                if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 {
+                    let (cluster_rec, takes_next,
+                        sets_pattern) =
+                        search_cluster(token, false)
+                    if cluster_rec {
+                        recursive = true
+                    }
+                    if sets_pattern {
+                        pattern_seen = true
+                    }
+                    if takes_next {
+                        i += 2
+                        continue
+                    }
+                } else if token.starts_with("--regexp=") ||
+                    token.starts_with("--file=") {
+                    pattern_seen = true
+                } else if token.starts_with("-") == false {
+                    if pattern_seen == false {
+                        pattern_seen = true
+                    } else if broad_root(token) {
+                        broad = true
+                    } else {
+                        scoped = true
+                    }
+                }
+            }
+            i += 1
+        }
+        if recursive && (broad || scoped == false) {
+            return "recursive grep over the whole tree can print credential files into the transcript. Confirm, or scope it to the directory needed and exclude .env*."
+        }
+        return ""
+    }
+    if program == "rg" {
+        // rg is recursive by default but honours ignore files;
+        // only --hidden/--no-ignore over a broad root sweeps
+        // credential files in.
+        // Count u in short clusters cumulatively: -nuuu and
+        // -u -u are unrestricted like -uu (PR48 r3).
+        let u_count: u64 = 0
+        let ui = pidx + 1
+        while (ui < seg.tokens.len()) {
+            let ut_opt = seg.tokens.get_view(ui)
+            if ut_opt is .Some(ut) {
+                if ut.len() > 1 && ut.byte(0) == 45 &&
+                    ut.byte(1) != 45 {
+                    let uj: u64 = 1
+                    while (uj < ut.len()) {
+                        if ut.byte(uj) == 117 {
+                            u_count += 1
+                        }
+                        // Value letters swallow the rest of
+                        // the cluster: -Auu is context "uu",
+                        // not unrestricted (PR48 r6).
+                        if search_value_letter(ut.byte(uj)) ||
+                            ut.byte(uj) == 114 {
+                            break
+                        }
+                        uj += 1
+                    }
+                }
+            }
+            ui += 1
+        }
+        if seg_has(seg, "--hidden") == false &&
+            seg_has(seg, "--no-ignore") == false &&
+            seg_has(seg, "--no-ignore-vcs") == false &&
+            u_count < 2 {
+            return ""
+        }
+        let broad = false
+        let scoped = false
+        let i = pidx + 1
+        let pattern_seen = false
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if search_option_operand(token) {
+                    if token == "-e" || token == "--regexp" {
+                        pattern_seen = true
+                    }
+                    i += 2
+                    continue
+                }
+                if token.len() > 1 && token.byte(0) == 45 &&
+                    token.byte(1) != 45 {
+                    let (_cluster_rec, takes_next,
+                        sets_pattern) =
+                        search_cluster(token, true)
+                    if sets_pattern {
+                        pattern_seen = true
+                    }
+                    if takes_next {
+                        i += 2
+                        continue
+                    }
+                } else if token.starts_with("--regexp=") ||
+                    token.starts_with("--file=") {
+                    pattern_seen = true
+                } else if token.starts_with("-") == false {
+                    if pattern_seen == false {
+                        pattern_seen = true
+                    } else if broad_root(token) {
+                        broad = true
+                    } else {
+                        scoped = true
+                    }
+                }
+            }
+            i += 1
+        }
+        if broad || scoped == false {
+            return "rg --hidden/--no-ignore over the whole tree can print credential files into the transcript. Confirm, or scope it to the directory needed."
+        }
+        return ""
+    }
+    if program == "tar" {
+        // Option operands are not members (PR48 r5 minor):
+        // tar --exclude . -cf out.tar src/ archives src,
+        // and the archive name after -f is not a member.
+        let creates = seg_has(seg, "--create")
+        let broad = false
+        let i = pidx + 1
+        let members_only = false
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if members_only {
+                    if broad_root(token) { broad = true }
+                } else if token == "--" {
+                    members_only = true
+                } else if i == pidx + 1 &&
+                    token.starts_with("-") == false &&
+                    token.len() <= 6 &&
+                    tar_old_cluster(token) {
+                    // Old-style cluster: tar cf out.tar .
+                    // Operand letters consume following
+                    // tokens in order (cCf dir out.tar).
+                    let j: u64 = 0
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 99 { creates = true }
+                        if tar_operand_letter(c) {
+                            i += 1
+                        }
+                        j += 1
+                    }
+                } else if token.starts_with("--") {
+                    if tar_long_operand(token) {
+                        if token.contains("=") == false {
+                            i += 1
+                        }
+                    }
+                } else if token.len() > 1 &&
+                    token.byte(0) == 45 {
+                    // Short cluster: scan until an operand
+                    // letter; the rest of the token is its
+                    // attached argument, else the next
+                    // token is (-cf out.tar, -f out.tar).
+                    let j: u64 = 1
+                    while (j < token.len()) {
+                        let c = token.byte(j)
+                        if c == 99 { creates = true }
+                        if tar_operand_letter(c) {
+                            if j + 1 >= token.len() {
+                                i += 1
+                            }
+                            break
+                        }
+                        j += 1
+                    }
+                } else if broad_root(token) {
+                    broad = true
+                }
+            }
+            i += 1
+        }
+        if creates && broad {
+            return "archiving the whole tree can pack credential files (.env, keys) into the archive. Confirm, or archive the named paths and exclude .env*."
+        }
+        return ""
+    }
+    if program == "zip" && (seg_flag_has(seg, 114) || seg_has(seg, "--recurse-paths")) {
+        let i = pidx + 1
+        while (i < seg.tokens.len()) {
+            let tok = seg.tokens.get_view(i)
+            if tok is .Some(token) {
+                if broad_root(token) {
+                    return "archiving the whole tree can pack credential files (.env, keys) into the archive. Confirm, or archive the named paths and exclude .env*."
+                }
+            }
+            i += 1
+        }
+        return ""
+    }
+    if program == "cp" || program == "rsync" {
+        // cp -a is archive mode (recursive); rsync -a too.
+        let recursive = seg_has(seg, "--recursive") || seg_has(seg, "--archive") ||
+            seg_flag_has(seg, 114) || seg_flag_has(seg, 82) ||
+            seg_flag_has(seg, 97)
+        if recursive == false {
+            return ""
+        }
+        // Every source counts, not just the first: cp -r src .
+        // dest sweeps the tree in second position. The last
+        // plain argument is the destination unless -t names it.
+        let args = seg_plain_list(seg)
+        let limit = args.len()
+        if seg_has(seg, "-t") == false &&
+            seg_has_prefix(seg, "--target-directory") == false &&
+            limit > 0 {
+            limit = limit - 1
+        }
+        let ai: u64 = 0
+        while (ai < limit) {
+            let item = args.get_view(ai)
+            if item is .Some(source) {
+                if broad_root(source) {
+                    return "copying the whole tree can carry credential files (.env, keys) to the destination. Confirm, or copy the named paths."
+                }
+            }
+            ai += 1
+        }
+        return ""
+    }
+    if program == "git" {
+        let (sidx, sfound) = git_subcommand_index(seg)
+        if sfound == false {
+            return ""
+        }
+        let sub = seg.tokens.get_view(sidx)
+        if sub is .Some(name) {
+            if name == "add" {
+                // -A/-u with a scoped pathspec (git add -A src/)
+                // only stages that subtree and passes; bare -A
+                // or a broad pathspec sweeps the whole tree.
+                let all_flag = false
+                let broad_spec = false
+                let scoped_spec = false
+                let option_value = false
+                let i = sidx + 1
+                while (i < seg.tokens.len()) {
+                    let tok = seg.tokens.get_view(i)
+                    if tok is .Some(token) {
+                        if option_value {
+                            option_value = false
+                        } else if token == "--chmod" ||
+                            token == "--pathspec-from-file" {
+                            option_value = true
+                        } else if token == "-A" || token == "--all" ||
+                            token == "-u" || token == "--update" ||
+                            (token.len() > 1 && token.byte(0) == 45 &&
+                            token.byte(1) != 45 &&
+                            (token.contains("A") || token.contains("u"))) {
+                            all_flag = true
+                        } else if broad_root(token) ||
+                            repo_wide_pathspec(token) {
+                            broad_spec = true
+                        } else if token.starts_with("-") == false {
+                            scoped_spec = true
+                        }
+                    }
+                    i += 1
+                }
+                if broad_spec || (all_flag && scoped_spec == false) {
+                    return "git add of the whole tree can stage credential files (.env, keys) if they are not ignored. Confirm after checking git status, or add the named paths."
+                }
+            }
+            if name == "commit" {
+                let i = sidx + 1
+                while (i < seg.tokens.len()) {
+                    let tok = seg.tokens.get_view(i)
+                    if tok is .Some(token) {
+                        if token == "--all" || token == "-a" ||
+                            commit_cluster_has_a(token) {
+                            return "git commit -a stages every tracked change, which can include credential files. Confirm after checking git status, or commit the named paths."
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+        return ""
+    }
+    ""
+}
+
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
     let seg = strip_redirects(raw_seg)
     let program = program_name(seg)
@@ -1809,7 +2340,8 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
                     token.contains("ENV[") || token.contains("ENV{") ||
                     token.contains(" ENV") || token == "ENV" ||
                     lowered.contains("os.environ") ||
-                    lowered.contains("process.env") ||
+                    bare_env_occurrence(lowered, "process.env") ||
+                    bare_env_occurrence(lowered, "import.meta.env") ||
                     lowered.contains("getenv(") && lowered.contains("secret") {
                     return ask("credential-path", "bloodwall: this code reads the process environment and can print keys. Confirm before running.")
                 }
@@ -1885,6 +2417,10 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     }
     if program == "git" && git_config_lists(seg) {
         return ask("credential-path", "bloodwall: git config --list can print credential helpers and token-bearing URLs. Confirm, or read the one key needed.")
+    }
+    let sweep = recursive_sweep(seg, program)
+    if sweep.len() > 0 {
+        return ask("credential-path", "bloodwall: ${sweep}")
     }
     if program == "security" && seg_has(seg, "find-generic-password") {
         return ask("credential-path", "bloodwall: reading the macOS keychain prints the stored password. Confirm before running.")
@@ -2320,9 +2856,16 @@ fn is_shell(program: str) -> bool {
 }
 
 fn is_interpreter(program: str) -> bool {
-    program == "python3" || program == "python" || program == "perl" ||
-        program == "node" || program == "ruby" || program == "php" ||
-        program == "lua" || program == "deno" || program == "bun"
+    // Rscript keeps its capital; compare folded. The wider
+    // list closes the audit 2027-01-02 #1 gap where julia /
+    // tsx / swift / osascript inline code ran unseen.
+    let p = lower_str(program)
+    p == "python3" || p == "python" || p == "perl" ||
+        p == "node" || p == "ruby" || p == "php" ||
+        p == "lua" || p == "deno" || p == "bun" ||
+        p == "rscript" || p == "julia" || p == "tsx" ||
+        p == "swift" || p == "osascript" || p == "pwsh" ||
+        p == "powershell" || p == "nu"
 }
 
 // A .env reference with a boundary after it (end, dot-suffix,
@@ -2347,7 +2890,11 @@ fn contains_env_ref(lowered: str) -> bool {
                 // .env.<suffix>, but not the template spellings
                 let end = after + 1
                 while (end < lowered.len() && lowered.byte(end) != 34 &&
-                    lowered.byte(end) != 39 && lowered.byte(end) != 96) {
+                    lowered.byte(end) != 39 && lowered.byte(end) != 96 &&
+                    lowered.byte(end) != 41 && lowered.byte(end) != 93 &&
+                    lowered.byte(end) != 125 && lowered.byte(end) != 44 &&
+                    lowered.byte(end) != 59 && lowered.byte(end) != 32 &&
+                    lowered.byte(end) != 9) {
                     end += 1
                 }
                 // Template spellings, compared byte-wise for
@@ -2382,11 +2929,138 @@ fn contains_env_ref(lowered: str) -> bool {
 // Inline interpreter code that names a credential path. Ask, not
 // deny: the code may only mention the path, but it must not run
 // unseen either (audit round 1, BW1-04).
+
+// Neutralise template spellings only where they end the name
+// or take a method (.env.example, .env.sample.read): a real
+// suffixed file (.env.sample.local) must stay visible. Env
+// object access (process.env, import.meta.env) is a lookup,
+// not a credential file, and is neutralised too.
+// Replace name.env only when preceded by non-path char and
+// followed by .member or a non-name char that is not a
+// file suffix: bun.env.local / config/bun.env stay.
+fn neutralise_env_access(text: str, name: str, allow_member: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < text.len()) {
+        // Byte compare: slicing at i traps inside a
+        // multibyte char and the hook fails open (r4).
+        let matched = i + name.len() <= text.len()
+        if matched {
+            let k: u64 = 0
+            while (k < name.len()) {
+                if text.byte(i + k) != name.byte(k) {
+                    matched = false
+                    break
+                }
+                k += 1
+            }
+        }
+        if matched {
+            let before_ok = i == 0 ||
+                (bloodwall.redact.is_alnum(text.byte(i - 1)) == false &&
+                text.byte(i - 1) != 95 && text.byte(i - 1) != 47 &&
+                text.byte(i - 1) != 46 && text.byte(i - 1) != 45)
+            let after = i + name.len()
+            // Bare process.env is an env dump: stay visible.
+            // Only named member access neutralises.
+            let after_ok = allow_member &&
+                after + 1 < text.len() &&
+                text.byte(after) == 46 &&
+                bloodwall.redact.is_alnum(text.byte(after + 1))
+            if before_ok && after_ok {
+                let rep = name.replace(".", "")
+                let k: u64 = 0
+                while (k < rep.len()) {
+                    out.push_byte(rep.byte(k))
+                    k += 1
+                }
+                out.push_byte(95)
+                i = after + 1
+                continue
+            }
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    let done = try out.to_str()
+    if done is .Ok(t) {
+        return t
+    }
+    text.clone()
+}
+
+fn neutralise_env_templates(text: str) -> str {
+    let out = "${text} "
+    // Only real member access: config/bun.env and
+    // bun.env.local are files, stay visible (PR48 r3).
+    out = neutralise_env_access(out, "process.env", true)
+    out = neutralise_env_access(out, "import.meta.env", true)
+    out = neutralise_env_access(out, "deno.env", false)
+    out = neutralise_env_access(out, "bun.env", false)
+    let templates: Vec<str> = [".env.example", ".env.sample",
+        ".env.template"]
+    let endings: Vec<str> = [" ", "\"", "'", ")", "]", "}", ",",
+        ";", ":", ".read", ".text", ".open", ".exists",
+        ".is_file", ".stat", ".read_text", ".read_bytes"]
+    let ti: u64 = 0
+    while (ti < templates.len()) {
+        let t_opt = templates.get_view(ti)
+        if t_opt is .Some(tmpl) {
+            let ei: u64 = 0
+            while (ei < endings.len()) {
+                let e_opt = endings.get_view(ei)
+                if e_opt is .Some(ending) {
+                    out = out.replace("${tmpl}${ending}",
+                        ".envtemplate${ending}")
+                }
+                ei += 1
+            }
+        }
+        ti += 1
+    }
+    out
+}
+
 fn code_references_credential(code: str) -> bool {
-    let lowered = lower_str(code)
-    lowered.contains("/.ssh/") || lowered.contains("id_rsa") ||
+    // .env.example.read() must not read as .env.<suffix>:
+    // neutralise template names before any check.
+    let lowered = neutralise_env_templates(lower_str(code))
+    if lowered.contains("/.ssh/") || lowered.contains("id_rsa") ||
         lowered.contains("id_ed25519") || lowered.contains(".aws/credentials") ||
-        lowered.contains(".git-credentials") || contains_env_ref(lowered)
+        lowered.contains(".git-credentials") || contains_env_ref(lowered) {
+        return true
+    }
+    // Split-concatenated path: '.' + 'env', "~/.ssh/" + name,
+    // Path('.') / '.env'. Squash quotes, concat operators and
+    // whitespace, then re-check; ordinary prose mentioning
+    // .env.example still passes via contains_env_ref.
+    let squashed = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < lowered.len()) {
+        let b = lowered.byte(i)
+        if b != 39 && b != 34 && b != 96 && b != 43 && b != 32 &&
+            b != 9 && b != 40 && b != 41 {
+            squashed.push_byte(b)
+        }
+        i += 1
+    }
+    let joined = try squashed.to_str()
+    if joined is .Ok(raw_text) {
+        // Template names survive squashing as .env.example.read;
+        // neutralise them so only real credential refs trip.
+        let text = neutralise_env_templates(raw_text)
+        return text.contains("/.ssh/") || text.contains("id_rsa") ||
+            text.contains("id_ed25519") ||
+            text.contains(".aws/credentials") ||
+            text.contains(".git-credentials") || contains_env_ref(text)
+    }
+    false
+}
+
+// Public for the write/run script guards in egress/state:
+// script content that opens a credential path by name.
+pub fn script_references_credential(code: str) -> bool {
+    code_references_credential(code)
 }
 
 // Cheap pre-filter: a token with no dot, slash or underscore

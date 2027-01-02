@@ -55,7 +55,11 @@ pub fn resolve_user_home(env: HomeEnv) -> str {
 }
 
 pub fn resolve_state_home(override: str, user: str) -> str {
-    if override.len() > 0 {
+    // A relative BLOODWALL_HOME resolves against each session's
+    // cwd, so a planted repo config could weaken policy
+    // (audit 2027-01-02 #6). Reject it like a relative HOME:
+    // fall back to the real user home, never the cwd.
+    if is_absolute_home(override) {
         return override.clone()
     }
     if user.len() > 0 {
@@ -1810,6 +1814,52 @@ fn skill_bundle_root(script: str, cwd: str) -> str needs { std.sys.Fs, std.sys.E
     ""
 }
 
+// Indirect script execution, run half (audit 2027-01-02 #1):
+// running a local script whose content references a
+// credential path asks first. Bounded read; a missing or
+// oversize script and ordinary scripts pass (the write-side
+// guard and redaction still apply).
+fn local_script_decision(cwd: str, command: str) -> bloodwall.policy.Decision needs { std.sys.Fs, std.sys.Env } {
+    let scripts = bloodwall.guard3.bash_script_paths(command)
+    let i: u64 = 0
+    while (i < scripts.len()) {
+        let item = scripts.get_view(i)
+        if item is .Some(script) {
+            let path = script.to_owned()
+            if path.starts_with("~/") {
+                let user = user_home()
+                if user.len() > 0 {
+                    path = "${user}${path[1..path.len()]}"
+                }
+            } else if path.starts_with("/") == false && cwd.len() > 0 {
+                path = "${cwd}/${path}"
+            }
+            // A symlinked script is judged by its target:
+            // kind/size of the link itself say nothing about
+            // the code that will run (PR48 major).
+            let info = path_info(path)
+            if info.kind == "symlink" {
+                let resolved = try std.sys.Fs.resolve(path)
+                if resolved is .Ok(target) {
+                    path = target
+                    info = path_info(path)
+                }
+            }
+            if info.kind == "file" && info.len <= 262144 {
+                let text = read_opt(path)
+                if text is .Some(content) {
+                    if bloodwall.policy.script_references_credential(content) {
+                        return bloodwall.policy.ask("credential-path",
+                            "bloodwall: ${script} references a credential path (.env, ~/.ssh, or similar); running it would read secrets into the transcript. Confirm the script is intended, or pass the one value needed instead.")
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    bloodwall.policy.allow()
+}
+
 fn skill_script_decision(home: str, cwd: str,
     command: str) -> bloodwall.policy.Decision needs { std.sys.Fs, std.sys.Env } {
     let scripts = bloodwall.guard3.bash_script_paths(command)
@@ -2184,7 +2234,12 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             input_missing = true
         }
     } else if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" {
+        // NotebookEdit names its target notebook_path, not
+        // file_path (audit 2027-01-02 #4).
         let path = bloodwall.hook.extract_input_string(payload, "file_path")
+        if path is .None && tool == "NotebookEdit" {
+            path = bloodwall.hook.extract_input_string(payload, "notebook_path")
+        }
         if path is .None {
             input_missing = true
         }
@@ -2302,6 +2357,11 @@ fn handle_pre(move call: HookCall) -> Option<str> needs { std.sys.Fs, std.sys.En
             let skill_decision = skill_script_decision(home, cwd, c)
             if skill_decision.action == bloodwall.policy.ASK {
                 decision = skill_decision
+            } else {
+                let local_decision = local_script_decision(cwd, c)
+                if local_decision.action == bloodwall.policy.ASK {
+                    decision = local_decision
+                }
             }
         }
     }
@@ -2881,6 +2941,9 @@ test "reaudit5 home resolution never root or cwd relative" {
     assert resolve_user_home(HomeEnv { home: "", profile: "\\\\server\\share\\u", drive: "", path: "" }) == "\\\\server\\share\\u"
     assert resolve_state_home("", "/home/u") == "/home/u/.bloodwall"
     assert resolve_state_home("/tmp/state", "") == "/tmp/state"
+    assert resolve_state_home("relative/state", "/home/u") == "/home/u/.bloodwall"
+    assert resolve_state_home("./state", "") == ""
+    assert resolve_state_home("../state", "") == ""
     assert resolve_state_home("", "") == ""
     assert is_absolute_home("/home/u")
     assert is_absolute_home("C:/Users/u")

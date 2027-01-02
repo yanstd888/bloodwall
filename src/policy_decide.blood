@@ -62,7 +62,7 @@ fn decide_bash_depth(command: str, cwd: str, home: str, cfg: Config, depth: u64)
     }
     let dl_targets = download_targets(segments)
     // 1) credential paths and code-carrying constructs per segment
-    let prev_seg = Segment { quoted_ops: [], tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0 }
+    let prev_seg = Segment { quoted_ops: [], tokens: [], pipe_from_prev: false, heredoc: "", heredoc_quoted: true, from_substitution: false, scope_id: 0, scope_parent: 0, closed_scope: 0, scope_brace: false, join_op: 0 }
     let prev_program = ""
     let has_prev = false
     let i: u64 = 0

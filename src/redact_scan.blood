@@ -123,6 +123,19 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
     let cookie_end: u64 = 0
     let i: u64 = 0
     let last_blob = ""
+    // Memoize the last long ident that HIT, with its context
+    // bytes: an env dump repeats the same key line thousands
+    // of times, and re-running every matcher (plus variant
+    // rescans) per copy was the many-secret cliff
+    // (audit 2027-01-02 #8). Context bytes must match, so a
+    // hit that depended on its surroundings is not replayed
+    // into different surroundings.
+    let last_hit_blob = ""
+    let last_hit_kind = ""
+    let last_hit_off: u64 = 0
+    let last_hit_len: u64 = 0
+    let last_hit_prev: u64 = 256
+    let last_hit_next: u64 = 256
     while (i < text.len()) {
         // Only alnum, _ and - can start a matcher; every other byte
         // (space, punctuation, quote) is skipped without a probe
@@ -139,9 +152,21 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
         while (ident_end < text.len() && is_ident(text.byte(ident_end))) {
             ident_end += 1
         }
-        if depth == 0 && ident_end - i >= 32 && last_blob.len() > 0 && text[i..ident_end] == last_blob {
+        if depth == 0 && ident_end - i >= 32 && last_blob.len() > 0 && text[i..ident_end] == last_blob &&
+            (i == 0 || text.byte(i - 1) != 46) &&
+            (ident_end >= text.len() || text.byte(ident_end) != 46) {
             i = ident_end
             continue
+        }
+        if depth == 0 && ident_end - i >= 32 && last_hit_blob.len() > 0 &&
+            text[i..ident_end] == last_hit_blob {
+            let prev_b: u64 = if i == 0 { 256 } else { text.byte(i - 1).to_u64() }
+            let next_b: u64 = if ident_end < text.len() { text.byte(ident_end).to_u64() } else { 256 }
+            if prev_b == last_hit_prev && next_b == last_hit_next {
+                hits.push(Hit { kind: last_hit_kind.clone(), start: i + last_hit_off, end: i + last_hit_off + last_hit_len })
+                i = i + last_hit_off + last_hit_len
+                continue
+            }
         }
         // Every qualifying cookie pair, not just the first.
         let lower = lower_byte(b)
@@ -210,9 +235,28 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
         }
         if hit_opt is .Some(hit) {
             hits.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
+            // Never cache an ident that is one segment of a
+            // dotted token (JWT header.payload.signature):
+            // the same header with a different payload is a
+            // different token (PR48 minor).
+            if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 &&
+                hit.start >= i && hit.end <= ident_end &&
+                (i == 0 || text.byte(i - 1) != 46) &&
+                (ident_end >= text.len() ||
+                text.byte(ident_end) != 46) {
+                last_hit_blob = text[i..ident_end].clone()
+                last_hit_kind = hit.kind.clone()
+                last_hit_off = hit.start - i
+                last_hit_len = hit.end - hit.start
+                last_hit_prev = if i == 0 { 256 } else { text.byte(i - 1).to_u64() }
+                last_hit_next = if ident_end < text.len() { text.byte(ident_end).to_u64() } else { 256 }
+            }
             i = hit.end
         } else {
-            if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 {
+            if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 &&
+                (i == 0 || text.byte(i - 1) != 46) &&
+                (ident_end >= text.len() ||
+                text.byte(ident_end) != 46) {
                 last_blob = text[i..ident_end].clone()
             }
             // No matcher can start inside an identifier run: every

@@ -187,6 +187,26 @@ jobs:
           print("hook smoke ok")
           PYEOF
 
+
+      - name: Docs numbers match binary (grep gate)
+        shell: bash
+        run: |
+          # Honest-numbers gate: the verify corpus size the
+          # built binary reports must be the number README,
+          # llms.txt and the tier-1 test claim for main, and
+          # the v0.3.5 numbers (190 tests / verify 54) must
+          # stay labelled as the release binary's.
+          BIN=dist/bloodwall
+          [ "$RUNNER_OS" = "Windows" ] && BIN=dist/bloodwall.exe
+          N="$("$BIN" verify | sed -n 's/.*verify: \([0-9]*\)\/.*/\1/p')"
+          [ -n "$N" ] || { echo "could not parse verify count"; exit 1; }
+          grep -E "(^|[^0-9])verify corpus $N cases([^0-9]|$)" README.md
+          grep -E "(^|[^0-9])verify $N([^0-9]|$)" docs/llms.txt
+          grep -F "'$N/$N'" tests/test_guard_tier1.sh
+          grep -E "(^|[^0-9])190 package tests([^0-9]|$)" README.md
+          grep -E "(^|[^0-9])verify corpus 54([^0-9]|$)" README.md
+          echo "docs numbers ok (verify $N)"
+
       - name: Upload binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -166,21 +166,66 @@ pub fn decide_bash_outbound(command: str) -> bloodwall.policy.Decision {
     bloodwall.policy.allow()
 }
 
+fn is_script_target(path: str, content: str) -> bool {
+    if content.starts_with("#!") {
+        return true
+    }
+    let lowered = std.bytes.Bytes.new()
+    let li: u64 = 0
+    while (li < path.len()) {
+        lowered.push_byte(bloodwall.redact.lower_byte(path.byte(li)))
+        li += 1
+    }
+    let lower_path = ""
+    let lowered_text = try lowered.to_str()
+    if lowered_text is .Ok(text) { lower_path = text }
+    lower_path.ends_with(".py") || lower_path.ends_with(".sh") ||
+        lower_path.ends_with(".bash") || lower_path.ends_with(".zsh") ||
+        lower_path.ends_with(".js") || lower_path.ends_with(".mjs") ||
+        lower_path.ends_with(".cjs") || lower_path.ends_with(".ts") ||
+        lower_path.ends_with(".tsx") || lower_path.ends_with(".rb") ||
+        lower_path.ends_with(".pl") || lower_path.ends_with(".php") ||
+        lower_path.ends_with(".lua") || lower_path.ends_with(".r") ||
+        lower_path.ends_with(".jl") || lower_path.ends_with(".swift") ||
+        lower_path.ends_with(".ps1") || lower_path.ends_with(".nu") ||
+        lower_path.ends_with(".awk")
+}
+
 pub fn decide_outbound(tool: str, input_raw: str, allow_embed: bool) -> bloodwall.policy.Decision {
 if is_write(tool) {
 let changes = write_changes(tool, input_raw)
+// Evaluate every change: a later literal-secret DENY must
+// beat an earlier script ASK (PR48 round2).
+let pending_ask = bloodwall.policy.allow()
 let i: u64 = 0
 while (i < changes.len()) {
 let change = changes.get_view(i)
 if change is .Some(c) {
 let embed_decision = decide_embed(c.content.clone(), allow_embed)
-if embed_decision.action != bloodwall.policy.ALLOW {
+if embed_decision.action == bloodwall.policy.DENY {
 return embed_decision
+}
+if embed_decision.action != bloodwall.policy.ALLOW &&
+    pending_ask.action == bloodwall.policy.ALLOW {
+pending_ask = embed_decision
+}
+// Indirect script execution, write half (audit
+// 2027-01-02 #1): a script that opens a credential
+// path by name asks at write time, so the later
+// `python3 x.py` is not the first unseen step.
+// Docs mentioning .env and scripts reading only
+// the environment pass.
+if (is_script_target(c.path, c.content) ||
+    is_script_target(c.destination, c.content)) &&
+    bloodwall.policy.script_references_credential(c.content) &&
+    pending_ask.action == bloodwall.policy.ALLOW {
+pending_ask = bloodwall.policy.ask("credential-path",
+    "bloodwall: this script references a credential path (.env, ~/.ssh, or similar); running it would read secrets into the transcript. Confirm the script is intended, or pass the one value needed instead.")
 }
 }
 i += 1
 }
-return bloodwall.policy.allow()
+return pending_ask
 }
     if tool == "Bash" {
         let command = input_string(input_raw, "command")

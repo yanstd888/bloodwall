@@ -77,6 +77,11 @@ test "tier c structural" {
     assert_redacts("-----BEGIN RSA PRIVATE KEY-----\nMIIabc123\n-----END RSA PRIVATE KEY-----", "private-key-block")
     assert_redacts("-----BEGIN PRIVATE KEY-----\\nMIIabc123\\n-----END PRIVATE KEY-----", "private-key-block")
     assert_redacts("h=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
+    // Same JWT header, invalid payload first: the miss must
+    // not be replayed over the valid token after it.
+    assert_redacts("a=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.short.short b=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
+    // PR48 round2: bare-header miss must not replay onto dotted JWT.
+    assert_redacts("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9!eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.short.short!eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
     assert_redacts("db postgres://app:s3cr3tpassw0rd@db.internal:5432/prod", "connection-string-password")
     assert_redacts("curl https://user:hunter2pass@example.org/path", "basic-auth-password")
     assert_redacts("Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789", "bearer-token")
@@ -568,4 +573,20 @@ test "password metadata and generic annotations stay readable" {
     assert_clean("def login(password: Optional[str]):")
     assert scan(fx("DB_PASSWORD=hunt", "er2")).changed
     assert scan(fx("password: hunt", "er2")).changed
+}
+
+test "many repeated secret lines all redact" {
+    // Regression for the O(hits^2) merge (audit 2027-01-02 #8):
+    // every copy must still redact, kinds counted per hit.
+    let key = fx("sk-", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let text = ""
+    let i: u64 = 0
+    while (i < 200) {
+        text = "${text}OPENAI_API_KEY=${key} ordinary words here\n"
+        i += 1
+    }
+    let result = scan(text)
+    assert result.changed
+    assert result.kinds.len() == 200
+    assert result.text.contains(key) == false
 }
