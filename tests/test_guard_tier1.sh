@@ -52,7 +52,7 @@ OUT=$("$BIN" explain --tool Grep --input '{"pattern":"KEY","path":"/app/.env"}' 
 check "B explain grep credential deny" contains "$OUT" 'decision: deny'
 OUT=$("$BIN" verify 2>&1); RC=$?
 check "B verify corpus" test "$RC" -eq 0
-check "B verify count" contains "$OUT" '108/108'
+check "B verify count" contains "$OUT" '111/111'
 
 hook() { printf '%s' "$1" | "$BIN" hook; }
 KEY="sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
@@ -372,6 +372,16 @@ check "N git add repo-wide ask" contains "$OUT" 'ask'
 OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n15\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"tar --exclude . -cf out.tar src/\"}}")
 RC=$?
 allow_check "N tar exclude operand allow"
+# PR48 r6: cluster value letters, tar flag operands,
+# failed-cd candidates into nested bash.
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n16\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"grep -rA 3 API_KEY\"}}")
+check "N grep cluster context ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n17\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rg --hidden -iA 3 API_KEY\"}}")
+check "N rg cluster context ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n18\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"tar -cf out.tar --backup .\"}}")
+check "N tar backup flag tree ask" contains "$OUT" 'ask'
+OUT=$(hook "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"n19\",\"cwd\":\"$TMP/proj\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd missing; bash -c 'python3 x.py'\"}}")
+check "N nested bash alt candidate ask" contains "$OUT" 'ask'
 
 if [ "$FAIL" -eq 0 ]; then echo "guard tier1: PASS"; else echo "guard tier1: FAIL"; fi
 exit "$FAIL"
