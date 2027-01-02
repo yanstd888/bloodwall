@@ -394,6 +394,12 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "docker inspect asks", tool: "Bash", input: "docker inspect app", expect: policy.ASK })
     cases.push(VerifyCase { label: "kubectl config raw asks", tool: "Bash", input: "kubectl config view --raw", expect: policy.ASK })
     cases.push(VerifyCase { label: "gcloud print token asks", tool: "Bash", input: "gcloud auth print-access-token", expect: policy.ASK })
+    cases.push(VerifyCase { label: "terraform named output asks", tool: "Bash", input: "terraform output db_password", expect: policy.ASK })
+    cases.push(VerifyCase { label: "gh auth status -t asks", tool: "Bash", input: "gh auth status -t", expect: policy.ASK })
+    cases.push(VerifyCase { label: "sops decrypt asks", tool: "Bash", input: "sops decrypt secrets.yaml", expect: policy.ASK })
+    cases.push(VerifyCase { label: "kubectl config raw=true asks", tool: "Bash", input: "kubectl config view --raw=true", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git config -lz asks", tool: "Bash", input: "git config -lz", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git log config list allowed", tool: "Bash", input: "git log -- config --list", expect: policy.ALLOW })
     cases
 }
 

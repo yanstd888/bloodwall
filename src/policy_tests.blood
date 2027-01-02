@@ -1058,5 +1058,19 @@ test "secret-printing cloud commands ask" {
     assert decide_bash("systemctl status app.service", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("git config --list", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git config user.name", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("terraform output db_password", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("tofu output api_key", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("terraform output -state=prod.tfstate", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("gh auth status -t", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sops decrypt secrets.yaml", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("sops encrypt plain.yaml", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("kubectl config view --raw=true", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("kubectl config view --raw=false", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git config -lz", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git config -zl", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git config list", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git config --global list", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git -C repo config --list", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("git log -- config --list", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("bash -c \"gh auth token\"", "/app", "/home/u", cfg).action == ASK
 }

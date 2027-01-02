@@ -1617,6 +1617,126 @@ fn git_worktree_remove(seg: Segment) -> bool {
     false
 }
 
+// Index of the git subcommand token, skipping global options
+// (-C dir, -c k=v, --git-dir=...): git log -- config --list
+// resolves to log, not config (PR #47 review).
+fn git_subcommand_index(seg: Segment) -> (u64, bool) {
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return (seg.tokens.len(), false)
+    }
+    let i = pidx + 1
+    while (i < seg.tokens.len()) {
+        let token_opt = seg.tokens.get_view(i)
+        if token_opt is .Some(token) {
+            if token.len() > 1 && token.byte(0) == 45 {
+                if token == "-C" || token == "-c" ||
+                    token == "--git-dir" || token == "--work-tree" ||
+                    token == "--namespace" || token == "--exec-path" ||
+                    token == "--config-env" {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            return (i, true)
+        }
+        i += 1
+    }
+    (seg.tokens.len(), false)
+}
+
+// git config listing every key: --list, short clusters
+// carrying l (-l, -lz, -zl), or the list subcommand as the
+// first positional (git config --global list). Reading one
+// named key (git config user.name) passes.
+fn git_config_lists(seg: Segment) -> bool {
+    let (sidx, sfound) = git_subcommand_index(seg)
+    if sfound == false {
+        return false
+    }
+    let sub_opt = seg.tokens.get_view(sidx)
+    if sub_opt is .Some(sub) {
+        if sub != "config" {
+            return false
+        }
+    } else {
+        return false
+    }
+    let i = sidx + 1
+    let seen_positional = false
+    while (i < seg.tokens.len()) {
+        let token_opt = seg.tokens.get_view(i)
+        if token_opt is .Some(token) {
+            if token == "--list" {
+                return true
+            }
+            if token == "--file" || token == "-f" ||
+                token == "--blob" || token == "--type" ||
+                token == "--default" {
+                i += 2
+                continue
+            }
+            if token.len() > 1 && token.byte(0) == 45 &&
+                token.byte(1) != 45 {
+                let j: u64 = 1
+                while (j < token.len()) {
+                    if token.byte(j) == 108 {
+                        return true
+                    }
+                    j += 1
+                }
+                i += 1
+                continue
+            }
+            if token.starts_with("-") {
+                i += 1
+                continue
+            }
+            if seen_positional == false && token == "list" {
+                return true
+            }
+            seen_positional = true
+        }
+        i += 1
+    }
+    false
+}
+
+// terraform/tofu output <name> prints that output unmasked,
+// sensitive or not; bare output masks sensitive values and
+// passes. Flags (-json/-raw/-state=...) are not a name.
+fn terraform_named_output(seg: Segment) -> bool {
+    let (pidx, pfound) = program_index(seg)
+    if pfound == false {
+        return false
+    }
+    let i = pidx + 1
+    let seen_output = false
+    while (i < seg.tokens.len()) {
+        let token_opt = seg.tokens.get_view(i)
+        if token_opt is .Some(token) {
+            if seen_output == false {
+                if token == "output" {
+                    seen_output = true
+                }
+                i += 1
+                continue
+            }
+            if token == "-state" {
+                i += 2
+                continue
+            }
+            if token.starts_with("-") == false {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> Decision {
     let seg = strip_redirects(raw_seg)
     let program = program_name(seg)
@@ -1715,14 +1835,17 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     // Secret-printing cloud/infra commands (2027-01-02 tier):
     // output lands in the transcript verbatim; redaction after
     // the fact cannot un-send it. Ask first, name the safer
-    // shape. Plain `terraform output` masks sensitive values,
-    // so only -json/-raw/show ask.
+    // shape. Plain `terraform output` masks sensitive values
+    // and passes; -json/-raw, a named output, and show print
+    // them in plaintext and ask.
     if (program == "terraform" || program == "tofu") &&
-        ((seg_has(seg, "output") && (seg_has(seg, "-json") || seg_has(seg, "-raw"))) ||
+        ((seg_has(seg, "output") && (seg_has(seg, "-json") || seg_has(seg, "-raw") ||
+        terraform_named_output(seg))) ||
         seg_has(seg, "show")) {
-        return ask("credential-path", "bloodwall: ${program} output -json/-raw and show print sensitive values in plaintext. Confirm, or read the one non-sensitive output needed.")
+        return ask("credential-path", "bloodwall: ${program} output -json/-raw, a named output, and show print sensitive values in plaintext. Confirm, or read the one non-sensitive output needed.")
     }
     if program == "gh" && ((seg_has(seg, "auth") && seg_has(seg, "token")) ||
+        (seg_has(seg, "auth") && seg_has(seg, "status") && seg_flag_has(seg, 116)) ||
         seg_has(seg, "--show-token")) {
         return ask("credential-path", "bloodwall: gh auth token prints your GitHub token. Confirm before running.")
     }
@@ -1734,7 +1857,7 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
         return ask("credential-path", "bloodwall: docker compose config prints the resolved config including secret env values. Confirm before running.")
     }
     if program == "kubectl" && seg_has(seg, "config") &&
-        seg_has(seg, "view") && seg_has(seg, "--raw") {
+        seg_has(seg, "view") && seg_has_flag_value(seg, "--raw") {
         return ask("credential-path", "bloodwall: kubectl config view --raw prints cluster credentials. Confirm before running.")
     }
     if program == "aws" && ((seg_has(seg, "configure") && seg_has(seg, "get")) ||
@@ -1754,14 +1877,13 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
     if program == "bw" && seg_has(seg, "get") {
         return ask("credential-path", "bloodwall: bw get prints vault item secrets. Confirm before running.")
     }
-    if program == "sops" && (seg_has(seg, "-d") || seg_has(seg, "--decrypt")) {
+    if program == "sops" && (seg_has(seg, "-d") || seg_has(seg, "--decrypt") || seg_has(seg, "decrypt")) {
         return ask("credential-path", "bloodwall: sops decrypt prints plaintext secrets. Confirm before running.")
     }
     if program == "systemctl" && seg_has(seg, "cat") {
         return ask("credential-path", "bloodwall: systemctl cat prints unit files, including Environment= secrets. Confirm before running.")
     }
-    if program == "git" && seg_has(seg, "config") &&
-        (seg_has(seg, "--list") || seg_has(seg, "-l")) {
+    if program == "git" && git_config_lists(seg) {
         return ask("credential-path", "bloodwall: git config --list can print credential helpers and token-bearing URLs. Confirm, or read the one key needed.")
     }
     if program == "security" && seg_has(seg, "find-generic-password") {
