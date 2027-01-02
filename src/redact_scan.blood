@@ -233,8 +233,15 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
         }
         if hit_opt is .Some(hit) {
             hits.push(Hit { kind: hit.kind.clone(), start: hit.start, end: hit.end })
+            // Never cache an ident that is one segment of a
+            // dotted token (JWT header.payload.signature):
+            // the same header with a different payload is a
+            // different token (PR48 minor).
             if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 &&
-                hit.start >= i && hit.end <= ident_end {
+                hit.start >= i && hit.end <= ident_end &&
+                (i == 0 || text.byte(i - 1) != 46) &&
+                (ident_end >= text.len() ||
+                text.byte(ident_end) != 46) {
                 last_hit_blob = text[i..ident_end].clone()
                 last_hit_kind = hit.kind.clone()
                 last_hit_off = hit.start - i
@@ -244,7 +251,10 @@ fn scan_plain_hits(text: str, depth: u64) -> Vec<Hit> {
             }
             i = hit.end
         } else {
-            if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 {
+            if depth == 0 && ident_end - i >= 32 && ident_end - i <= 8192 &&
+                (i == 0 || text.byte(i - 1) != 46) &&
+                (ident_end >= text.len() ||
+                text.byte(ident_end) != 46) {
                 last_blob = text[i..ident_end].clone()
             }
             // No matcher can start inside an identifier run: every

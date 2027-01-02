@@ -1111,4 +1111,20 @@ test "indirect script and recursive sweep guards" {
     assert decide_bash("git commit -am wip", "/app", "/home/u", cfg).action == ASK
     assert decide_bash("git commit -m wip", "/app", "/home/u", cfg).action == ALLOW
     assert decide_bash("git -C repo add --all", "/app", "/home/u", cfg).action == ASK
+    // PR48 CodeRabbit majors/minors
+    assert decide_bash("grep -r -A 1 TODO", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("grep -r -A 1 TODO src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("rg --hidden -A 1 TODO", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("zip -rq out.zip .", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("zip -rq out.zip src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("cp -a . /tmp/backup", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp -r src/ . /tmp/backup", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("rsync -a src/ . /tmp/backup", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("cp -r src/ docs/ /tmp/backup", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git add -A src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("git add --all src/", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("python3 -c \"open('.env.sample.local').read()\"", "/app", "/home/u", cfg).action == ASK
+    assert decide_bash("python3 -c \"open('.env.sample').read()\"", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("node -e 'console.log(process.env.HOME)'", "/app", "/home/u", cfg).action == ALLOW
+    assert decide_bash("node -e 'console.log(import.meta.env.MODE)'", "/app", "/home/u", cfg).action == ALLOW
 }

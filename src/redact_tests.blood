@@ -77,6 +77,9 @@ test "tier c structural" {
     assert_redacts("-----BEGIN RSA PRIVATE KEY-----\nMIIabc123\n-----END RSA PRIVATE KEY-----", "private-key-block")
     assert_redacts("-----BEGIN PRIVATE KEY-----\\nMIIabc123\\n-----END PRIVATE KEY-----", "private-key-block")
     assert_redacts("h=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
+    // Same JWT header, invalid payload first: the miss must
+    // not be replayed over the valid token after it.
+    assert_redacts("a=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.short.short b=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt")
     assert_redacts("db postgres://app:s3cr3tpassw0rd@db.internal:5432/prod", "connection-string-password")
     assert_redacts("curl https://user:hunter2pass@example.org/path", "basic-auth-password")
     assert_redacts("Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789", "bearer-token")

@@ -411,6 +411,14 @@ fn verify_cases() -> Vec<VerifyCase> {
     cases.push(VerifyCase { label: "write script reading env asks", tool: "Write", input: "{\"file_path\":\"/app/x.py\",\"content\":\"open('.env').read()\"}", expect: policy.ASK })
     cases.push(VerifyCase { label: "write script env lookup allowed", tool: "Write", input: "{\"file_path\":\"/app/x.py\",\"content\":\"import os; os.environ['API_KEY']\"}", expect: policy.ALLOW })
     cases.push(VerifyCase { label: "write docs mentioning env allowed", tool: "Write", input: "{\"file_path\":\"/app/README.md\",\"content\":\"copy .env.example to .env\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "grep -A operand recursive asks", tool: "Bash", input: "grep -r -A 1 TODO", expect: policy.ASK })
+    cases.push(VerifyCase { label: "zip -rq tree asks", tool: "Bash", input: "zip -rq out.zip .", expect: policy.ASK })
+    cases.push(VerifyCase { label: "cp -a tree asks", tool: "Bash", input: "cp -a . /tmp/backup", expect: policy.ASK })
+    cases.push(VerifyCase { label: "cp second source tree asks", tool: "Bash", input: "cp -r src/ . /tmp/backup", expect: policy.ASK })
+    cases.push(VerifyCase { label: "git add -A scoped allowed", tool: "Bash", input: "git add -A src/", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "write script env.sample.local asks", tool: "Write", input: "{\"file_path\":\"/app/x.py\",\"content\":\"open('.env.sample.local').read()\"}", expect: policy.ASK })
+    cases.push(VerifyCase { label: "write process.env allowed", tool: "Write", input: "{\"file_path\":\"/app/x.js\",\"content\":\"console.log(process.env.HOME)\"}", expect: policy.ALLOW })
+    cases.push(VerifyCase { label: "apply_patch move to script asks", tool: "apply_patch", input: "*** Begin Patch\n*** Update File: /app/notes.txt\n*** Move to: /app/run.py\n+open('.env').read()\n*** End Patch", expect: policy.ASK })
     cases
 }
 

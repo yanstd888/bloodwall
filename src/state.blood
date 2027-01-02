@@ -1834,7 +1834,17 @@ fn local_script_decision(cwd: str, command: str) -> bloodwall.policy.Decision ne
             } else if path.starts_with("/") == false && cwd.len() > 0 {
                 path = "${cwd}/${path}"
             }
+            // A symlinked script is judged by its target:
+            // kind/size of the link itself say nothing about
+            // the code that will run (PR48 major).
             let info = path_info(path)
+            if info.kind == "symlink" {
+                let resolved = try std.sys.Fs.resolve(path)
+                if resolved is .Ok(target) {
+                    path = target
+                    info = path_info(path)
+                }
+            }
             if info.kind == "file" && info.len <= 262144 {
                 let text = read_opt(path)
                 if text is .Some(content) {

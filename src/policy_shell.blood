@@ -1748,6 +1748,20 @@ fn broad_root(token: str) -> bool {
         token == "$${HOME}" || token == ".." || token == "../"
 }
 
+// Search options whose next token is an argument, not the
+// pattern or a path: grep -A 1, rg -g '*.py', -e PAT.
+fn search_option_operand(token: str) -> bool {
+    token == "-A" || token == "-B" || token == "-C" ||
+        token == "-m" || token == "-e" || token == "-f" ||
+        token == "-g" || token == "-t" || token == "-T" ||
+        token == "--after-context" || token == "--before-context" ||
+        token == "--context" || token == "--max-count" ||
+        token == "--regexp" || token == "--file" ||
+        token == "--glob" || token == "--type" ||
+        token == "--type-not" || token == "--max-depth" ||
+        token == "--threads" || token == "-j"
+}
+
 fn recursive_sweep(seg: Segment, program: str) -> str {
     let (pidx, pfound) = program_index(seg)
     if pfound == false {
@@ -1763,6 +1777,16 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         while (i < seg.tokens.len()) {
             let tok = seg.tokens.get_view(i)
             if tok is .Some(token) {
+                if search_option_operand(token) {
+                    // -A 1 / -e PAT / --max-count 1: the next
+                    // token is the option's argument, not the
+                    // pattern or a path (PR48 major).
+                    if token == "-e" || token == "--regexp" {
+                        pattern_seen = true
+                    }
+                    i += 2
+                    continue
+                }
                 if token.len() > 1 && token.byte(0) == 45 && token.byte(1) != 45 {
                     let j: u64 = 1
                     while (j < token.len()) {
@@ -1805,6 +1829,13 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         while (i < seg.tokens.len()) {
             let tok = seg.tokens.get_view(i)
             if tok is .Some(token) {
+                if search_option_operand(token) {
+                    if token == "-e" || token == "--regexp" {
+                        pattern_seen = true
+                    }
+                    i += 2
+                    continue
+                }
                 if token.starts_with("-") == false {
                     if pattern_seen == false {
                         pattern_seen = true
@@ -1846,7 +1877,7 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         }
         return ""
     }
-    if program == "zip" && (seg_has(seg, "-r") || seg_has(seg, "--recurse-paths")) {
+    if program == "zip" && (seg_flag_has(seg, 114) || seg_has(seg, "--recurse-paths")) {
         let i = pidx + 1
         while (i < seg.tokens.len()) {
             let tok = seg.tokens.get_view(i)
@@ -1860,18 +1891,32 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         return ""
     }
     if program == "cp" || program == "rsync" {
+        // cp -a is archive mode (recursive); rsync -a too.
         let recursive = seg_has(seg, "--recursive") || seg_has(seg, "--archive") ||
             seg_flag_has(seg, 114) || seg_flag_has(seg, 82) ||
-            (program == "rsync" && seg_flag_has(seg, 97))
+            seg_flag_has(seg, 97)
         if recursive == false {
             return ""
         }
+        // Every source counts, not just the first: cp -r src .
+        // dest sweeps the tree in second position. The last
+        // plain argument is the destination unless -t names it.
         let args = seg_plain_list(seg)
-        let first = args.get_view(0)
-        if first is .Some(source) {
-            if broad_root(source) {
-                return "copying the whole tree can carry credential files (.env, keys) to the destination. Confirm, or copy the named paths."
+        let limit = args.len()
+        if seg_has(seg, "-t") == false &&
+            seg_has_prefix(seg, "--target-directory") == false &&
+            limit > 0 {
+            limit = limit - 1
+        }
+        let ai: u64 = 0
+        while (ai < limit) {
+            let item = args.get_view(ai)
+            if item is .Some(source) {
+                if broad_root(source) {
+                    return "copying the whole tree can carry credential files (.env, keys) to the destination. Confirm, or copy the named paths."
+                }
             }
+            ai += 1
         }
         return ""
     }
@@ -1883,16 +1928,32 @@ fn recursive_sweep(seg: Segment, program: str) -> str {
         let sub = seg.tokens.get_view(sidx)
         if sub is .Some(name) {
             if name == "add" {
+                // -A/-u with a scoped pathspec (git add -A src/)
+                // only stages that subtree and passes; bare -A
+                // or a broad pathspec sweeps the whole tree.
+                let all_flag = false
+                let broad_spec = false
+                let scoped_spec = false
                 let i = sidx + 1
                 while (i < seg.tokens.len()) {
                     let tok = seg.tokens.get_view(i)
                     if tok is .Some(token) {
-                        if token == "-A" || token == "--all" || token == "." ||
-                            token == "./" || token == "-u" || token == "--update" {
-                            return "git add of the whole tree can stage credential files (.env, keys) if they are not ignored. Confirm after checking git status, or add the named paths."
+                        if token == "-A" || token == "--all" ||
+                            token == "-u" || token == "--update" ||
+                            (token.len() > 1 && token.byte(0) == 45 &&
+                            token.byte(1) != 45 &&
+                            (token.contains("A") || token.contains("u"))) {
+                            all_flag = true
+                        } else if broad_root(token) {
+                            broad_spec = true
+                        } else if token.starts_with("-") == false {
+                            scoped_spec = true
                         }
                     }
                     i += 1
+                }
+                if broad_spec || (all_flag && scoped_spec == false) {
+                    return "git add of the whole tree can stage credential files (.env, keys) if they are not ignored. Confirm after checking git status, or add the named paths."
                 }
             }
             if name == "commit" {
@@ -1988,7 +2049,10 @@ fn destructive(raw_seg: Segment, prev_program: str, pipeline_download: bool) -> 
                     token.contains("ENV[") || token.contains("ENV{") ||
                     token.contains(" ENV") || token == "ENV" ||
                     lowered.contains("os.environ") ||
-                    lowered.contains("process.env") ||
+                    (lowered.contains("process.env") &&
+                    lowered.contains("process.env.") == false) ||
+                    (lowered.contains("import.meta.env") &&
+                    lowered.contains("import.meta.env.") == false) ||
                     lowered.contains("getenv(") && lowered.contains("secret") {
                     return ask("credential-path", "bloodwall: this code reads the process environment and can print keys. Confirm before running.")
                 }
@@ -2576,12 +2640,50 @@ fn contains_env_ref(lowered: str) -> bool {
 // Inline interpreter code that names a credential path. Ask, not
 // deny: the code may only mention the path, but it must not run
 // unseen either (audit round 1, BW1-04).
+
+// Neutralise template spellings only where they end the name
+// or take a method (.env.example, .env.sample.read): a real
+// suffixed file (.env.sample.local) must stay visible. Env
+// object access (process.env, import.meta.env) is a lookup,
+// not a credential file, and is neutralised too.
+fn neutralise_env_templates(text: str) -> str {
+    let out = "${text} "
+    out = out.replace("process.env.", "processenv_")
+        .replace("process.env", "processenv")
+        .replace("import.meta.env.", "importmetaenv_")
+        .replace("import.meta.env", "importmetaenv")
+        .replace("deno.env.", "denoenv_")
+        .replace("deno.env", "denoenv")
+        .replace("bun.env.", "bunenv_")
+        .replace("bun.env", "bunenv")
+    let templates: Vec<str> = [".env.example", ".env.sample",
+        ".env.template"]
+    let endings: Vec<str> = [" ", "\"", "'", ")", "]", "}", ",",
+        ";", ":", ".read", ".text", ".open", ".exists",
+        ".is_file", ".stat", ".read_text", ".read_bytes"]
+    let ti: u64 = 0
+    while (ti < templates.len()) {
+        let t_opt = templates.get_view(ti)
+        if t_opt is .Some(tmpl) {
+            let ei: u64 = 0
+            while (ei < endings.len()) {
+                let e_opt = endings.get_view(ei)
+                if e_opt is .Some(ending) {
+                    out = out.replace("${tmpl}${ending}",
+                        ".envtemplate${ending}")
+                }
+                ei += 1
+            }
+        }
+        ti += 1
+    }
+    out
+}
+
 fn code_references_credential(code: str) -> bool {
     // .env.example.read() must not read as .env.<suffix>:
     // neutralise template names before any check.
-    let lowered = lower_str(code).replace(".env.example", ".envtemplate")
-        .replace(".env.sample", ".envtemplate")
-        .replace(".env.template", ".envtemplate")
+    let lowered = neutralise_env_templates(lower_str(code))
     if lowered.contains("/.ssh/") || lowered.contains("id_rsa") ||
         lowered.contains("id_ed25519") || lowered.contains(".aws/credentials") ||
         lowered.contains(".git-credentials") || contains_env_ref(lowered) {
@@ -2605,9 +2707,7 @@ fn code_references_credential(code: str) -> bool {
     if joined is .Ok(raw_text) {
         // Template names survive squashing as .env.example.read;
         // neutralise them so only real credential refs trip.
-        let text = raw_text.replace(".env.example", ".envtemplate")
-            .replace(".env.sample", ".envtemplate")
-            .replace(".env.template", ".envtemplate")
+        let text = neutralise_env_templates(raw_text)
         return text.contains("/.ssh/") || text.contains("id_rsa") ||
             text.contains("id_ed25519") ||
             text.contains(".aws/credentials") ||

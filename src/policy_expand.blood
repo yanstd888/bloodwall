@@ -2403,10 +2403,17 @@ fn code_ask_reason(program: str, code: str) -> str {
     if secret_var_ref(code) {
         return "bloodwall: inline ${program} code expands a secret-named variable. Confirm before running."
     }
-    let lowered = lower_str(code).replace(".env.example", ".envtemplate")
-        .replace(".env.sample", ".envtemplate")
-        .replace(".env.template", ".envtemplate")
-    if lowered.contains("environ") || lowered.contains("process.env") ||
+    // A named lookup (process.env.HOME, import.meta.env.MODE)
+    // is ordinary; dumping the whole env object asks.
+    let raw_lowered = lower_str(code)
+    if (raw_lowered.contains("process.env") &&
+        raw_lowered.contains("process.env.") == false) ||
+        (raw_lowered.contains("import.meta.env") &&
+        raw_lowered.contains("import.meta.env.") == false) {
+        return "bloodwall: inline ${program} code reads the process environment and can print keys. Confirm before running."
+    }
+    let lowered = neutralise_env_templates(raw_lowered)
+    if lowered.contains("environ") ||
         lowered.contains("%env") || lowered.contains("env[") ||
         lowered.contains("env.") || lowered.contains("getenv(") && lowered.contains("secret") {
         return "bloodwall: inline ${program} code reads the process environment and can print keys. Confirm before running."

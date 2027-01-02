@@ -208,7 +208,8 @@ return embed_decision
 // `python3 x.py` is not the first unseen step.
 // Docs mentioning .env and scripts reading only
 // the environment pass.
-if is_script_target(c.path, c.content) &&
+if (is_script_target(c.path, c.content) ||
+    is_script_target(c.destination, c.content)) &&
     bloodwall.policy.script_references_credential(c.content) {
 return bloodwall.policy.ask("credential-path",
     "bloodwall: this script references a credential path (.env, ~/.ssh, or similar); running it would read secrets into the transcript. Confirm the script is intended, or pass the one value needed instead.")

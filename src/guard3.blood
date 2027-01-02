@@ -91,6 +91,7 @@ fn ext_of(path: str) -> str {
 fn is_script_ext(ext: str) -> bool {
     ext == ".py" || ext == ".sh" || ext == ".bash" || ext == ".zsh" ||
         ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".ts" ||
+        ext == ".tsx" || ext == ".jsx" ||
         ext == ".rb" || ext == ".pl" || ext == ".php" || ext == ".ps1" ||
         ext == ".bat" || ext == ".cmd" || ext == ".lua" || ext == ".r" ||
         ext == ".jl" || ext == ".swift" || ext == ".nu" || ext == ".awk"
@@ -661,9 +662,31 @@ fn read_skill_file(path: str, rel: str) -> SkillFile needs { std.sys.Fs } {
 // itself when it is a path, or the first non-flag argument
 // of an interpreter (python3 scripts/run.py). Quoted
 // mentions are tokens, not programs, so echo stays clean.
-pub fn bash_script_paths(command: str) -> Vec<str> {
-    let out: Vec<str> = []
+// Join a script path onto the directory the command will
+// actually run it from (cd src && python3 x.py resolves
+// src/x.py, not ./x.py). Lexical only.
+fn join_exec_dir(dir: str, path: str) -> str {
+    if dir.len() == 0 || path.starts_with("/") ||
+        path.starts_with("~/") {
+        return path.clone()
+    }
+    let rel = path.clone()
+    if rel.starts_with("./") {
+        rel = rel[2..rel.len()].clone()
+    }
+    if dir.ends_with("/") {
+        return "${dir}${rel}"
+    }
+    "${dir}/${rel}"
+}
+
+fn collect_script_paths(command: str, base_dir: str,
+    depth: u64, mut out: Vec<str>) {
+    if depth > 3 {
+        return
+    }
     let parsed = bloodwall.policy.tokenize(command)
+    let exec_dir = base_dir.clone()
     let si: u64 = 0
     while (si < parsed.segments.len()) {
         let seg_opt = parsed.segments.get_view(si)
@@ -677,6 +700,15 @@ pub fn bash_script_paths(command: str) -> Vec<str> {
                     prog = p.to_owned()
                 }
                 let prog_base = lower(base_name(prog))
+                if prog_base == "cd" || prog_base == "pushd" {
+                    let arg_opt = seg.tokens.get_view(idx + 1)
+                    if arg_opt is .Some(arg) {
+                        if arg.starts_with("-") == false {
+                            exec_dir = join_exec_dir(exec_dir,
+                                arg.to_owned())
+                        }
+                    }
+                }
                 let interpreters: Vec<str> = ["python", "python3",
                     "node", "bun", "deno", "sh", "bash", "zsh",
                     "ruby", "perl", "php", "powershell", "pwsh",
@@ -687,18 +719,67 @@ pub fn bash_script_paths(command: str) -> Vec<str> {
                     while (j < seg.tokens.len()) {
                         let tok_opt = seg.tokens.get_view(j)
                         if tok_opt is .Some(tok) {
-                            if tok.starts_with("-") == false {
-                                if tok.contains("/") ||
-                                    is_script_ext(ext_of(tok.to_owned())) {
-                                    push_unique(mut out, tok.to_owned())
+                            if tok == "--" {
+                                let next_opt =
+                                    seg.tokens.get_view(j + 1)
+                                if next_opt is .Some(script) {
+                                    if script.contains("/") ||
+                                        is_script_ext(ext_of(script.to_owned())) {
+                                        push_unique(mut out,
+                                            join_exec_dir(exec_dir,
+                                                script.to_owned()))
+                                    }
                                 }
                                 break
                             }
-                            if tok == "-c" || tok == "-e" {
+                            if tok.starts_with("-") == false {
+                                if tok.contains("/") ||
+                                    is_script_ext(ext_of(tok.to_owned())) {
+                                    push_unique(mut out,
+                                        join_exec_dir(exec_dir,
+                                            tok.to_owned()))
+                                }
                                 break
                             }
-                            if tok == "-W" || tok == "-I" || tok == "-r" {
-                                // flag with a separate argument
+                            if tok == "-c" || tok == "-e" ||
+                                tok == "-command" ||
+                                tok == "--command" {
+                                // Nested shell code is a command
+                                // of its own: bash -c 'python3
+                                // x.py' must inspect x.py.
+                                if prog_base == "sh" ||
+                                    prog_base == "bash" ||
+                                    prog_base == "zsh" {
+                                    let code_opt =
+                                        seg.tokens.get_view(j + 1)
+                                    if code_opt is .Some(code) {
+                                        collect_script_paths(
+                                            code.to_owned(),
+                                            exec_dir.clone(),
+                                            depth + 1, mut out)
+                                    }
+                                }
+                                break
+                            }
+                            // Only flags that really take a
+                            // separate argument skip the next
+                            // token. python3 -I is no-arg
+                            // (isolated mode); skipping there
+                            // hid the script (PR48 major).
+                            let takes_arg =
+                                (prog_base == "python" ||
+                                prog_base == "python3") &&
+                                (tok == "-W" || tok == "-X") ||
+                                (prog_base == "node" ||
+                                prog_base == "bun") &&
+                                (tok == "-r" || tok == "--require" ||
+                                tok == "--import") ||
+                                prog_base == "ruby" &&
+                                (tok == "-r" || tok == "-I") ||
+                                prog_base == "perl" &&
+                                (tok == "-I" || tok == "-M") ||
+                                prog_base == "php" && tok == "-d"
+                            if takes_arg {
                                 j += 1
                             }
                         }
@@ -708,12 +789,18 @@ pub fn bash_script_paths(command: str) -> Vec<str> {
                     (is_script_ext(ext_of(prog)) ||
                         prog.contains("/skills/") ||
                         prog.contains("\\skills\\")) {
-                    push_unique(mut out, prog)
+                    push_unique(mut out,
+                        join_exec_dir(exec_dir, prog))
                 }
             }
         }
         si += 1
     }
+}
+
+pub fn bash_script_paths(command: str) -> Vec<str> {
+    let out: Vec<str> = []
+    collect_script_paths(command, "", 0, mut out)
     out
 }
 
@@ -1862,6 +1949,13 @@ test "bash script paths" {
     assert bash_script_paths("./scripts/run.sh").len() == 1
     assert bash_script_paths("ls -la").len() == 0
     assert bash_script_paths("python3 -c 'print(1)'").len() == 0
+    assert bash_script_paths("python3 -I x.py").len() == 1
+    assert bash_script_paths("python3 -W ignore x.py").len() == 1
+    assert bash_script_paths("bash -c 'python3 x.py'").len() == 1
+    assert bash_script_paths("sh -c \"python3 x.py\"").len() == 1
+    assert bash_script_paths("cd src && python3 x.py").get_view(0) == .Some("src/x.py")
+    assert bash_script_paths("cd src && ./x.sh").get_view(0) == .Some("src/x.sh")
+    assert bash_script_paths("tsx app.tsx").len() == 1
 }
 
 test "persistence write guard" {
